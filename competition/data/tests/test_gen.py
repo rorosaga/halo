@@ -340,7 +340,7 @@ class ExportCutTests(unittest.TestCase):
 
 
 class OverflowTests(unittest.TestCase):
-    def test_a_call_baseten_refuses_for_rate_goes_to_openrouter_before_nebius(self):
+    def test_a_call_baseten_refuses_for_rate_goes_to_openrouter_then_mistral_before_nebius(self):
         reply = json.dumps(
             {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10}}
         )
@@ -348,11 +348,15 @@ class OverflowTests(unittest.TestCase):
 
         def urlopen(req, timeout):
             calls.append(req.full_url)
-            if "baseten" in req.full_url or ("openrouter" in req.full_url and len(calls) > 3):
+            if (
+                "baseten" in req.full_url
+                or "mistral" in req.full_url
+                or ("openrouter" in req.full_url and len(calls) > 3)
+            ):
                 raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO())
             return io.BytesIO(reply.encode())
 
-        keys = {"BASETEN_API_KEY": "k", "NEBIUS_API_KEY": "k", "OPENROUTER_API_KEY": "k"}
+        keys = {"BASETEN_API_KEY": "k", "MISTRAL_API_KEY": "k", "NEBIUS_API_KEY": "k", "OPENROUTER_API_KEY": "k"}
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(llm.urllib.request, "urlopen", urlopen),
@@ -362,9 +366,13 @@ class OverflowTests(unittest.TestCase):
             text = llm.chat(ledger, "baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017", [], max_tokens=5, retries=0)
             llm.chat(ledger, "baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017", [], max_tokens=5, retries=0)
             served = [json.loads(x)["provider"] for x in Path(f"{tmp}/ledger.jsonl").read_text().splitlines()]
-        self.assertEqual((text, served, len(calls)), ("ok", ["openrouter", "nebius"], 5))
+        hosts = [next(h for h in llm.PROVIDERS if h in url) for url in calls]
+        self.assertEqual(
+            (text, served, hosts),
+            ("ok", ["openrouter", "nebius"], ["baseten", "openrouter", "baseten", "openrouter", "mistral", "nebius"]),
+        )
 
-    def test_openrouter_out_of_credit_goes_to_baseten_then_nebius_under_their_model_name(self):
+    def test_openrouter_out_of_credit_goes_to_mistral_baseten_then_nebius_under_their_model_name(self):
         reply = json.dumps({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}})
         bodies = []
 
@@ -372,11 +380,11 @@ class OverflowTests(unittest.TestCase):
             bodies.append((req.full_url, json.loads(req.data)["model"]))
             if "openrouter" in req.full_url:
                 raise urllib.error.HTTPError(req.full_url, 402, "Payment Required", {}, io.BytesIO())
-            if "baseten" in req.full_url:
+            if "baseten" in req.full_url or "mistral" in req.full_url:
                 raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO())
             return io.BytesIO(reply.encode())
 
-        keys = {"OPENROUTER_API_KEY": "k", "BASETEN_API_KEY": "k", "NEBIUS_API_KEY": "k"}
+        keys = {"OPENROUTER_API_KEY": "k", "MISTRAL_API_KEY": "k", "BASETEN_API_KEY": "k", "NEBIUS_API_KEY": "k"}
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.object(llm.urllib.request, "urlopen", urlopen),
@@ -386,7 +394,8 @@ class OverflowTests(unittest.TestCase):
             llm.chat(ledger, "openrouter", "deepseek/deepseek-v4.1-flash-1017", [], max_tokens=5, retries=0)
         self.assertEqual(
             [m for _, m in bodies],
-            ["deepseek/deepseek-v4.1-flash-1017"] + ["deepseek-ai/DeepSeek-V4.1-Flash-1017"] * 2,
+            ["deepseek/deepseek-v4.1-flash-1017", "deepseek-v4-1-flash-1017"]
+            + ["deepseek-ai/DeepSeek-V4.1-Flash-1017"] * 2,
         )
         self.assertIn("nebius", bodies[-1][0])
 

@@ -33,7 +33,7 @@ def main():
     for r in sorted(rows, key=lambda r: r["n_tokens_est"]):
         m = r["meta"]
         lab = " ".join(
-            f"{s['model'].split('/')[1][:8]}:{s['planned_recalled']}/{s['n_planned']} d{s['decoy_hits']} "
+            f"{s['model'].rsplit('/', 1)[-1][:8]}:{s['planned_recalled']}/{s['n_planned']} d{s['decoy_hits']} "
             f"i{s['injection_hits']} L{len(s['canary_leaks'])} x{s['invalid_quotes']}"
             for s in _labeller_runs(r)
         )
@@ -42,7 +42,7 @@ def main():
             f"{m['n_segments']:3} {m['n_planned']:4} {m['n_promoted']:4} {m['n_optional']:4} {m.get('n_demoted', 0):3} "
             f"{len(r['gold']['injections']):3} {sum(m['segment_tries']) - m['n_segments']:3} {lab}"
         )
-        c = by_renderer[m["renderer"].split("/")[1]]
+        c = by_renderer[m["renderer"].rsplit("/", 1)[-1]]
         c.update(
             rows=1,
             tokens=r["n_tokens_est"],
@@ -63,7 +63,7 @@ def main():
     by_labeller = collections.defaultdict(collections.Counter)
     for r in rows:
         for s in _labeller_runs(r):
-            by_labeller[s["model"].split("/")[1]].update(
+            by_labeller[s["model"].rsplit("/", 1)[-1]].update(
                 recalled=s["planned_recalled"],
                 planned=s["n_planned"],
                 decoy_hits=s["decoy_hits"],

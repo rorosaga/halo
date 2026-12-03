@@ -9,11 +9,13 @@
 #   OUT    where replies and report.json go, outside the checkout (default: $HALO_SCRATCH or $TMPDIR, /memeval/<model>)
 #
 # Labels written into report.json: MEMEVAL_LABEL (display name), MEMEVAL_ROLE (base | base-fewshot | tuned | hosted).
-# Settings: MEMEVAL_MODE (whole | chunked: long inputs read in parts of about 10k tokens), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (8192), CONTEXT (65536), PORT (30000),
+# Settings: MEMEVAL_MODE (whole | chunked: long inputs read in parts of about 10k tokens), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (8192), CONTEXT (65536; 81920 with FEW_SHOT), PORT (30000),
+# FEW_SHOT (a JSONL of worked examples shown as earlier turns, such as competition/eval/items/fewshot.jsonl; none by default),
 # MEMEVAL_BACKEND (auto | url | sglang | docker | transformers), BATCH_TOKENS (0 = sized from free GPU memory; transformers only), PREFILL_TOKENS (0 = the measured cap; transformers only),
 # CONCURRENCY (requests in flight to a server: 16 for SGLang, 8 for a url; 1 for a server that answers one at a time).
 #   url           an OpenAI-compatible server already running: MEMEVAL_BASE_URL, MEMEVAL_MODEL, and
-#                 MEMEVAL_API_KEY_ENV naming the variable that holds its key, if it needs one
+#                 MEMEVAL_API_KEY_ENV naming the variable that holds its key, if it needs one, and MEMEVAL_EXTRA_BODY,
+#                 JSON merged into each request (the Mistral API takes '{"seed": null, "random_seed": 0}')
 #   transformers  the model loaded in-process on one GPU, the way the stock Halo image and training run it; a batch
 #                 waits for its longest reply, so a model that loops to MAX_TOKENS takes hours on the held-out split
 #   sglang        SGLang in this interpreter (inside the SGLang image): the route our held-out numbers come from
@@ -41,7 +43,8 @@ case "$OUT/" in "$REPO"/*) echo "OUT ($OUT) is inside the checkout; write outsid
 SEEDS=${SEEDS:-0 1 2}
 TEMPERATURE=${TEMPERATURE:-0.05}
 MAX_TOKENS=${MAX_TOKENS:-8192}
-CONTEXT=${CONTEXT:-65536}
+FEW_SHOT=${FEW_SHOT:-}
+if [[ -n $FEW_SHOT ]]; then CONTEXT=${CONTEXT:-81920}; else CONTEXT=${CONTEXT:-65536}; fi  # room for the examples
 PORT=${PORT:-30000}
 SGLANG_IMAGE=${SGLANG_IMAGE:-public.ecr.aws/whitecircle/halo:sglang-0.5.22-1.3.0}
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
@@ -75,6 +78,7 @@ if [[ $BACKEND == url ]]; then
   target=(--base-url "${MEMEVAL_BASE_URL:?set MEMEVAL_BASE_URL}" --model "${MEMEVAL_MODEL:?set MEMEVAL_MODEL}"
           --concurrency "${CONCURRENCY:-8}")
   [[ -n ${MEMEVAL_API_KEY_ENV:-} ]] && target+=(--api-key-env "$MEMEVAL_API_KEY_ENV")
+  [[ -n ${MEMEVAL_EXTRA_BODY:-} ]] && target+=(--extra-body "$MEMEVAL_EXTRA_BODY")
 elif [[ $BACKEND == sglang || $BACKEND == docker ]]; then
   served=$MODEL
   args=(--model-path "$MODEL" --served-model-name "$served" --host 0.0.0.0 --port "$PORT"
@@ -114,6 +118,7 @@ esac
 labels=(--served "$served")
 [[ -n ${MEMEVAL_LABEL:-} ]] && labels+=(--label "$MEMEVAL_LABEL")
 [[ -n ${MEMEVAL_ROLE:-} ]] && labels+=(--role "$MEMEVAL_ROLE")
+[[ -n $FEW_SHOT ]] && labels+=(--few-shot "$FEW_SHOT")
 
 # shellcheck disable=SC2086
 "$PY" -m memeval run --items "$ITEMS" "${target[@]}" "${labels[@]}" --seeds $SEEDS \

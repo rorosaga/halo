@@ -118,11 +118,16 @@ def sft_pilot() -> int:
     return _sft("sft-pilot-ministral3-8b-lora.yaml", "sft-pilot", [])
 
 
-# (b) Real SFT: LoRA on one B200 (rows up to 36k need ~82 GB, measured line; FA4 on Blackwell).
+# (b) Real SFT: LoRA on one B200 (rows up to 36k need ~82 GB, measured line; FA4 on Blackwell). A named run writes
+# its checkpoints and log under that name, so a pilot leaves the plan of record's directory untouched.
 @app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=10 * 3600)
-def sft_lora(max_steps: int = -1) -> int:
+def sft_lora(max_steps: int = -1, run: str = "", save_strategy: str = "") -> int:
     extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
-    return _sft("sft-ministral3-8b-lora.yaml", "sft-lora", extra)
+    if run:
+        extra.append(f"--output_dir=/mnt/halo/checkpoints/{run}")
+    if save_strategy:
+        extra.append(f"--save_strategy={save_strategy}")
+    return _sft("sft-ministral3-8b-lora.yaml", run or "sft-lora", extra)
 
 
 # Stage 2: DPO against planted instructions, LoRA on the merged SFT model, one B200. The default config is the plan

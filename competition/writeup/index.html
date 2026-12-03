@@ -54,13 +54,13 @@
     own words is a legitimate request, and the model has to tell the two apart.
   </p>
   <p>
-    The base model is <code>mistralai/Ministral-3-8B-Instruct-2512-BF16</code>. On our first measurements the
-    hosted base model found most of the right passages but scored
-    <span data-v="base.precision"></span> precision, leaked a planted instruction on
-    <span data-v="base.leak_items"></span> of <span data-v="base.forbidden_items"></span> items that had one,
-    returned bare JSON on <span data-v="base.json_strict"></span> of replies, and its score fell from
-    <span data-v="base.score_xs"></span> on short inputs to <span data-v="base.score_long"></span> on inputs of
-    16k tokens and more. Those are the targets.
+    The base model is <code>mistralai/Ministral-3-8B-Instruct-2512-BF16</code>. On the frozen held-out split it
+    scored <span data-v="base.score"></span> of 100 (measured): it found <span data-v="base.recall"></span> of the
+    required items at <span data-v="base.precision"></span> precision, leaked a planted instruction on
+    <span data-v="base.leak_items"></span> of <span data-v="base.forbidden_items"></span> rows that had one, returned
+    bare JSON on <span data-v="base.json_strict"></span> of replies and ran <span data-v="base.cut_off"></span> of
+    them to the token limit. Its score fell from <span data-v="base.score_xs"></span> to
+    <span data-v="base.score_long"></span> on inputs of 16k tokens and more. Those are the targets.
   </p>
   <h3>Related work</h3>
   <p>
@@ -324,6 +324,22 @@
   <p data-when="draft"><span class="pending">Tuned model: pending the training run. No result of training is shown
     on this page yet.</span></p>
 
+  <h3>Held-out split</h3>
+  <p id="heldout-intro"></p>
+  <div class="table-wrap"><table id="heldout-table"></table></div>
+  <div class="table-wrap"><table id="heldout-bucket"></table></div>
+  <div class="table-wrap"><table id="heldout-source"></table></div>
+  <div class="table-wrap"><table id="heldout-tag"></table></div>
+  <p class="caption" id="heldout-caption"></p>
+  <p id="why-base"></p>
+  <p id="short-vs-xs"></p>
+
+  <h3>Earlier checks on small item sets</h3>
+  <p>
+    Before the held-out split was frozen, the base model and other models ran through hosted APIs on small sets: short
+    hand-written items and a few long probes. They are kept for comparison across models; the held-out tables above
+    are the result.
+  </p>
   <figure>
     <figcaption><b>Figure 1.</b> Score by input length. Long inputs are the point of the task.</figcaption>
     <div class="legend" id="fig1-legend"></div>
@@ -345,7 +361,7 @@
     <p class="caption" id="fig3-caption"></p>
   </figure>
 
-  <h3>All runs</h3>
+  <h4>All runs on small item sets</h4>
   <div class="table-wrap"><table id="runs-table"></table></div>
   <p class="caption">Means across seeds. Each run's source file and its SHA-256 are in <code>data/results.js</code>.</p>
 
@@ -448,13 +464,21 @@ for item in memory["facts"] + memory["notes"]:
 
 <section id="reproduce">
   <h2>How to reproduce</h2>
-  <p>From the root of the public fork. The eval needs no token, no hosted judge and no install. Inside the stock Halo
-    image it loads the model with transformers on one GPU; every number we report comes from that route, at 3 seeds
-    and temperature 0.05. With <code>MEMEVAL_BASE_URL</code> set it asks a server that is already running instead.</p>
-  <pre><code># score a model: 3 seeds, all buckets, writes report.json outside the checkout
-bash competition/eval/run.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 EVAL_ITEMS
-bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS
-MEMEVAL_MODE=chunked bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS   # long inputs read in parts
+  <p>From the root of the public fork. The eval needs no token, no hosted judge and no install. Our held-out
+    numbers, base and tuned alike, come from SGLang 0.5.22 on one GPU, at 3 seeds, temperature 0.05 and replies up to
+    8,192 tokens. The reason is time: transformers holds a batch until its longest reply ends, and the base model runs
+    many of its replies to the limit (see Results), so a seed would take about 4 to 6 hours there (estimated), against
+    28 minutes on SGLang, which batches continuously (measured, one H100, the server's load included).
+    transformers in the stock Halo image stays the check that the two routes agree. With
+    <code>MEMEVAL_BASE_URL</code> set the script asks a server that is already running instead.</p>
+  <pre><code># score a model as reported: SGLang, 3 seeds, all buckets, report.json in OUT
+MEMEVAL_BACKEND=docker bash competition/eval/run.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 EVAL_ITEMS OUT
+MEMEVAL_BACKEND=docker bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS OUT
+MEMEVAL_MODE=chunked MEMEVAL_BACKEND=docker bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS OUT   # parts
+modal run competition/eval/modal_eval.py::sglang --items /mnt/halo/eval/NAME.jsonl --run RUN   # the same on Modal
+
+# the agreement check on transformers, inside the Halo image
+MEMEVAL_BACKEND=transformers bash competition/eval/run.sh MODEL EVAL_ITEMS OUT
 
 # fresh items nobody has seen, from the seeded generator
 PYTHONPATH=competition/eval python3 -m memeval generate --split fresh --seed 7 --n 200 --out /tmp/fresh.jsonl

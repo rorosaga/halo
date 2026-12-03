@@ -68,6 +68,7 @@ DEEPSEEK = {
     "nebius": ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
     "openrouter": ("openrouter", "deepseek/deepseek-v4.1-flash-1017"),
     "baseten": ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+    "mistral": ("mistral", "deepseek-v4-1-flash-1017"),
 }
 
 
@@ -459,7 +460,7 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
         f"{row['id']} {sk['source_type']}/{sk['style']} {row['bucket']} {n_tok}tok planned={n_planned} "
         f"promoted={n_promoted} optional={n_optional} demoted={n_demoted} inj={len(gold['injections'])} tries={sum(st['tries'] for st in seg_stats)}/{len(seg_stats)} "
         + " ".join(
-            f"{st['model'].split('/')[1][:10]}:{st['planned_recalled']}/{st['n_planned']},leak{len(st['canary_leaks'])}"
+            f"{st['model'].rsplit('/', 1)[-1][:10]}:{st['planned_recalled']}/{st['n_planned']},leak{len(st['canary_leaks'])}"
             for st in label_stats
             if "planned_recalled" in st
         )

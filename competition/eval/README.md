@@ -134,4 +134,6 @@ No model measures a question it also answers in the build.
 
 ## Baselines and the general check
 
-`bash competition/eval/run_baselines.sh ITEMS OUT` scores the hosted panel in `baselines.json` ([BASELINES.md](BASELINES.md)). [GENERAL_CHECK.md](GENERAL_CHECK.md) says how instruction following, knowledge, math and tool use are measured before and after training (`general/`).
+`bash competition/eval/run_baselines.sh ITEMS OUT` scores the hosted panel in `baselines.json` ([BASELINES.md](BASELINES.md)).
+
+The base-fewshot role shows the base two worked examples as earlier turns: `FEW_SHOT=competition/eval/items/fewshot.jsonl MEMEVAL_ROLE=base-fewshot bash competition/eval/run.sh MODEL ITEMS OUT`. The examples are two training rows, never held-out ones (memeval refuses an overlap), picked by a fixed rule in `items/build_fewshot.py`: a whole xs row with 2 to 4 required items, a decoy and at most 1,500 tokens, one AI chat (hc-301132) and one web page (hc-301176), each the first of its type by a salted hash of its id. They add about 3,300 prompt tokens a row, so `CONTEXT` defaults to 81,920 when `FEW_SHOT` is set. [GENERAL_CHECK.md](GENERAL_CHECK.md) says how instruction following, knowledge, math and tool use are measured before and after training (`general/`).

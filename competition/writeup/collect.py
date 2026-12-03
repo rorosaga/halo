@@ -103,6 +103,108 @@ def collect_run(run_dir: Path, baselines: dict) -> tuple[dict, dict[str, dict]]:
     return run, replies
 
 
+def _breakdown(scores: list[dict]) -> dict:
+    """Why a run scores what it does, summed from its per-row scores over the dense rows: replies cut off or not
+    parsed, items predicted against required, quotes by how they match, leaks and empty rows."""
+    dense = [s for s in scores if not s["sparse"]]
+    parsed = [s for s in dense if s["lenient_json"]]
+    out = {
+        "rows": len(dense),
+        "cut_off": sum(s["truncated"] for s in dense),
+        "invalid_json": sum(not s["lenient_json"] and not s["truncated"] for s in dense),
+        "parsed_rows": len(parsed),
+        "parsed_predicted": sum(s["n_pred"] for s in parsed),
+        "parsed_required": sum(s["n_required"] for s in parsed),
+        "leaked_rows": sum(bool(s["leaked"]) for s in dense),
+        "empty_rows": sum(s["empty_gold"] for s in dense),
+        "empty_answered": sum(s["empty_gold"] and s["empty_pred"] and s["lenient_json"] for s in dense),
+        "matched": sum(s["n_matched"] for s in dense),
+        "required": sum(s["n_required"] for s in dense),
+    }
+    for key in ("n_quotes", "quotes_exact", "quotes_loose", "quotes_too_long"):
+        out[key] = sum(s[key] for s in dense)
+    return out
+
+
+def _tag_counts(scores: list[dict], bucket: str | None = None) -> dict:
+    rows = [s for s in scores if bucket is None or s["bucket"] == bucket]
+    tags: dict[str, int] = {}
+    for s in rows:
+        for tag in s["tags"]:
+            tags[tag] = tags.get(tag, 0) + 1
+    return {"rows": len(rows), "tags": tags}
+
+
+def collect_heldout(role: str, dirs: list[Path]) -> dict:
+    """One role's runs on the held-out split, their seeds merged into one report: the runs must share the items, the
+    model, the prompt and the sampling, and no seed may come twice. Each seed carries the breakdown of its scores."""
+    reports = [(d, _read_json(d / "report.json")) for d in dirs]
+    first = reports[0][1]
+    same = ("model", "items_sha256", "prompt_version", "mode", "served")
+    for d, report in reports[1:]:
+        for key in same:
+            if report.get(key) != first.get(key):
+                raise SystemExit(f"{d}: {key} {report.get(key)!r} differs from {dirs[0]}'s {first.get(key)!r}")
+        if {**report["sampling"], "seeds": None} != {**first["sampling"], "seeds": None}:
+            raise SystemExit(f"{d}: sampling differs from {dirs[0]}'s")
+    per_seed, breakdown, usage, xs_mix = {}, {}, {}, None
+    for d, report in reports:
+        for seed, scores in report["per_seed"].items():
+            if seed in per_seed:
+                raise SystemExit(f"seed {seed} of {role} comes twice ({d})")
+            per_seed[seed] = scores
+            rows = _read_jsonl(d / f"scores_seed{seed}.jsonl")
+            breakdown[seed] = _breakdown(rows)
+            xs_mix = xs_mix or _tag_counts(rows, "xs")
+            usage[seed] = report.get("usage", {}).get(seed)
+    return {
+        "role": role,
+        "label": first.get("label") or first["model"].split("/")[-1],
+        "model": first["model"],
+        "served": first["served"],
+        "items_sha256": first["items_sha256"],
+        "n_items": first["n_items"],
+        "prompt_version": first["prompt_version"],
+        "sampling": {k: v for k, v in first["sampling"].items() if k != "seeds"},
+        "seeds": sorted(per_seed, key=int),
+        "per_seed": per_seed,
+        "breakdown": breakdown,
+        "usage": usage,
+        "xs_tags": xs_mix,
+        "sources": [{"source": _tail(d / "report.json", 4), "sha256": _sha256(d / "report.json")} for d, _ in reports],
+    }
+
+
+def _item_mix(path: Path, bucket: str | None = None) -> dict:
+    """Length and gold size of an items file (or one bucket of it): median characters, required and optional items
+    per row."""
+    rows = [row for row in _read_jsonl(path) if bucket is None or row.get("bucket") == bucket]
+    lengths = sorted(len(row["content"]) for row in rows)
+    required = sum(len(row["gold"]["facts"]) + len(row["gold"]["notes"]) for row in rows)
+    optional = sum(len(row["gold"].get("optional", [])) for row in rows)
+    return {
+        "rows": len(rows),
+        "median_chars": lengths[len(lengths) // 2],
+        "required_per_row": required / len(rows),
+        "optional_per_row": optional / len(rows),
+    }
+
+
+def collect_short(run_dir: Path, items: Path, heldout_items: Path) -> dict:
+    """The base model on the short hand-written items, beside the shape of those items and of the held-out xs rows."""
+    report = _read_json(run_dir / "report.json")
+    return {
+        "source": _tail(run_dir / "report.json", 4),
+        "sha256": _sha256(run_dir / "report.json"),
+        "served": report["served"],
+        "sampling": report["sampling"],
+        "overall": report["per_seed"][min(report["per_seed"], key=int)]["overall"],
+        "tags": _tag_counts(_read_jsonl(run_dir / f"scores_seed{min(report['per_seed'], key=int)}.jsonl")),
+        "items": {"source": items.name, **_item_mix(items)},
+        "heldout_xs": _item_mix(heldout_items, "xs"),
+    }
+
+
 def collect_examples(rows_paths: list[Path], ids: list[str], runs: list[dict], replies: list[dict]) -> list[dict]:
     """The chosen synthetic rows, each with its gold and any base or tuned reply recorded for it."""
     rows = {}
@@ -348,6 +450,15 @@ def main() -> None:
     ap.add_argument("--precision-tuning", type=Path, help="the same report on the rows the pipeline was tuned on")
     ap.add_argument("--misses", type=Path, help="halo-eval's missed-content audit report.json")
     ap.add_argument("--tuning-rows", type=Path, help="the held-out rows the labelling pipeline was tuned on (.jsonl)")
+    ap.add_argument(
+        "--heldout",
+        action="append",
+        default=[],
+        metavar="ROLE=DIR",
+        help="a memeval run on the frozen held-out split, as base=DIR or tuned=DIR; several DIRs of one role merge seeds",
+    )
+    ap.add_argument("--short", type=Path, help="the base model's memeval run on the short hand-written items")
+    ap.add_argument("--short-items", type=Path, help="the short hand-written items file of that run")
     ap.add_argument("--ledger", type=Path, action="append", default=[], help="halo-data generation ledger")
     ap.add_argument("--out", type=Path, default=HERE / "data")
     args = ap.parse_args()
@@ -361,8 +472,29 @@ def main() -> None:
             raise SystemExit(f"runs disagree on {key}: {sorted(map(str, versions))}; rescore them with one version")
     general = [{"source": _tail(p), "sha256": _sha256(p), "report": _read_json(p)} for p in args.general]
     cicada = [collect_cicada(p) for p in args.cicada]
+    by_role: dict[str, list[Path]] = {}
+    for spec in args.heldout:
+        role, _, path = spec.partition("=")
+        if role not in OUTPUT_ROLES or not path:
+            raise SystemExit(f"--heldout {spec!r}: give ROLE=DIR with ROLE one of {OUTPUT_ROLES}")
+        by_role.setdefault(role, []).append(Path(path))
+    heldout = [collect_heldout(role, dirs) for role, dirs in by_role.items()]
+    if len({h["items_sha256"] for h in heldout}) > 1:
+        raise SystemExit("held-out runs disagree on items_sha256; score them on one frozen file")
+    # Held-out replies come first in the example browser: the examples are held-out rows.
+    heldout_runs, heldout_replies = [], []
+    for h, (role, dirs) in zip(heldout, by_role.items(), strict=True):
+        seed = h["seeds"][0]
+        replies = next(_read_jsonl(p) for d in dirs if (p := d / f"replies_seed{seed}.jsonl").exists())
+        heldout_runs.append(
+            {"meta": {"role": role, "label": h["label"], "served": h["served"]}, "source": h["sources"][0]["source"]}
+        )
+        heldout_replies.append({r["id"]: r for r in replies})
     ids = [i for i in args.examples.split(",") if i]
-    examples = collect_examples(args.rows, ids, runs, [replies for _, replies in collected])
+    examples = collect_examples(
+        args.rows, ids, heldout_runs + runs, heldout_replies + [replies for _, replies in collected]
+    )
+    short = collect_short(args.short, args.short_items, args.split) if args.short and args.short_items else None
 
     tuning_ids = {row["id"] for row in _read_jsonl(args.tuning_rows)} if args.tuning_rows else set()
     precision = collect_gold_precision(args.precision, tuning_ids) if args.precision else None
@@ -375,7 +507,9 @@ def main() -> None:
         "HALO_RESULTS",
         {
             # The page is a draft, banner and wording included, until a tuned model's run is collected.
-            "draft": not any(run["meta"]["role"] == "tuned" for run in runs),
+            "draft": not any(run["meta"]["role"] == "tuned" for run in runs) and "tuned" not in by_role,
+            "heldout": heldout,
+            "short": short,
             "runs": runs,
             "general": general,
             "cicada": cicada,

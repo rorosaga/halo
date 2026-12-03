@@ -25,6 +25,7 @@ AUTH_SCHEME = {"baseten": "Api-Key "}
 # 15 requests and 100k tokens a minute.
 OVERFLOW_ORDER = (
     ("openrouter", "deepseek/deepseek-v4.1-flash-1017"),
+    ("mistral", "deepseek-v4-1-flash-1017"),
     ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
     ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
 )
@@ -44,6 +45,7 @@ PRICES = {
     ("nebius", "reflection/beam"): (0.25, 1.00, 0.05),
     ("openrouter", "deepseek/deepseek-v4.1-flash-1017"): (0.02, 0.20, 0.02),
     ("mistral", "mistral-small-2603"): (0.15, 0.60, 0.15),
+    ("mistral", "deepseek-v4-1-flash-1017"): (0.30, 1.20, 0.007),
     ("openai", "gpt-4.1-mini"): (0.40, 1.60, 0.10),
     ("openai", "gpt-5-mini"): (0.25, 2.00, 0.025),
     ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"): (0.30, 1.20, 0.007),

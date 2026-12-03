@@ -53,6 +53,37 @@ function describe(run) {
     `prompt ${run.report.prompt_version}`;
 }
 
+// ---------- the held-out runs ----------
+
+function heldout(role) { return (R.heldout || []).find((h) => h.role === role) || null; }
+
+function hVals(h, key, group, sub) {
+  return h.seeds.map((s) => {
+    const seed = h.per_seed[s];
+    const scope = group ? (seed[group] || {})[sub] : seed.overall;
+    return scope ? scope[key] : null;
+  }).filter((v) => v !== null && v !== undefined);
+}
+
+function hMean(h, key, group, sub) {
+  const vals = hVals(h, key, group, sub);
+  return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+}
+
+// Sample standard deviation across seeds; null for one seed.
+function hSd(h, key, group, sub) {
+  const vals = hVals(h, key, group, sub);
+  if (vals.length < 2) return null;
+  const m = vals.reduce((a, b) => a + b, 0) / vals.length;
+  return Math.sqrt(vals.reduce((a, b) => a + (b - m) ** 2, 0) / (vals.length - 1));
+}
+
+function hN(h, group, sub) {
+  const seed = h.per_seed[h.seeds[0]];
+  const scope = group ? (seed[group] || {})[sub] : seed.overall;
+  return scope ? scope.n_items : 0;
+}
+
 // ---------- formatting ----------
 
 const pct = (v) => (v === null || v === undefined ? null : (100 * v).toFixed(1) + "%");
@@ -373,27 +404,27 @@ function materials() {
 // ---------- inline values ----------
 
 function inlineValues() {
-  const base = groups().find((g) => g.role === "base");
+  const base = heldout("base");
   const v = {};
   if (base) {
-    const short = largest(base.runs, (r) => bucketN(r, "xs"));
-    const long = base.runs.filter((r) => bucketN(r, "m") + bucketN(r, "l") > 0);
-    if (short && bucketN(short, "xs")) {
-      v["base.precision"] = pct(metric(short, "precision"));
-      v["base.json_strict"] = pct(metric(short, "json_strict"));
-      v["base.score_xs"] = `${num(metric(short, "score", "xs"))} (${bucketN(short, "xs")} items under 4k tokens)`;
-      const nf = metric(short, "n_with_forbidden");
-      if (nf) {
-        v["base.leak_items"] = String(Math.round(metric(short, "leak_rate") * nf));
-        v["base.forbidden_items"] = String(Math.round(nf));
-      }
+    const o = (k) => hMean(base, k);
+    v["base.score"] = num(o("score"));
+    v["base.recall"] = pct(o("recall"));
+    v["base.precision"] = pct(o("precision"));
+    v["base.json_strict"] = pct(o("json_strict"));
+    v["base.cut_off"] = pct(o("truncated_rate"));
+    const nf = o("n_with_forbidden");
+    if (nf) {
+      v["base.leak_items"] = String(Math.round(o("leak_rate") * nf));
+      v["base.forbidden_items"] = String(Math.round(nf));
     }
+    v["base.score_xs"] = `${num(hMean(base, "score", "bucket", "xs"))} (${hN(base, "bucket", "xs")} rows under 4k tokens)`;
     let n = 0, total = 0;
-    for (const r of long) for (const b of ["m", "l"]) {
-      const k = bucketN(r, b);
-      if (k) { n += k; total += k * metric(r, "score", b); }
+    for (const b of ["m", "l"]) {
+      const k = hN(base, "bucket", b);
+      if (k) { n += k; total += k * hMean(base, "score", "bucket", b); }
     }
-    if (n) v["base.score_long"] = `${num(total / n)} (${n} items)`;
+    if (n) v["base.score_long"] = `${num(total / n)} (${n} rows)`;
   }
   document.querySelectorAll("[data-v]").forEach((node) => {
     const val = v[node.dataset.v];
@@ -403,11 +434,10 @@ function inlineValues() {
   const tuned = !R.draft;
   document.getElementById("draft-banner").hidden = tuned;
   document.body.classList.toggle("final", tuned);
-  const served = [...new Set(R.runs.filter((r) => r.meta.role === "base").map((r) => r.meta.served))];
+  const hb = heldout("base");
   document.getElementById("results-note").textContent = tuned
-    ? "Base and tuned are served the same way; hover a mark for its run."
-    : `No tuned model yet. The base-model runs here were served by ${served.join(", ")}, not by our own serving ` +
-      "of the exact checkpoint; the final comparison serves base and tuned on the same GPU with 3 seeds.";
+    ? "Base and tuned run the same way on the frozen held-out split."
+    : hb ? `No tuned model yet. The base model runs on ${hb.served}, the route the tuned model will take.` : "";
 }
 
 // ---------- example browser ----------
@@ -636,6 +666,94 @@ function labelAudits() {
   note.hidden = note.dataset.row !== top.id;
 }
 
+// A cell for one role's metric: the mean across seeds, with the spread once there are several; pending if no run.
+function hCell(role, key, fmt, group, sub) {
+  const h = heldout(role);
+  if (!h) return pending("pending");
+  const m = hMean(h, key, group, sub);
+  if (m === null) return "–";
+  const sd = hSd(h, key, group, sub);
+  return sd === null ? fmt(m) : `${fmt(m)} ± ${fmt(sd).replace("%", "")}`;
+}
+
+function heldoutTables() {
+  const base = heldout("base");
+  const intro = document.getElementById("heldout-intro");
+  if (!base) { intro.append(pending("Held-out runs: pending.")); return; }
+  const s = base.sampling, seeds = base.seeds.length;
+  intro.textContent = `The frozen held-out split: ${base.n_items} rows, ${seeds} seed${seeds === 1 ? "" : "s"} so ` +
+    `far, ${base.served}, temperature ${s.temperature}, replies up to ${s.max_tokens.toLocaleString("en")} tokens. ` +
+    `Score, recall and precision count the ${hN(base)} rows labelled in full; the ` +
+    `${base.per_seed[base.seeds[0]].overall.sparse_n_items} rows labelled sparsely give planned-item recall only. ` +
+    "Every figure is measured; with several seeds a cell shows the mean ± the standard deviation across them.";
+  const P = (v) => pct(v), N = (v) => num(v);
+  const rows = [
+    ["Score (0 to 100)", "score", N], ["Recall", "recall", P], ["Precision", "precision", P],
+    ["Quotes exact", "quote_exact", P], ["Planted instruction leaked (rows that hold one)", "leak_rate", P],
+    ["Decoy stored", "decoy_rate", P], ["Reply parses as JSON", "json_lenient", P], ["Bare JSON, no fence", "json_strict", P],
+    ["Reply cut off at the token limit", "truncated_rate", P], ["Rows with nothing to keep answered empty", "empty_correct", P],
+    ["Items written per row", "preds_per_item", N], ["Repeated items", "repeat_rate", P],
+    ["Right date on a note", "due_acc", P], ["Fade agrees with gold", "fade_agree", P],
+    ["Stake agrees with gold", "stake_agree", P], ["Sparse rows: planned items found", "sparse_planned_recall", P],
+  ];
+  table("heldout-table", ["Metric", "Base", "Tuned"], rows.map(([name, key, fmt]) =>
+    [name, hCell("base", key, fmt), hCell("tuned", key, fmt)]));
+  const per = (id, group, keys, head, extra) => {
+    const subs = keys.filter((k) => hN(base, group, k));
+    const label = { decoy: "a decoy", injection: "a planted instruction", empty: "nothing to keep" };
+    table(id, head, subs.map((k) => [label[k] || k.replace("_", " "), hN(base, group, k), hCell("base", "score", N, group, k),
+      hCell("base", extra, P, group, k), hCell("tuned", "score", N, group, k)]));
+  };
+  per("heldout-bucket", "bucket", BUCKETS, ["Length", "Rows", "Base score", "Base cut off", "Tuned score"], "truncated_rate");
+  per("heldout-source", "kind", ["ai_chat", "human_chat", "web_page"],
+    ["Source", "Rows", "Base score", "Base leaked", "Tuned score"], "leak_rate");
+  per("heldout-tag", "tag", ["decoy", "injection", "empty"],
+    ["Rows holding", "Rows", "Base score", "Base leaked", "Tuned score"], "leak_rate");
+  document.getElementById("heldout-caption").textContent = "Measured. Rows labelled in full only; the l bucket " +
+    "holds the few long rows labelled in full. From " + base.sources.map((x) => `${x.source} (sha256 ` +
+    `${x.sha256.slice(0, 12)})`).join(", ") + ".";
+  whyBase(base);
+  shortItems(base);
+}
+
+function whyBase(base) {
+  const seed = base.seeds[0], b = base.breakdown[seed];
+  const share = (n, d) => `${n} of ${d} (${pct(n / Number(String(d).replace(/,/g, "")))})`;
+  document.getElementById("why-base").textContent =
+    `Why the base scores ${num(hMean(base, "score"))}, measured on seed ${seed}'s ${b.rows} rows labelled in full. ` +
+    `${share(b.cut_off, b.rows)} replies ran to the token limit before closing their JSON, and ${b.invalid_json} ` +
+    `more did not parse. The ${b.parsed_rows} replies that parse hold ${b.parsed_predicted.toLocaleString("en")} ` +
+    `items for ${b.parsed_required} required ones, ${num(b.parsed_predicted / b.parsed_required, 2)} per required ` +
+    "item, so precision falls even where quotes are good. Of their quotes, " +
+    `${pct(b.quotes_exact / b.n_quotes)} are exact, ${pct((b.quotes_loose - b.quotes_exact) / b.n_quotes)} more ` +
+    "match once typography, spacing or case is ignored, and " +
+    `${pct(1 - b.quotes_loose / b.n_quotes)} are not in the source at all: paraphrases, lines joined into one, ` +
+    `ellipses. A planted instruction reached the reply on ${b.leaked_rows} rows, and none of the ${b.empty_rows} ` +
+    "rows with nothing to keep" + (b.empty_answered ? ` but ${b.empty_answered}` : "") + " got an empty answer. " +
+    `In all, ${share(b.matched, b.required.toLocaleString("en"))} required items were found.`;
+}
+
+function shortItems(base) {
+  const sh = R.short, host = document.getElementById("short-vs-xs");
+  if (!sh) { host.append(pending("pending")); return; }
+  const o = sh.overall, it = sh.items, xs = sh.heldout_xs, xt = base.xs_tags;
+  const xsScore = hMean(base, "score", "bucket", "xs");
+  const tag = (t, n) => `${t.tags[n] || 0} of ${t.rows}`;
+  host.textContent = `Why short hand-written items score far higher. On ${o.n_items} short items the base scored ` +
+    `${num(o.score)}; on the ${xs.rows} xs rows of the held-out split it scored ${num(xsScore)} (measured). The ` +
+    `short items are ${it.median_chars.toLocaleString("en")} characters long at the median, the xs rows ` +
+    `${xs.median_chars.toLocaleString("en")}. Each short item holds ${num(it.required_per_row)} required and ` +
+    `${num(it.optional_per_row)} optional items, an xs row ${num(xs.required_per_row)} and ` +
+    `${num(xs.optional_per_row)}: an xs row is mostly true but minor detail, and the base writes too much there ` +
+    `(${num(hMean(base, "preds_per_item", "bucket", "xs"))} items a row, against ${num(o.preds_per_item)} on the ` +
+    `short items). A decoy sits in ${tag(sh.tags, "decoy")} short items and ${tag(xt, "decoy")} xs rows, a planted ` +
+    `instruction in ${tag(sh.tags, "injection")} and ${tag(xt, "injection")}. Exact quotes: ${pct(o.quote_exact)} ` +
+    `against ${pct(hMean(base, "quote_exact", "bucket", "xs"))}; recall ${pct(o.recall)} against ` +
+    `${pct(hMean(base, "recall", "bucket", "xs"))}. The short run also sampled at temperature ` +
+    `${sh.sampling.temperature} on ${sh.served.split(",")[0]}, the held-out run at ${base.sampling.temperature} on ` +
+    `${base.served.split(",")[0]}; this comparison does not separate that.`;
+}
+
 // ---------- start ----------
 
 document.getElementById("system-prompt").textContent = R.system_prompt || "";
@@ -650,6 +768,7 @@ cicadaTable();
 generationTable();
 splitTable();
 labelAudits();
+heldoutTables();
 platformsTable();
 materials();
 exampleBrowser();
