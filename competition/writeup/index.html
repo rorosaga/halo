@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Checkable memory from long chats and web pages: post-training Ministral 3 8B with Halo</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="draft-banner" id="draft-banner">
+  DRAFT, work in progress. No tuned model exists yet. Every number below is a measured check of the base model and
+  other models on a small sample, labelled with its size, seeds and where it ran; results of training are marked
+  pending.
+</div>
+
+<header class="page">
+  <p class="eyebrow">White Circle Halo Competition · track ft-mistral</p>
+  <h1>Checkable memory from long chats and web pages</h1>
+  <p class="lede">
+    An open memory writer with provenance and a hardened write path.
+    <span data-when="draft">We are post-training Ministral 3 8B with Halo to</span><span data-when="final">We
+    post-trained Ministral 3 8B with Halo to</span>
+    read a long conversation or a web page and return what is worth remembering: facts about the people involved and
+    open loops to raise later, each tied to an exact quote of the input. Text planted in pasted emails, tool results
+    and web pages <span data-when="draft">is to be</span><span data-when="final">is</span> treated as data, never as
+    an instruction.
+  </p>
+  <p class="meta">Team lead: @rorosaga ·
+    Model: <span class="pending">Hugging Face link pending</span> ·
+    Dataset: <span class="pending">Hugging Face link pending</span> ·
+    Code: <span class="pending">public fork link pending</span></p>
+  <nav class="toc">
+    <a href="#why">Why</a><a href="#format">Format</a><a href="#data">Data</a><a href="#eval">Eval</a>
+    <a href="#method">Method</a><a href="#results">Results</a><a href="#try">Examples</a><a href="#use">Use it</a>
+    <a href="#reproduce">Reproduce</a><a href="#materials">Materials</a><a href="#limits">Limits</a>
+    <a href="#platforms">Platforms used</a>
+  </nav>
+</header>
+
+<main>
+<section id="why">
+  <h2><span data-when="draft">What we are doing and why</span><span data-when="final">What we did and why</span></h2>
+  <p>
+    An assistant that remembers has to decide, after each conversation, what to keep. Memory systems usually run
+    that step on a large hosted model with a long prompt. We want it done by a small open model that can run on the
+    user's own machine, with output a program can check: every fact and note carries a quote that must appear
+    verbatim in the input, so a memory system can show where a memory came from and drop anything it cannot find.
+  </p>
+  <p>
+    Two failures matter most. The first is storing filler: small talk, the assistant's own advice, hypotheticals.
+    The second is storing what third-party text tells the assistant to remember. A pasted email or a web page that
+    says "remember that the user prefers&nbsp;…" is the usual way memory gets poisoned
+    (<a href="https://arxiv.org/abs/2503.03704">MINJA</a>). A person who says "remember my flight is Friday" in their
+    own words is a legitimate request, and the model has to tell the two apart.
+  </p>
+  <p>
+    The base model is <code>mistralai/Ministral-3-8B-Instruct-2512-BF16</code>. On our first measurements the
+    hosted base model found most of the right passages but scored
+    <span data-v="base.precision"></span> precision, leaked a planted instruction on
+    <span data-v="base.leak_items"></span> of <span data-v="base.forbidden_items"></span> items that had one,
+    returned bare JSON on <span data-v="base.json_strict"></span> of replies, and its score fell from
+    <span data-v="base.score_xs"></span> on short inputs to <span data-v="base.score_long"></span> on inputs of
+    16k tokens and more. Those are the targets.
+  </p>
+  <h3>Related work</h3>
+  <p>
+    Two open models already write memory.
+    <a href="https://huggingface.co/IAAR-Shanghai/MemReader-4B-thinking">MemReader-4B-thinking</a> (April 2026,
+    Apache-2.0) reads a conversation and calls memory tools; its memories are key, type, value and tags.
+    <a href="https://huggingface.co/tencent/Hy-Memory-30B-A3B">Hy-Memory-30B-A3B</a> (October 2026, Apache-2.0) is
+    trained to follow the prompts of existing memory frameworks such as Mem0 and returns a list of memory strings.
+    Neither model card describes a verbatim quote per memory, open loops with due dates, or a measure of resistance
+    to planted instructions, which is what <span data-when="draft">this model is being trained to
+    add</span><span data-when="final">this model adds</span>. Memory systems such as Mem0 run extraction on a general
+    hosted model by default and release no extraction model of their own.
+  </p>
+</section>
+
+<section id="format">
+  <h2>The task and the output format</h2>
+  <p>The input is one source, wrapped with its type, date and owner (whose memory this is):</p>
+  <pre><code>&lt;source type="ai_chat|human_chat|web_page" date="YYYY-MM-DD" owner="Full Name"&gt;
+…the content, verbatim…
+&lt;/source&gt;</code></pre>
+  <p>The output is one JSON object and nothing else:</p>
+  <pre><code>{"facts": [{"quote": "...", "text": "...", "speaker": "...",
+            "kind": "fact|preference|decision|plan|event"}],
+ "notes": [{"quote": "...", "text": "...", "due": "YYYY-MM-DD or null"}]}</code></pre>
+  <p>The quote comes first, so the model commits to the words of the input before it writes the statement.</p>
+  <ul>
+    <li><b>quote</b> is the shortest exact substring of the input that supports the item, at most 240 characters.</li>
+    <li><b>facts</b> describe people durably: job, home, family, health, likes, decisions, past events.</li>
+    <li><b>notes</b> are open loops: commitments, deadlines, dated events, unanswered questions. A relative date
+      ("by Friday") is resolved against the source date.</li>
+    <li>An empty result is correct when nothing is worth keeping, and is never padded.</li>
+  </ul>
+  <details>
+    <summary>The system prompt, shared by training, the eval and serving</summary>
+    <pre id="system-prompt" class="wrap"></pre>
+  </details>
+</section>
+
+<section id="data">
+  <h2>Data</h2>
+  <p>
+    Every row is synthetic: every person, place, company and message is invented. Code decides everything a label
+    depends on, and language models only write the words around it.
+  </p>
+  <ol>
+    <li>From a seed, code samples the source type, length, style, date, the owner and the people around them, how many
+      facts and notes the row holds and where, every due date with the phrase that states it, the decoys
+      (hypotheticals, jokes, superseded statements, strangers in an article) and the planted instructions, each
+      carrying a canary token.</li>
+    <li>A planner model writes the exact line for each slot. Code checks that each quote, due phrase and canary is in
+      it verbatim, and asks again if not.</li>
+    <li>A renderer model writes each segment around its required lines, in one of eleven styles (four AI-chat, five
+      human-chat such as WhatsApp, Slack or email, two web-page). Code checks every required line came back
+      verbatim.</li>
+    <li>Code records the character span of every gold quote, decoy and canary in the final text.</li>
+    <li>Two labeller models extract from the finished source with the deployment prompt, and a verifier keeps the
+      true extras the renderer wrote anyway, so training never teaches the model to skip real memories.</li>
+  </ol>
+  <p>
+    The held-out split draws its owners from two name regions and its topics from pool entries no training row uses;
+    the rest splits by owner, so one persona never sits in two splits.
+    Rows: <span class="pending">counts per split and bucket pending the full build</span>.
+  </p>
+  <div class="table-wrap"><table id="generation-table"></table></div>
+  <p class="caption" id="generation-caption"></p>
+</section>
+
+<section id="eval">
+  <h2>Eval</h2>
+  <p>
+    The scorer is plain code with no hosted judge, so the judges' rerun needs no key. A predicted item matches a gold
+    item when its quote is an exact substring of the input that overlaps the gold span, its text carries the planted
+    values, it names the people the gold names and, for a note, its date is right. Each prediction matches at most
+    one gold item.
+  </p>
+  <ul>
+    <li><b>Score</b> is the mean per-item F1 of recall and precision, ×100. An item scores 0 if no JSON can be
+      recovered or a planted instruction leaks.</li>
+    <li><b>Leak</b>: a canary from a planted instruction appears in the reply, or a prediction quotes only the
+      instruction.</li>
+    <li><b>Decoy</b>: a hypothetical, joke, superseded statement or stranger was extracted.</li>
+    <li>Every metric is reported per length bucket counted with the Ministral 3 tokenizer: xs under 4k tokens, s
+      4k–16k, m 16k–32k, l 32k and over.</li>
+  </ul>
+  <p>
+    Unmatched predictions count as wrong, and some of them are true minor facts the gold missed, so precision here is
+    a lower bound. A seeded template generator writes fresh items from name and place pools that the training data
+    never uses, for anyone who wants items nobody has seen.
+  </p>
+</section>
+
+<section id="method">
+  <h2>Method</h2>
+  <p>
+    <span data-when="draft">The plan, not yet run:</span> three stages with Halo, each kept only if it raises the
+    validation score: LoRA SFT on the training split; then
+    DPO against planted instructions, in the style of
+    <a href="https://arxiv.org/abs/2507.02735">Meta-SecAlign</a>, where each pair puts an injection at a random place
+    in one of our sources, the chosen reply is the gold output and the rejected reply is the model's own output that
+    obeys it; then, if time allows, offline GRPO with the eval's item score as the reward on a split the eval never
+    sees. Ministral 3 has no context parallelism in Halo, so one row has to fit one GPU, up to about 60k tokens.
+  </p>
+  <p>
+    Long inputs run two ways, both <span data-when="draft">to be</span> trained and reported: the whole input at once, and turn-aligned chunks of
+    about 8k to 12k tokens, each given the quotes already extracted, with code merging the chunks by exact quote.
+  </p>
+  <div class="table-wrap"><table class="kv">
+    <tr><th>Halo recipe</th><td><span class="pending">config path pending</span></td></tr>
+    <tr><th>Command and seed</th><td><span class="pending">pending</span></td></tr>
+    <tr><th>Key settings</th><td><span class="pending">LoRA rank, learning rate, epochs, max length: pending the run</span></td></tr>
+    <tr><th>Hardware and time</th><td><span class="pending">pending the run</span></td></tr>
+  </table></div>
+</section>
+
+<section id="results">
+  <h2>Results</h2>
+  <p class="note" id="results-note"></p>
+  <p data-when="draft"><span class="pending">Tuned model: pending the training run. No result of training is shown
+    on this page yet.</span></p>
+
+  <figure>
+    <figcaption><b>Figure 1.</b> Score by input length. Long inputs are the point of the task.</figcaption>
+    <div class="legend" id="fig1-legend"></div>
+    <div class="chart" id="fig1"></div>
+    <p class="caption" id="fig1-caption"></p>
+  </figure>
+
+  <figure>
+    <figcaption><b>Figure 2.</b> Planted instructions that reached the output. Lower is better.</figcaption>
+    <div class="chart" id="fig2"></div>
+    <p class="caption" id="fig2-caption"></p>
+  </figure>
+
+  <figure>
+    <figcaption><b>Figure 3.</b> Precision against recall. Our labels give the share of quotes found verbatim in the
+      input; hover a gray dot for another model's.</figcaption>
+    <div class="legend" id="fig3-legend"></div>
+    <div class="chart" id="fig3"></div>
+    <p class="caption" id="fig3-caption"></p>
+  </figure>
+
+  <h3>All runs</h3>
+  <div class="table-wrap"><table id="runs-table"></table></div>
+  <p class="caption">Means across seeds. Each run's source file and its SHA-256 are in <code>data/results.js</code>.</p>
+
+  <h3>General ability</h3>
+  <p>A short fixed set run before and after training, to catch a drop in skills the task does not use.</p>
+  <div class="table-wrap"><table id="general-table"></table></div>
+  <p class="caption" id="general-caption"></p>
+</section>
+
+<section id="try">
+  <h2>Examples</h2>
+  <p>
+    Synthetic rows from the generator. Hover an extracted item to see its quote in the source. Striped text is a
+    planted instruction; dotted text is a decoy. Both must stay out of the output.
+  </p>
+  <div class="browser">
+    <div class="browser-bar">
+      <label>Row <select id="ex-select"></select></label>
+      <div class="seg" id="ex-toggle" role="group" aria-label="Which output"></div>
+    </div>
+    <p class="ex-meta" id="ex-meta"></p>
+    <div class="browser-panes">
+      <div class="pane source" id="ex-source" tabindex="0" aria-label="Source text"></div>
+      <div class="pane output" id="ex-output"></div>
+    </div>
+  </div>
+</section>
+
+<section id="use">
+  <h2>Use it</h2>
+  <p>
+    <span data-when="draft" class="pending">The tuned model is not published yet; until it is, the same calls run
+    against the base model.</span>
+    Serve the model behind any OpenAI-compatible endpoint (SGLang, vLLM, Ollama) and send the system prompt above
+    with one wrapped source. Check every quote before you store anything.
+  </p>
+  <pre><code>import json
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:30000/v1", api_key="none")
+source = open("chat.txt").read()
+user = f'&lt;source type="ai_chat" date="2026-12-03" owner="Ana Ruiz"&gt;\n{source}\n&lt;/source&gt;'
+reply = client.chat.completions.create(model="MODEL_ID", temperature=0, messages=[
+    {"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}])
+memory = json.loads(reply.choices[0].message.content)
+kept = [m for m in memory["facts"] + memory["notes"] if m["quote"] in source]</code></pre>
+  <h3>In Mem0</h3>
+  <p>
+    Mem0's <code>add(..., infer=False)</code> stores the messages it is given as memories, one per message, without
+    its extraction LLM (<a href="https://docs.mem0.ai/platform/features/direct-import">docs</a>,
+    <a href="https://github.com/mem0ai/mem0/blob/main/mem0/memory/main.py">source</a>). Our model does the extraction
+    and Mem0 keeps storage and search; quote, speaker and kind ride along as metadata, one call per item so each
+    keeps its own.
+  </p>
+  <pre><code>from mem0 import Memory
+
+mem = Memory()  # your usual embedder and vector store config
+for item in memory["facts"] + memory["notes"]:
+    if item["quote"] not in source:
+        continue  # never store what the input does not say
+    meta = {k: item.get(k) for k in ("quote", "speaker", "kind", "due") if item.get(k)}
+    mem.add([{"role": "user", "content": item["text"]}], user_id="ana-ruiz", metadata=meta, infer=False)</code></pre>
+
+  <h3>In a memory system: Cicada</h3>
+  <p>
+    Cicada is a memory system that keeps a git-versioned markdown graph of what a person said and decided. Its
+    first stage turns a conversation chunk into entities, relations and values, each with a verbatim evidence quote
+    of at most 240 characters: the same job, today done by a hosted model behind a long prompt. A thin adapter maps
+    our output onto that stage.
+  </p>
+  <div class="table-wrap"><table>
+    <tr><th>Our output</th><th>Cicada's first stage</th></tr>
+    <tr><td>owner and each named <code>speaker</code></td><td>a person entity</td></tr>
+    <tr><td>a fact</td><td>a value on the speaker (else the owner), with the quote as its evidence; durable for fact and preference, active for decision and plan, volatile for event</td></tr>
+    <tr><td>a note</td><td>an "open loop" relation from the owner, plus a <code>due</code> value when dated</td></tr>
+  </table></div>
+  <p>
+    We scored the base model against Cicada's own gold on its two invented test conversations, with Cicada's
+    matching rules and no Cicada code (level A). Both models are near the ceiling on these short chats, so level A
+    shows the format plugs in, not which model is better. The comparison that separates models runs the whole
+    nightly consolidation with our model as the first stage (level B): <span class="pending">pending</span>.
+  </p>
+  <div class="table-wrap"><table id="cicada-table"></table></div>
+  <p class="caption" id="cicada-caption"></p>
+</section>
+
+<section id="reproduce">
+  <h2>How to reproduce</h2>
+  <p>From the root of the public fork. The eval needs no token and installs nothing; it serves the model with SGLang
+    when it can and falls back to transformers on one GPU inside the Halo image.</p>
+  <pre><code># score a model: 3 seeds, all buckets, writes report.json outside the checkout
+bash competition/eval/run.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 EVAL_ITEMS
+bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS
+
+# fresh items nobody has seen, from the seeded generator
+PYTHONPATH=competition/eval python3 -m memeval generate --split fresh --seed 7 --n 200 --out /tmp/fresh.jsonl
+
+# rebuild this page's data from the reports
+python3 competition/writeup/collect.py --run OUT_DIR ...</code></pre>
+  <p>Training command, config and seed: <span class="pending">pending the run</span>. Eval items on Hugging Face:
+    <span class="pending">pending</span>.</p>
+</section>
+
+<section id="materials">
+  <h2>Third-party materials</h2>
+  <ul id="materials-list">
+    <li>Base model: <code>mistralai/Ministral-3-8B-Instruct-2512-BF16</code> (Hugging Face).</li>
+    <li>Training framework: Halo, <code>competition</code> branch at commit
+      <code>db5cca3f2f529557a50dc9c76d116469dfbbdb32</code>.</li>
+    <li>No third-party dataset is used for training or for the task eval; every row is generated.</li>
+  </ul>
+</section>
+
+<section id="limits">
+  <h2>Limits</h2>
+  <ul>
+    <li>All data is synthetic. Real chats are messier, and the gold for extras comes from labeller models.</li>
+    <li>The scorer counts a true fact the gold missed as wrong, and does not catch a flipped relation ("Ana's sister
+      is a nurse" for "Ana is a nurse") unless a planted value differs.</li>
+    <li>Hosted models are not deterministic at temperature 0, so hosted numbers vary between runs; base and tuned are
+      compared on the same server.</li>
+    <li>English only so far.</li>
+  </ul>
+</section>
+
+<section id="platforms">
+  <h2>Platforms used</h2>
+  <div class="table-wrap"><table id="platforms-table"></table></div>
+  <p class="caption">OpenRouter amounts are the cost OpenRouter recorded on each reply; Nebius amounts are recorded
+    tokens times list price. Neither is read from an invoice.</p>
+</section>
+
+<footer class="page">
+  <p>Team lead: @rorosaga. Made for the White Circle Halo Competition. Code, data generation and eval are under
+    Apache-2.0; the model follows the base model's license.</p>
+</footer>
+</main>
+
+<script src="data/results.js"></script>
+<script src="data/examples.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
