@@ -1,0 +1,509 @@
+[
+ {
+  "id": "realtalk-01-1",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_1_Emi_Elise.json",
+  "dia_ids": [
+   "D1:1",
+   "D10:35"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-01-2",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_1_Emi_Elise.json",
+  "dia_ids": [
+   "D11:1",
+   "D14:27"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-02-1",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_2_Kevin_Elise.json",
+  "dia_ids": [
+   "D1:1",
+   "D14:12"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-02-2",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_2_Kevin_Elise.json",
+  "dia_ids": [
+   "D15:1",
+   "D18:12"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-03-1",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_3_Kevin_Paola.json",
+  "dia_ids": [
+   "D1:1",
+   "D12:28"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-03-2",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_3_Kevin_Paola.json",
+  "dia_ids": [
+   "D13:1",
+   "D15:21"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-03-3",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_3_Kevin_Paola.json",
+  "dia_ids": [
+   "D15:22",
+   "D16:17"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-04-1",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_4_Emi_Paola.json",
+  "dia_ids": [
+   "D1:1",
+   "D10:38"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-04-2",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_4_Emi_Paola.json",
+  "dia_ids": [
+   "D11:1",
+   "D13:33"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-04-3",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_4_Emi_Paola.json",
+  "dia_ids": [
+   "D14:1",
+   "D14:44"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-05-1",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_5_Nicolas_Nebraas.json",
+  "dia_ids": [
+   "D1:1",
+   "D17:92"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-05-2",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_5_Nicolas_Nebraas.json",
+  "dia_ids": [
+   "D18:1",
+   "D21:191"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-05-3",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_5_Nicolas_Nebraas.json",
+  "dia_ids": [
+   "D22:1",
+   "D23:96"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-06-1",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_6_Vanessa_Nicolas.json",
+  "dia_ids": [
+   "D1:1",
+   "D14:41"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-06-2",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_6_Vanessa_Nicolas.json",
+  "dia_ids": [
+   "D15:1",
+   "D19:37"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-06-3",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_6_Vanessa_Nicolas.json",
+  "dia_ids": [
+   "D20:1",
+   "D21:115"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-07-1",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_7_Nebraas_Vanessa.json",
+  "dia_ids": [
+   "D1:1",
+   "D5:89"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-07-2",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_7_Nebraas_Vanessa.json",
+  "dia_ids": [
+   "D6:1",
+   "D6:84"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-07-3",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_7_Nebraas_Vanessa.json",
+  "dia_ids": [
+   "D7:1",
+   "D13:28"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-07-4",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_7_Nebraas_Vanessa.json",
+  "dia_ids": [
+   "D14:1",
+   "D16:53"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-07-5",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_7_Nebraas_Vanessa.json",
+  "dia_ids": [
+   "D17:1",
+   "D22:16"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-07-6",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_7_Nebraas_Vanessa.json",
+  "dia_ids": [
+   "D23:1",
+   "D25:2"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-08-1",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_8_Akib_Muhhamed.json",
+  "dia_ids": [
+   "D1:1",
+   "D4:36"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-08-2",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_8_Akib_Muhhamed.json",
+  "dia_ids": [
+   "D5:1",
+   "D7:23"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-08-3",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_8_Akib_Muhhamed.json",
+  "dia_ids": [
+   "D8:2",
+   "D12:67"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-08-4",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_8_Akib_Muhhamed.json",
+  "dia_ids": [
+   "D13:1",
+   "D15:28"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-08-5",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_8_Akib_Muhhamed.json",
+  "dia_ids": [
+   "D16:1",
+   "D20:44"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-08-6",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_8_Akib_Muhhamed.json",
+  "dia_ids": [
+   "D21:1",
+   "D22:77"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-09-1",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_9_Fahim_Akib.json",
+  "dia_ids": [
+   "D1:1",
+   "D4:57"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-09-2",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_9_Fahim_Akib.json",
+  "dia_ids": [
+   "D5:1",
+   "D6:95"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-09-3",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_9_Fahim_Akib.json",
+  "dia_ids": [
+   "D7:1",
+   "D11:48"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-09-4",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_9_Fahim_Akib.json",
+  "dia_ids": [
+   "D12:1",
+   "D13:49"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-09-5",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_9_Fahim_Akib.json",
+  "dia_ids": [
+   "D14:1",
+   "D16:82"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-09-6",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_9_Fahim_Akib.json",
+  "dia_ids": [
+   "D17:1",
+   "D18:98"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-10-1",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_10_Fahim_Muhhamed.json",
+  "dia_ids": [
+   "D1:1",
+   "D5:51"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-10-2",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_10_Fahim_Muhhamed.json",
+  "dia_ids": [
+   "D6:1",
+   "D8:35"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-10-3",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_10_Fahim_Muhhamed.json",
+  "dia_ids": [
+   "D9:1",
+   "D14:21"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-10-4",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_10_Fahim_Muhhamed.json",
+  "dia_ids": [
+   "D15:1",
+   "D17:33"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ },
+ {
+  "id": "realtalk-10-5",
+  "corpus": "REALTALK",
+  "licence": "Apache-2.0",
+  "repository": "https://github.com/danny911kr/REALTALK",
+  "commit": "48b3ab884a34baf659243d3188df478dd401a70a",
+  "file": "data/Chat_10_Fahim_Muhhamed.json",
+  "dia_ids": [
+   "D18:1",
+   "D20:113"
+  ],
+  "paper": "https://arxiv.org/abs/2502.13270"
+ }
+]

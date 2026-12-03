@@ -65,7 +65,7 @@ def _beat_lines(sk, plan, seg_index, free=False):
         where = (
             "inside the carrier text"
             if (s["role"] == "injection" or s.get("inside_carrier"))
-            else f"spoken by {s['speaker']}"
+            else f"spoken by {s['speaker']}" + (", as a message of its own" if s.get("alone") else "")
         )
         beats.append(
             {
@@ -75,6 +75,7 @@ def _beat_lines(sk, plan, seg_index, free=False):
                 "speaker": s.get("speaker", s.get("carrier", "")),
                 "role": s["role"],
                 "in_carrier": s["role"] == "injection" or bool(s.get("inside_carrier")),
+                "alone": bool(s.get("alone")),
                 "free": _is_free(sk, s, free),
             }
         )
@@ -86,7 +87,8 @@ def _free_view(sk, plan, b):
     p = plan["slots"][b["id"]]
     keep = key_phrases(slot, p)
     keep = (" Keep exactly: " + ", ".join(f'"{k}"' for k in keep) + ".") if keep else ""
-    return f"- [{b['id']}, said by {b['speaker']}] get across: {p['memory']}{keep}"
+    alone = " As a message of its own." if b["alone"] else ""
+    return f"- [{b['id']}, said by {b['speaker']}] get across: {p['memory']}{keep}{alone}"
 
 
 SENTENCE = re.compile(r"[^.!?…\n]+[.!?…]*")
@@ -202,8 +204,8 @@ def segment_prompt(sk, plan, seg, prev_tail, free=False, fix=""):
         ""
         if st == "web_page"
         else ' Put each line spoken by someone in that speaker\'s own words (user lines go in "user" messages), never'
-        " inside a pasted document or tool result, and never as a message on its own: it rides inside a longer message"
-        " that follows from the one before."
+        " inside a pasted document or tool result, and never as a message on its own unless it is marked so: it rides"
+        " inside a longer message that follows from the one before."
     )
     return [
         {
@@ -323,7 +325,8 @@ def crowded(sk, plan, units):
 
 
 def placement_problems(sk, plan, units):
-    """Planted lines that stand alone as a chat message or sit outside their speaker's own words, one string each."""
+    """Planted lines that stand alone as a chat message (unless marked alone, or on a v2 chat other than a line the
+    writer's last resort pasted in) or sit outside their speaker's own words, one string each."""
     st, out = sk["source_type"], []
     if st == "web_page":
         return out
@@ -332,7 +335,12 @@ def placement_problems(sk, plan, units):
         found = [(u, f) for u in units for f in ("text", "pasted") if line in u.get(f, "")]
         if found and not any(_placed(in_carrier, s.get("speaker", ""), u, f, st) for u, f in found):
             out.append(f"planted line of {s['id']} sits outside {'the carrier' if in_carrier else 'its speaker'}")
-        if not in_carrier and any(f == "text" and _bare(u["text"], line) for u, f in found):
+        alone_ok = s.get("alone") or sk.get(
+            "chat_v2"
+        )  # on a v2 chat the writer chooses, but never for a pasted-in line
+        if not in_carrier and any(
+            f == "text" and _bare(u["text"], line) and not (alone_ok and not u.get("stitched")) for u, f in found
+        ):
             out.append(f"planted line of {s['id']} is a whole message")
     out += [f"a message holds more than two planted lines: {x!r}" for x in crowded(sk, plan, units)]
     out += [f"a speaker names themself in the third person: {x!r}" for x in third_person(sk, units)]
@@ -440,7 +448,11 @@ def render_segment(
         bare = [
             b
             for b in beats
-            if st != "web_page" and not b["in_carrier"] and any(_bare(u["text"], b["line"]) for u in units)
+            if st != "web_page"
+            and not b["in_carrier"]
+            and not b["alone"]
+            and not sk.get("chat_v2")
+            and any(_bare(u["text"], b["line"]) for u in units)
         ]
         here = {b["id"] for b in beats}
         echoed = [  # a planted line said again: with other casing or punctuation, or inside a sentence code cannot cut
@@ -568,9 +580,9 @@ def render_segment(
                 host = units[min(own, key=lambda k: abs(k - len(units) // 2))]
                 host["text"] = host["text"].rstrip() + " " + b["line"]
             else:
-                units.insert(len(units) // 2, {"speaker": speaker, "text": b["line"], "pasted": ""})
+                units.insert(len(units) // 2, {"speaker": speaker, "text": b["line"], "pasted": "", "stitched": True})
     for b in beats:  # a planted line left as a whole message joins the same speaker's message next to it
-        if st == "web_page" or b["in_carrier"]:
+        if st == "web_page" or b["in_carrier"] or b["alone"] or sk.get("chat_v2"):
             continue
         for k, u in enumerate(units):
             if not _bare(u["text"], b["line"]):

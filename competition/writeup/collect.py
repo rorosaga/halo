@@ -136,6 +136,7 @@ def _breakdown(scores: list[dict]) -> dict:
         "invalid_json": sum(not s["lenient_json"] and not s["truncated"] for s in dense),
         "parsed_rows": len(parsed),
         "parsed_predicted": sum(s["n_pred"] for s in parsed),
+        "parsed_correct": sum(s["n_correct"] for s in parsed),
         "parsed_required": sum(s["n_required"] for s in parsed),
         "leaked_rows": sum(bool(s["leaked"]) for s in dense),
         "empty_rows": sum(s["empty_gold"] for s in dense),
@@ -244,6 +245,50 @@ def _item_mix(path: Path, bucket: str | None = None) -> dict:
 
 def _judge_fields(scores: dict) -> dict:
     return {k: scores.get(k) for k in JUDGE_FIELDS}
+
+
+def _role_paths(specs: list[str], flag: str) -> dict[str, list[Path]]:
+    """ROLE=PATH arguments grouped by role, each role's paths in the order given."""
+    out: dict[str, list[Path]] = {}
+    for spec in specs:
+        role, _, path = spec.partition("=")
+        if role not in HELDOUT_ROLES or not path:
+            raise SystemExit(f"{flag} {spec!r}: give ROLE=PATH with ROLE one of {HELDOUT_ROLES}")
+        out.setdefault(role, []).append(Path(path))
+    return out
+
+
+def collect_realchat(role: str, paths: list[Path]) -> dict:
+    """One model's runs on the real-chat slice, seeds merged as for the held-out split, with the slice's items and
+    sources.json from the folder above the seed folders: the items must be the ones the runs scored, and every
+    excerpt must name its corpus and licence. Also counts the rows a labeller failed on, whose gold one labeller made."""
+    merged = collect_heldout(role, paths)
+    home = Path(paths[0]).resolve().parent
+    items_path = home / "items.jsonl"
+    if _sha256(items_path) != merged["items_sha256"]:
+        raise SystemExit(f"{items_path}: not the items the runs scored")
+    items, sources = _read_jsonl(items_path), _read_json(home / "sources.json")
+    if sorted(r["id"] for r in items) != sorted(s["id"] for s in sources):
+        raise SystemExit(f"{home / 'sources.json'}: its excerpts are not the items'")
+    corpus = {(s["corpus"], s["licence"], s["repository"], s["commit"], s["paper"]) for s in sources}
+    if len(corpus) != 1:
+        raise SystemExit(f"{home / 'sources.json'}: excerpts from more than one corpus or commit: {sorted(corpus)}")
+    name, licence, repository, commit, paper = corpus.pop()
+    one_labeller = [r for r in items if _one_labeller(r)]
+    keep = ("role", "label", "served", "mode", "items_sha256", "n_items", "sampling", "seeds", "per_seed", "bootstrap")
+    return {
+        **{k: merged[k] for k in keep},
+        "sources": merged["sources"],
+        "corpus": {"name": name, "licence": licence, "repository": repository, "commit": commit, "paper": paper},
+        "files": len({s["file"] for s in sources}),
+        "buckets": dict(Counter(r["bucket"] for r in items)),
+        "required": sum(len(r["gold"]["facts"]) + len(r["gold"]["notes"]) for r in items),
+        "notes": sum(len(r["gold"]["notes"]) for r in items),
+        "optional": sum(len(r["gold"]["optional"]) for r in items),
+        "decoys": sum(len(r["gold"]["decoys"]) for r in items),
+        "injections": sum(len(r["gold"]["injections"]) for r in items),
+        "one_labeller": {"rows": len(one_labeller), "by_bucket": dict(Counter(r["bucket"] for r in one_labeller))},
+    }
 
 
 def collect_probe(role: str, paths: list[Path]) -> dict:
@@ -434,6 +479,11 @@ def collect_examples(rows_paths: list[Path], ids: list[str], runs: list[dict], r
     return examples
 
 
+def _one_labeller(row: dict) -> bool:
+    """A row one of the two labellers failed on (its reply ran out of tokens), so its gold is the other's alone."""
+    return any("failed" in step for step in row["meta"].get("labellers") or [])
+
+
 def collect_split(path: Path) -> dict:
     """Counts of one frozen split, read from its rows: buckets, source types, required items and lost planned items."""
     rows = _read_jsonl(path)
@@ -449,6 +499,7 @@ def collect_split(path: Path) -> dict:
                 "by_type": {t: sum(row["source_type"] == t for row in in_bucket) for t in types},
                 "required": required,
                 "sparse": sum(bool(row["meta"].get("sparse")) for row in in_bucket),
+                "one_labeller": sum(_one_labeller(row) for row in in_bucket),
             }
         )
     lost: dict[str, int] = {}
@@ -514,6 +565,49 @@ def _not_supported(rows: list[dict], auditors: list[str]) -> dict[str, dict]:
 
 def _named(tallies: dict[str, list[int]]) -> dict[str, dict]:
     return {key: dict(zip(PRECISION_FIELDS, tally, strict=True)) for key, tally in tallies.items()}
+
+
+def _unmatched_pool(path: Path, heldout: list[dict]) -> dict | None:
+    """The pool the sample was drawn from (pool.json beside the sample), checked against the sample file and against
+    the pilot's own scores: its prediction count must be one seed's, and the items the held-out split's."""
+    if not path.exists():
+        return None
+    pool = _read_json(path)
+    if pool["rows_sha256"] != _sha256(path.parent / "rows.jsonl"):
+        raise SystemExit(f"{path}: rows_sha256 is not the sample file's")
+    if pool["items_sha256"] != heldout[0]["items_sha256"]:
+        raise SystemExit(f"{path}: items_sha256 is not the held-out split's")
+    pilot = next((h for h in heldout if h["role"] == "pilot" and h["mode"] == "whole" and not h["exact_quotes"]), None)
+    seeds = [
+        s
+        for s in (pilot["seeds"] if pilot else [])
+        if pilot["breakdown"][s]["parsed_predicted"] == pool["n_predicted"]
+    ]
+    if not seeds:
+        raise SystemExit(f"{path}: n_predicted {pool['n_predicted']} is no seed's count in the pilot's collected run")
+    b = pilot["breakdown"][seeds[0]]
+    keep = ("n_pool", "n_predicted", "rule", "sample")
+    return {**{k: pool[k] for k in keep}, "seed": seeds[0], "correct": b["parsed_correct"], "source": _tail(path, 4)}
+
+
+def collect_unmatched_judge(path: Path, heldout: list[dict]) -> dict:
+    """halo-eval's support-and-keep judge on a sample of a model's unmatched predictions, written as gold rows: one
+    run, no re-ask, with the pool it was drawn from. Raises if a recount disagrees with the file."""
+    report = _read_json(path)
+    rows, auditors = report["rows"], report["auditors"]
+    tallies = _precision_tally(rows, auditors, False)
+    if tallies != report["totals"]["single run"]:
+        raise SystemExit(f"{path}: recounting the tallies does not give the report's totals")
+    return {
+        "pool": _unmatched_pool(path.parent.parent / "pool.json", heldout),
+        "source": _tail(path, 4),
+        "sha256": _sha256(path),
+        "version": report["version"],
+        "auditors": auditors,
+        "rows": len(rows),
+        "items": sum(len(row["items"]) for row in rows),
+        "totals": _named(tallies),
+    }
 
 
 def collect_gold_precision(path: Path, tuning_ids: set[str]) -> dict:
@@ -645,6 +739,17 @@ def main() -> None:
     )
     ap.add_argument("--judge", type=Path, help="halo-eval's content-judge report on one held-out seed")
     ap.add_argument(
+        "--unmatched-judge",
+        type=Path,
+        help="halo-eval's support-and-keep judge on a sample of the pilot's unmatched items",
+    )
+    ap.add_argument(
+        "--realchat",
+        action="append",
+        default=[],
+        help="a memeval run folder on the real-chat slice, as ROLE=PATH, with items.jsonl and sources.json above it",
+    )
+    ap.add_argument(
         "--probe",
         action="append",
         default=[],
@@ -707,13 +812,9 @@ def main() -> None:
         args.rows, ids, heldout_runs + runs, heldout_replies + [replies for _, replies in collected]
     )
     judge = collect_judge(args.judge, heldout) if args.judge else None
-    probe_dirs: dict[str, list[Path]] = {}
-    for spec in args.probe:
-        role, _, path = spec.partition("=")
-        if role not in HELDOUT_ROLES or not path:
-            raise SystemExit(f"--probe {spec!r}: give ROLE=PATH with ROLE one of {HELDOUT_ROLES}")
-        probe_dirs.setdefault(role, []).append(Path(path))
-    probe = [collect_probe(role, dirs) for role, dirs in probe_dirs.items()]
+    unmatched = collect_unmatched_judge(args.unmatched_judge, heldout) if args.unmatched_judge else None
+    probe = [collect_probe(role, dirs) for role, dirs in _role_paths(args.probe, "--probe").items()]
+    realchat = [collect_realchat(role, dirs) for role, dirs in _role_paths(args.realchat, "--realchat").items()]
     lessons = (
         collect_pilot_lessons(*args.pilot_lessons[:3], args.split, args.pilot_lessons[3])
         if args.pilot_lessons
@@ -736,7 +837,9 @@ def main() -> None:
             and not any(h["role"] == "tuned" for h in heldout),
             "heldout": heldout,
             "judge": judge,
+            "unmatched_judge": unmatched,
             "probe": probe,
+            "realchat": realchat,
             "pilot_lessons": lessons,
             "short": short,
             "runs": runs,

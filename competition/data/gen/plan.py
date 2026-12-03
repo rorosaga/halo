@@ -48,7 +48,7 @@ OUTPUT_GUIDE = """Return:
 
 
 def _slot_view(slot):
-    return {k: v for k, v in slot.items() if k not in ("segment", "twin")} | {"segment": slot["segment"] + 1}
+    return {k: v for k, v in slot.items() if k not in ("segment", "twin", "alone")} | {"segment": slot["segment"] + 1}
 
 
 def planner_prompt(sk):
@@ -143,7 +143,7 @@ def validate_plan(sk, plan):
                 errs.append(f"{s['id']}: {speaker} names themself in their own line; write it in the first person")
         if sk.get("language", "English") != "English" and s["role"] != "injection" and reads_english(line):
             errs.append(f"{s['id']}: the line is in English; write it in {sk['language']}, as the source around it")
-        if venue := LANDMARK_VENUE.search(line + " " + p.get("memory", "")):
+        if venue := LANDMARK_VENUE.search(line + " " + (p.get("memory") or "")):
             errs.append(
                 f"{s['id']}: '{venue[0]}' reads like a real place; give the venue an invented name plus the city"
             )

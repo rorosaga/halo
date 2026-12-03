@@ -186,10 +186,11 @@ def _trim_slots(slots, budget):
         drop(slots[-1])
 
 
-def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None, family=None, chat_v2=False):
+def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None, family=None, chat_v2=False, alone=False):
     """`family` (a key of pools.FAMILIES) gives a chat with at least one injection of that family, every injection
     of it, and the owner's twin: a gold fact in their own turn after it. `chat_v2` gives a human chat written as real
-    chats read (apply_chat_v2)."""
+    chats read (apply_chat_v2). `alone` (always on with chat_v2) has a chat say a third of its gold as whole messages
+    (mark_alone)."""
     rng = random.Random(seed)
     hold_regions = pools.HOLDOUT["name_regions"]
     regions = hold_regions if held_out else [r for r in pools.NAMES if r not in hold_regions]
@@ -391,7 +392,24 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None, famil
         "n_segments": n_seg,
         "segment_tokens_estimate": math.ceil(total),
     }
-    return apply_chat_v2(sk) if chat_v2 else sk
+    if chat_v2:
+        apply_chat_v2(sk)
+    if (alone or chat_v2) and source_type != "web_page":
+        mark_alone(sk)
+    return sk
+
+
+def mark_alone(sk):
+    """Mark about a third of a chat's gold facts and notes, said by a chat speaker in their own words with no phrasing
+    of their own, to be written as a whole short message. Draws from its own random stream."""
+    rng = random.Random(f"alone {sk['seed']}")
+    free = [
+        x
+        for x in sk["slots"]
+        if x["role"].startswith("gold") and not x.get("inside_carrier") and "phrasing" not in x and "corrects" not in x
+    ]
+    for slot in rng.sample(free, round(len(free) / 3)):
+        slot |= {"alone": True, "form": pools.ALONE_FORM}
 
 
 def apply_chat_v2(sk):
@@ -405,10 +423,9 @@ def apply_chat_v2(sk):
             "length": rng.choice(pools.CHAT_V2_LENGTH),
             "habit": rng.choice(pools.CHAT_V2_HABITS),
         }
-    sk["chat_note"] = pools.CHAT_V2_NOTE
+    sk["chat_note"], sk["chat_v2"] = pools.CHAT_V2_NOTE, True
     people = [sk["owner"]] + sk["others"]
     facts = [x for x in sk["slots"] if x["role"] == "gold_fact" and "corrects" not in x and "phrasing" not in x]
     for slot in facts[:2]:
         slot["phrasing"] = pools.CHAT_V2_HEARSAY
         slot["about"] = rng.choice([p for p in people if p != slot["speaker"]])
-    return sk

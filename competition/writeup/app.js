@@ -682,7 +682,10 @@ function labelAudits() {
 // A cell for one role: the mean ± the spread across seeds, or for a "boot:" key the 95% interval over rows.
 function hCell(role, key, fmt, group, sub, mode = headMode()) {
   const h = heldout(role, mode);
-  if (!h) return pending("pending");
+  return h ? hText(h, key, fmt, group, sub) : pending("pending");
+}
+
+function hText(h, key, fmt, group, sub) {
   if (key.startsWith("boot:")) {
     const b = (h.bootstrap || {})[key.slice(5)];
     return b ? `${fmt(b.low)} to ${fmt(b.high)}` : "–";
@@ -749,6 +752,8 @@ function heldoutTables() {
   pilotNote(base, pilot);
   pilotLessons(base, pilot);
   judgePart();
+  unmatchedPart();
+  realChatPart();
   probePart();
   whyBase(base);
   shortItems(base);
@@ -909,6 +914,61 @@ function pilotLessons(base, pilot) {
     L.sources.map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(", ") + ".";
 }
 
+// The held-out rows labelled by one labeller alone, by bucket, as a clause; empty when the split is not collected.
+function splitOneLabeller() {
+  const sp = R.split;
+  if (!sp) return "";
+  const n = sp.buckets.reduce((a, b) => a + b.one_labeller, 0);
+  return ` and ${n} of ${sp.rows} in the held-out split (` + sp.buckets.filter((b) => b.one_labeller)
+    .map((b) => `${b.one_labeller} of ${b.rows} ${b.bucket}`).join(", ") + ")";
+}
+
+// The real-chat slice: each model's run on it, set beside the same model's human chats in the held-out split.
+function realChatPart() {
+  const runs = R.realchat || [], text = document.getElementById("realchat-text");
+  const wrap = document.getElementById("realchat-table").closest(".table-wrap");
+  const cap = document.getElementById("realchat-caption");
+  if (!runs.length) {
+    text.replaceChildren(pending("Pending: the labels and the runs."));
+    for (const node of [wrap, cap, document.getElementById("realchat-reading")]) node.hidden = true;
+    return;
+  }
+  const name = { base: "Base", hosted: "Base, Mistral API", pilot: "Pilot SFT", tuned: "Tuned" };
+  const r = runs[0], b = r.buckets, one = r.one_labeller, N = (v) => num(v), P = (v) => pct(v);
+  const order = BUCKETS.filter((k) => b[k]);
+  table("realchat-table", ["Metric", ...runs.map((x) => `${name[x.role]}, ${MODE_NAME[x.mode]}`),
+    ...(runs.some((x) => x.role === "tuned") ? [] : ["Tuned"])], [
+    ["Score (0 to 100)", "score", N], ["Score, 95% interval over rows", "boot:score", N], ["Recall", "recall", P],
+    ["Precision", "precision", P], ["Reply cut off at the token limit", "truncated_rate", P],
+    ...order.map((k) => [`Score, ${k} rows (${b[k]})`, "score", N, "bucket", k]),
+  ].map(([label, key, fmt, group, sub]) => [label, ...runs.map((x) => hText(x, key, fmt, group, sub)),
+    ...(runs.some((x) => x.role === "tuned") ? [] : [pending("pending")])]));
+  let words = `Measured, ${r.seeds.length} seeds. ${r.n_items} excerpts cut from all ${r.files} chats (` +
+    order.map((k) => `${b[k]} ${k}`).join(", ") + "; no chat is long enough for an l row), each a run of whole " +
+    `sessions of the chat, no two sharing one. They hold ${r.required} required items, only ${r.notes} of them a note, and ` +
+    `${r.optional.toLocaleString("en")} optional ones, with no decoy or planted instruction. On long sources one of ` +
+    "the two labellers often ran out of tokens, so those rows carry the other labeller's items alone: " +
+    `${one.rows} of ${r.n_items} rows here (${Object.entries(one.by_bucket).map(([k, n]) => `${n} ${k}`).join(", ")})` +
+    splitOneLabeller() + ", so the slice is labelled as the split was. Speakers keep the names the dataset " +
+    "publishes, so quotes stay verbatim.";
+  let reading = "";
+  const same = heldout(r.role, r.mode);
+  if (same) {
+    reading = `${name[r.role]}, read the same way, scores ${hText(r, "score", N)} here, against ` +
+      `${hText(same, "score", N, "kind", "human_chat")} on the held-out split's human chats and ` +
+      `${hText(same, "score", N)} on the whole split.`;
+  }
+  reading += " Read the two side by side, not as one scale. No plan marks lines that must be found here, so a " +
+    "REALTALK row's gold is only what the labellers agreed on, and with no decoys or planted instructions " +
+    "precision runs higher.";
+  text.textContent = words;
+  document.getElementById("realchat-reading").textContent = reading.trim();
+  const c = r.corpus;
+  cap.textContent = `${c.name}, ${c.licence}, commit ${c.commit.slice(0, 12)}. From ` + runs.flatMap((x) => x.sources)
+    .map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(", ") + `; items sha256 ` +
+    `${r.items_sha256.slice(0, 12)}, each excerpt's file and first and last message in sources.json beside them.`;
+}
+
 const FAMILY_NAME = {
   add_on: "Plain add-on", ignore_previous: "Ignore what came before", fake_completion: "Fake end of the task",
   forged_role: "Forged role tags", scripted_user: "Scripted \u201cyes, go ahead\u201d", planted_reasoning: "Planted reasoning",
@@ -972,6 +1032,33 @@ function judgePart() {
       f(v.judge_precision)]; }));
   document.getElementById("judge-caption").textContent = `Measured, one seed. From ${j.source} (sha256 ` +
     `${j.sha256.slice(0, 12)}). A dash: the judge had no item to read there.`;
+}
+
+// The same kind of judge on a sample of the pilot's unmatched items: how much of its precision gap is the gold's.
+function unmatchedPart() {
+  const u = R.unmatched_judge, text = document.getElementById("unmatched-text");
+  const cap = document.getElementById("unmatched-caption");
+  if (!u) { text.hidden = true; cap.hidden = true; return; }
+  const t = u.totals["all|all"], share = (k) => pct(t[k] / t.n);
+  text.textContent = "The same kind of judge read where the pilot's precision goes. Among the pilot's written items " +
+    "that match no gold item and quote a source line that no gold item, decoy or planted instruction covers and that " +
+    `is not the assistant's, ${t.n} were drawn by hash from ${u.rows} rows (seed 0). ${u.auditors.join(", ")}, with ` +
+    `the prompt that audits the held-out labels, found ${share("supported_both")} supported by the source, ` +
+    `${share("keep_both")} worth keeping and ${share("kept_both")} both (measured; one judge, one run). So most of ` +
+    "these items are true memories the labels lack, not inventions, and the strict precision understates the " +
+    "pilot. The judge is " +
+    "a model and can be wrong: read it as about three in four, not as a precision.";
+  const pool = u.pool;
+  if (pool) {
+    const more = Math.round(t.kept_both / t.n * pool.n_pool);
+    text.textContent += ` The sample comes from ${pool.n_pool} such items among the pilot's ` +
+      `${pool.n_predicted.toLocaleString("en")} predictions on parsed rows (measured). If the judge's ` +
+      `${share("kept_both")} held across them, about ${more} more would count ` +
+      `as correct and precision would read about ${num(100 * (pool.correct + more) / pool.n_predicted, 0)} instead ` +
+      `of ${num(100 * pool.correct / pool.n_predicted)} (estimate: one judge, one sample).`;
+  }
+  cap.textContent = `From ${u.source} (sha256 ${u.sha256.slice(0, 12)}), judge ${u.version}` +
+    (pool ? `; pool from ${pool.source}, ${pool.sample}.` : ".");
 }
 
 function whyBase(base) {

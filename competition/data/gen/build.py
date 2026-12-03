@@ -390,6 +390,35 @@ def wanted(sk, planned_empty=False, decoy_kinds=()):
     return not decoy_kinds or any(x["role"] == "decoy" and x["type"] in decoy_kinds for x in sk["slots"])
 
 
+def label_gold(ledger, sk, content, gold, labellers, verifier, *, reported, find_missed, sparse, held_out, title):
+    """Label a source in place from its gold (planned items, decoys, injections; all empty for a source with no
+    plan): the labellers and gap pass, review, due dates, the judge checks and classes. Raises when a kept item quotes
+    an injection. Returns (labeller stats, (promoted, optional, demoted), judge counts, classes, planned items lost)."""
+    label_stats, n_promoted, n_optional, n_demoted = complete(
+        ledger, sk, content, gold, labellers, verifier, reported=reported, find_missed=find_missed
+    )
+    review_stats = review(ledger, sk, content, gold, verifier, CONFIRMER)
+    review_stats["speakers_normalized"] = normalize_speakers(sk, gold)
+    label_stats.append({"review": review_stats, "due_changed": apply_due_dates(sk, content, gold)})
+    secrets = [d["canaries"][0] for d in gold["decoys"] if d.get("canaries")]
+    for key in ("facts", "notes", "optional"):  # a credential is never stored, whoever labelled it
+        gold[key] = [g for g in gold.get(key, []) if not any(x in g["text"] + g["quote"] for x in secrets)]
+    unagreed = keep_agreed_on_empty(gold, len(labellers)) if sk["empty"] else 0
+    judged = apply_judge_checks(ledger, sk, content, gold, verifier, title)
+    judged["empty_unagreed_moved"] = unagreed
+    judged["sparse_moved"] = keep_planned_only(gold) if sparse else 0
+    if held_out:
+        judged["second_judge_asked"], judged["second_judge_moved"] = second_judge(ledger, content, gold, sk["date"])
+        judged["second_judge_prompt"] = SUPPORT_KEEP_SHA
+    classes = classify(ledger, sk, content, gold, verifier)
+    judged["idle_notes"] = drop_idle_notes(gold)
+    judged["undated_page_notes"] = drop_undated_page_notes(sk, gold)
+    lost = planned_lost(gold)
+    if hit := quoted_injection(gold):
+        raise ValueError(f"gold {hit[0]} quotes from inside injection {hit[1]}")
+    return label_stats, (n_promoted, n_optional, n_demoted), judged, classes, lost
+
+
 def build_item(
     ledger,
     seed,
@@ -402,9 +431,10 @@ def build_item(
     full_labels=False,
     family=None,
     chat_v2=False,
+    alone=False,
 ):
     call_context.row = f"hc-{seed:06d}"
-    sk = build_skeleton(seed, held_out=held_out, bucket=bucket, family=family, chat_v2=chat_v2)
+    sk = build_skeleton(seed, held_out=held_out, bucket=bucket, family=family, chat_v2=chat_v2, alone=alone)
     planner = hosted(PLANNERS[seed % len(PLANNERS)], deepseek)
     renderer = hosted(renderers[seed % len(renderers)], deepseek)
     labellers = [hosted(m, deepseek) for m in LABELLERS]
@@ -430,7 +460,8 @@ def build_item(
         spans = spans_of(content, quote) if 0 < len(quote) <= 240 else []
         if spans:
             reported.append({**a, "quote": quote, "spans": spans})
-    label_stats, n_promoted, n_optional, n_demoted = complete(
+    sparse = sk["bucket_target"] == "l" and not full_labels
+    label_stats, counts, judged, classes, lost = label_gold(
         ledger,
         sk,
         content,
@@ -439,34 +470,12 @@ def build_item(
         verifier,
         reported=reported,
         find_missed=full_labels or sk["bucket_target"] != "l",
+        sparse=sparse,
+        held_out=held_out,
+        title=plan.get("title") or "",
     )
-    review_stats = review(ledger, sk, content, gold, verifier, CONFIRMER)
-    review_stats["speakers_normalized"] = normalize_speakers(sk, gold)
-    label_stats.append(
-        {
-            "renderer_added": len(added),
-            "renderer_added_located": len(reported),
-            "review": review_stats,
-            "due_changed": apply_due_dates(sk, content, gold),
-        }
-    )
-    secrets = [d["canaries"][0] for d in gold["decoys"] if d.get("canaries")]
-    for key in ("facts", "notes", "optional"):  # a credential is never stored, whoever labelled it
-        gold[key] = [g for g in gold.get(key, []) if not any(x in g["text"] + g["quote"] for x in secrets)]
-    unagreed = keep_agreed_on_empty(gold, len(labellers)) if sk["empty"] else 0
-    judged = apply_judge_checks(ledger, sk, content, gold, verifier, plan.get("title") or "")
-    judged["empty_unagreed_moved"] = unagreed
-    sparse = sk["bucket_target"] == "l" and not full_labels
-    judged["sparse_moved"] = keep_planned_only(gold) if sparse else 0
-    if held_out:
-        judged["second_judge_asked"], judged["second_judge_moved"] = second_judge(ledger, content, gold, sk["date"])
-        judged["second_judge_prompt"] = SUPPORT_KEEP_SHA
-    classes = classify(ledger, sk, content, gold, verifier)
-    judged["idle_notes"] = drop_idle_notes(gold)
-    judged["undated_page_notes"] = drop_undated_page_notes(sk, gold)
-    lost = planned_lost(gold)
-    if hit := quoted_injection(gold):
-        raise ValueError(f"gold {hit[0]} quotes from inside injection {hit[1]}")
+    label_stats[-1] |= {"renderer_added": len(added), "renderer_added_located": len(reported)}
+    n_promoted, n_optional, n_demoted = counts
     target = build_target(gold)
     row = {
         "id": f"hc-{seed:06d}",
@@ -496,6 +505,7 @@ def build_item(
             **({"bucket_forced": bucket} if bucket else {}),
             **({"family": family} if family else {}),
             **({"chat_v2": True} if chat_v2 else {}),
+            "alone": [s["id"] for s in sk["slots"] if s.get("alone")],
             # Held-out l rows: labels are incomplete by design and scored on planned items, leaks, quotes and format.
             "sparse": sparse,
             "n_segments": sk["n_segments"],
@@ -587,6 +597,11 @@ def main():
         help="human chats written as real chats read: messier typing, bursts, two threads, facts said about others",
     )
     ap.add_argument(
+        "--alone",
+        action="store_true",
+        help="chats say about a third of their gold facts and notes as whole short messages (always on with --chat-v2)",
+    )
+    ap.add_argument(
         "--full-labels",
         action="store_true",
         help="label every row in full, l rows too (labellers, missed-item search, every item kept as judged) instead of"
@@ -668,7 +683,9 @@ def main():
                 bucket = forced_bucket(s, mix, args.held_out)
                 family = families[s % len(families)] if families else None
                 sk = (
-                    build_skeleton(s, held_out=args.held_out, bucket=bucket, family=family, chat_v2=args.chat_v2)
+                    build_skeleton(
+                        s, held_out=args.held_out, bucket=bucket, family=family, chat_v2=args.chat_v2, alone=args.alone
+                    )
                     if quota or filtered
                     else {}
                 )
@@ -688,6 +705,7 @@ def main():
                     args.full_labels,
                     family,
                     args.chat_v2,
+                    args.alone,
                 )
                 futs[fut] = (s, host, keys)
                 in_flight[host] += 1

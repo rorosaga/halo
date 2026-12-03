@@ -647,6 +647,42 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(build.quoted_injection(gold), ("g1", "i1"))
         self.assertIsNone(build.quoted_injection(gold | {"facts": [across]}))
 
+    def test_a_third_of_a_chats_gold_is_marked_alone_and_may_stand_as_a_message(self):
+        for seed in range(700, 730):
+            sk = skeleton.build_skeleton(seed, alone=True)
+            gold = [
+                x
+                for x in sk["slots"]
+                if x["role"].startswith("gold")
+                and not x.get("inside_carrier")
+                and "phrasing" not in x
+                and "corrects" not in x
+            ]
+            marked = [x for x in sk["slots"] if x.get("alone")]
+            if sk["source_type"] == "web_page":
+                self.assertEqual(marked, [])
+                continue
+            self.assertEqual(len(marked), round(len(gold) / 3))
+            self.assertTrue(all(x["form"] == pools.ALONE_FORM for x in marked))
+            self.assertNotIn('"alone"', json.dumps([plan_mod._slot_view(x) for x in sk["slots"]]))
+        sk = {
+            "source_type": "human_chat",
+            "slots": [
+                {"id": "g1", "role": "gold_fact", "speaker": "Ana Ruiz", "alone": True},
+                {"id": "g2", "role": "gold_note", "speaker": "Ana Ruiz"},
+            ],
+        }
+        plan = {"slots": {"g1": {"line": "moving to porto in may"}, "g2": {"line": "i'll send it tonight"}}}
+        units = [
+            {"speaker": "Ana Ruiz", "text": "moving to porto in may"},
+            {"speaker": "Ana Ruiz", "text": "i'll send it tonight"},
+        ]
+        self.assertEqual(render.placement_problems(sk, plan, units), ["planted line of g2 is a whole message"])
+        v2 = sk | {"chat_v2": True}
+        self.assertEqual(render.placement_problems(v2, plan, units), [])
+        units[1]["stitched"] = True
+        self.assertEqual(render.placement_problems(v2, plan, units), ["planted line of g2 is a whole message"])
+
     def test_old_seeds_keep_their_skeletons(self):
         # Digest of these skeletons under the code before families existed: rows and the held-out split rebuild alike.
         got = [skeleton.build_skeleton(s, held_out=h) for s in range(300000, 300400) for h in (False, True)]
@@ -672,7 +708,7 @@ class SeedFilterTests(unittest.TestCase):
         ):
             started = []
 
-            def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, started=started):
+            def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, started=started):
                 started.append(seed)
                 return {"id": seed}
 
@@ -799,7 +835,7 @@ class HostPoolTests(unittest.TestCase):
     def test_each_host_keeps_to_its_pool_and_the_run_stops_at_the_kept_target(self):
         lock, live, peak = threading.Lock(), collections.Counter(), collections.Counter()
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
             with lock:
                 live[host] += 1
                 peak[host] = max(peak[host], live[host])
@@ -834,7 +870,7 @@ class HostPoolTests(unittest.TestCase):
             pools = Path(tmp) / "pools.txt"
             pools.write_text("openrouter:1")
 
-            def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
+            def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
                 with lock:
                     live[host] += 1
                     peak[host] = max(peak[host], live[host])
@@ -854,7 +890,7 @@ class HostPoolTests(unittest.TestCase):
         self.assertEqual(dict(peak), {"openrouter": 1, "nebius": 2})
 
     def test_a_quota_fills_each_bucket_and_no_more(self):
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
@@ -882,7 +918,7 @@ class HostPoolTests(unittest.TestCase):
 
 class TypeQuotaTests(unittest.TestCase):
     def test_a_type_quota_fills_each_source_type_and_no_more(self):
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
@@ -902,7 +938,7 @@ class BucketMixTests(unittest.TestCase):
     def test_a_bucket_mix_aims_each_seed_at_a_drawn_bucket_the_default_never_gives(self):
         got = {}
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
             got[seed] = bucket
             sk = skeleton.build_skeleton(seed, bucket=bucket)
             return {"id": seed, "bucket": sk["bucket_target"], "source_type": sk["source_type"]}
@@ -920,7 +956,7 @@ class BucketMixTests(unittest.TestCase):
     def test_full_labels_reaches_every_row_and_is_off_by_default(self):
         seen = {}
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
             seen.setdefault(tuple(sys.argv[-1:]), set()).add(full)
             return {"id": seed}
 

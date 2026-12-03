@@ -380,13 +380,15 @@
     <p id="judge-text"></p>
     <div class="table-wrap"><table id="judge-table"></table></div>
     <p class="caption" id="judge-caption"></p>
+    <p id="unmatched-text"></p>
+    <p class="caption" id="unmatched-caption"></p>
     <p>
       The score above stays the strict match, because that is the task. The output goes into a memory store, and the
       only check a store can run on an item is whether its quote is in the source: the code under
       <a href="#use">Use it</a> drops every item whose quote is not. A paraphrased quote, one built from several lines
       or one cut off mid-reply is dropped there, however true its text. The judge shows how much the base model
       understands; the strict match shows how much of it would be kept. The judge is also a model and can be wrong,
-      so we report it once, beside the headline.
+      so it stays beside the headline and never replaces it.
     </p>
   </div>
 
@@ -394,12 +396,18 @@
     <h4>A check on real chats</h4>
     <p>
       The held-out split comes from the same generator as the training rows, so it cannot show how the model does on
-      chats people wrote. This part would score the base and tuned models on excerpts of
-      <a href="https://github.com/danny911kr/REALTALK">REALTALK</a> (Apache-2.0): ten 21-day chats typed by paid
-      participants who signed release forms, two people a chat, labelled the same way as the split. It would be
+      chats people wrote. This part scores the models on excerpts of
+      <a href="https://github.com/danny911kr/REALTALK">REALTALK</a> (Apache-2.0;
+      <a href="https://arxiv.org/abs/2502.13270">paper</a>), labelled the same way as the split. REALTALK is ten chats
+      between paid participants who signed release forms and followed a 21-day script, two people a chat. So the
+      typing is real, but the relationships are not: it checks register and noise, not natural relationships. It is
       reported on its own, never mixed into the frozen split.
-      <span class="pending">Pending: whether to run it, the labels and the runs.</span>
     </p>
+
+    <p id="realchat-text"></p>
+    <p id="realchat-reading"></p>
+    <div class="table-wrap"><table id="realchat-table"></table></div>
+    <p class="caption" id="realchat-caption"></p>
   </div>
 
   <div id="injection-families">

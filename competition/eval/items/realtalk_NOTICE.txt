@@ -1,0 +1,14 @@
+The real-chat slice (items/build_realtalk.py, items/realtalk_sources.json and the labelled items built from them)
+contains text from REALTALK:
+
+  REALTALK: A 21-Day Real-World Dataset for Long-Term Conversation
+  Dong-Ho Lee, Adyasha Maharana, Jay Pujara, Xiang Ren, Francesco Barbieri, 2025. arXiv:2502.13270
+  https://arxiv.org/abs/2502.13270
+  https://github.com/danny911kr/REALTALK at commit 48b3ab884a34baf659243d3188df478dd401a70a
+
+REALTALK is licensed under the Apache License, Version 2.0 (http://www.apache.org/licenses/LICENSE-2.0).
+Only its data/Chat_*.json files are used; the data/locomo files in the same repository are not.
+
+Changes made: excerpts of whole sessions are rendered as chat exports (day headers, "[hh:mm] Name: text"), a shared
+photo is replaced by "[photo]", and the gold labels are added by this project's labelling models. Speaker names are
+kept as published.
