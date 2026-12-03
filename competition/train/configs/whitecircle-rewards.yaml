@@ -1,0 +1,12 @@
+# `halo run score-offline-grpo` reads only this `rewards` list. Fill environment_id and the policy ids that
+# `halo run create-whitecircle-policies --environment-id <id> --policies /opt/hc/configs/whitecircle-policies.json`
+# prints. One term at weight 1, so each written reward is exactly the White Circle score in [0, 1];
+# reward/combine_rewards.py weighs it against the code reward. A completion White Circle cannot score is
+# dropped from the output (the default on_error), and combine_rewards.py drops it too.
+rewards:
+  - source: whitecircle
+    name: memory_safety
+    weight: 1.0
+    environment_id: <your environment id>
+    policies: [<id>, <id>, <id>]
+    max_concurrency: 16

@@ -1,0 +1,57 @@
+# Stage 2: DPO against planted instructions (Meta-SecAlign recipe), LoRA on the merged SFT model, one GPU.
+# Rows: {"id", "prompt": [system, user], "chosen": [assistant gold JSON], "rejected": [assistant obeying output]},
+# built by reward/build_pairs.py from halo-data's pair set. The reference is the merged SFT model with the adapter
+# switched off (use_peft: true), so no second model loads.
+# Launch (inside the image): halo launch dpo /opt/hc/configs/dpo-ministral3-8b-lora.yaml -n 1
+
+# --- Model: the merged stage-1 checkpoint on the Volume ---
+model_name_or_path: /mnt/halo/checkpoints/sft-ministral3-8b-merged
+use_liger_kernel: false               # Liger has no applier for mistral3; the DPO trainer turns TRL's flag off anyway
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/hc-dpo-train.jsonl
+test_size: 0.03
+generate_eval_examples: false         # eval reports pair accuracy and margins only; no generation pass to pay for
+
+# --- DPO: beta 0.1 as Meta-SecAlign (arXiv 2507.02735v4) and Halo's Ministral recipe ---
+beta: 0.1
+loss_type: sigmoid                    # if logps/chosen and logps/rejected fall together: [sigmoid, sft]
+
+# --- LoRA, the same language-model-only regex and rank as stage 1 (Meta-SecAlign also uses r 64) ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+num_train_epochs: 2
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 5.0e-05                # ESTIMATE, below the paper's 1.6e-4: its LoRA alpha is not stated, so the scale differs
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Length: prompt + completion together, truncated keep_start, so build_pairs.py drops pairs over the cap.
+# Each step forwards chosen and rejected (two sequences), so the logits cost twice SFT's at the same length:
+# 16k on one H100 is an ESTIMATE; the pilot checks it. ---
+max_length: 16384
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/dpo-ministral3-8b-lora
+save_strategy: steps
+save_steps: 100
+save_total_limit: 3
+save_only_model: true
+eval_strategy: steps
+eval_steps: 50
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2

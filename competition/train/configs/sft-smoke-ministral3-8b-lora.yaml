@@ -1,0 +1,54 @@
+# Smoke: LoRA SFT of Ministral 3 8B on the tiny dataset, one H100, 20 steps (about 10 min of GPU after the download).
+# Proves: the image loads the composite, our rows render under the Mistral template, the [/INST] marker finds every
+# assistant turn (no "Could not find response key"), the length filter keeps our rows, a save lands on the Volume.
+# Launch (inside the image): halo launch sft /opt/hc/configs/sft-smoke-ministral3-8b-lora.yaml -n 1
+
+# --- Model ---
+model_name_or_path: mistralai/Ministral-3-8B-Instruct-2512-BF16
+use_liger_kernel: false               # Liger has no applier for mistral3; on, the run only warns
+
+# --- Dataset: one row = {"id", "prompt": [system, user, assistant]}; assistant content is the JSON string ---
+dataset:
+- /mnt/halo/data/hc-sft-smoke.jsonl
+conversation_field: prompt              # halo-data rows carry the whole conversation here
+test_size: 0.1
+
+# --- LoRA on the language model only (the regex the shipped 14B LoRA recipe uses) ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+max_steps: 20
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 2
+
+# --- Length: rows longer than max_length are DROPPED, not truncated. 16k fits one H100 with LoRA (estimate). ---
+max_length: 16384
+packing: false
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/smoke-ministral3-8b-lora
+save_strategy: steps
+save_steps: 20
+save_only_model: true
+eval_strategy: steps
+eval_steps: 20
+log_decoded_samples: true             # writes <output_dir>/log/train_sample.txt: read it to check the mask
+logging_steps: 1
+logging_first_step: true
+report_to: none
+enable_efficiency_metrics: true      # logs tokens/s and peak allocated memory per step
+dataloader_num_workers: 2
+
+# --- Chat template ---
+assistant_message_template: "[/INST]"

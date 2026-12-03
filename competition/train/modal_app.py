@@ -1,0 +1,195 @@
+"""Modal jobs for the Halo competition entry: SFT smoke, real SFT, offline-GRPO scoring and training.
+
+Every job runs the stock Halo 1.3.0 image. Our own files reach the container through `add_local_dir` (configs,
+reward code) and the `halo-runs` Volume (datasets, checkpoints, logs); nothing in `halo/` is changed, so the image's
+own Halo is the code that trains. Run from the repo root: `modal run competition/train/modal_app.py::sft_smoke`.
+See RUNBOOK.md next to this file.
+"""
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+import modal
+
+HALO_TAG = "1.3.0"
+HERE = Path(__file__).resolve().parent
+WORK = HERE  # competition/train: configs/ and reward/ ride along with every job
+
+ENV = {
+    "PYTHONPATH": "/workspace",
+    "CUDA_DEVICE_MAX_CONNECTIONS": "1",
+    "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+    "HF_HOME": "/mnt/halo/hf",
+    "HF_DATASETS_CACHE": "/mnt/halo/hf/datasets",
+    "TMPDIR": "/mnt/halo/tmp",
+    "HALO_DATA_ROOT": "/mnt/halo",
+    "HALO_IN_CONTAINER": "1",
+}
+
+
+def halo_image(arch: str) -> modal.Image:
+    return (
+        modal.Image.from_registry(f"public.ecr.aws/whitecircle/halo:{arch}-{HALO_TAG}")
+        .entrypoint([])
+        .env(ENV)
+        .add_local_dir(WORK / "configs", "/opt/hc/configs")
+        .add_local_dir(WORK / "reward", "/opt/hc/reward")
+    )
+
+
+hopper = halo_image("hopper")
+blackwell = halo_image("blackwell")
+volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
+app = modal.App("halo-hc-ministral3")
+# The model and image are public, so training needs no token. The White Circle key rides along only when the
+# launching shell has it, so the SFT jobs never need it.
+WC_SECRETS = [modal.Secret.from_local_environ(["WHITECIRCLE_API_KEY"])] if "WHITECIRCLE_API_KEY" in os.environ else []
+
+
+def _prepare() -> None:
+    for sub in ("hf/datasets", "tmp", "checkpoints", "data", "logs"):
+        (Path("/mnt/halo") / sub).mkdir(parents=True, exist_ok=True)
+
+
+def _sample_gpu_memory(peak: list[int], stop: threading.Event) -> None:
+    """Record the highest device memory nvidia-smi reports (MiB, allocator cache and CUDA context included)."""
+    while not stop.wait(2.0):
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            check=False,
+        ).stdout.split()
+        if out:
+            peak[0] = max(peak[0], max(int(x) for x in out))
+
+
+def _run(argv: list[str], log_name: str) -> int:
+    """Run one command from /workspace, teeing its output to the Volume so a dead job still leaves a log."""
+    _prepare()
+    log = Path("/mnt/halo/logs") / f"{log_name}.log"
+    peak, stop = [0], threading.Event()
+    sampler = threading.Thread(target=_sample_gpu_memory, args=(peak, stop), daemon=True)
+    sampler.start()
+    start = time.monotonic()
+    with log.open("w") as fh:
+        proc = subprocess.Popen(argv, cwd="/workspace", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            fh.write(line)
+        rc = proc.wait()
+        stop.set()
+        summary = f"[hc] rc={rc} wall_s={time.monotonic() - start:.0f} nvidia_smi_peak_mib={peak[0]}\n"
+        sys.stdout.write(summary)
+        fh.write(summary)
+    volume.commit()
+    return rc
+
+
+def _sft(config: str, log_name: str, extra: list[str]) -> int:
+    return _run(["halo", "launch", "sft", f"/opt/hc/configs/{config}", "-n", "1", *extra], log_name)
+
+
+# (a) Smoke: about 10 minutes of GPU on one H100, LoRA, 20 steps on the tiny dataset.
+# Modal may run an H100 request on an H200 at the H100 price.
+@app.function(image=hopper, gpu="H100", volumes={"/mnt/halo": volume}, timeout=40 * 60)
+def sft_smoke() -> int:
+    return _sft("sft-smoke-ministral3-8b-lora.yaml", "sft-smoke", [])
+
+
+# (b) Pilot: 30 single-row steps at max_length 65536, to measure peak memory and tokens/s on the longest rows.
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=45 * 60)
+def sft_pilot() -> int:
+    return _sft("sft-pilot-ministral3-8b-lora.yaml", "sft-pilot", [])
+
+
+# (b) Real SFT: LoRA on one B200 (180 GB: room for 32k-64k rows; FA4 on Blackwell).
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=10 * 3600)
+def sft_lora(max_steps: int = -1) -> int:
+    extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
+    return _sft("sft-ministral3-8b-lora.yaml", "sft-lora", extra)
+
+
+# Stage 2: DPO against planted instructions, LoRA on the merged SFT model. Pairs <= 16k tokens: one H100 (estimate).
+@app.function(image=hopper, gpu="H100", volumes={"/mnt/halo": volume}, timeout=8 * 3600)
+def dpo_lora(max_steps: int = -1) -> int:
+    extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
+    return _run(
+        ["halo", "launch", "dpo", "/opt/hc/configs/dpo-ministral3-8b-lora.yaml", "-n", "1", *extra], "dpo-lora"
+    )
+
+
+# Merge the LoRA adapter into the composite (base read from adapter_config.json), for sampling, evals and export.
+# CPU only: the 8.9B model in bf16 needs about 18 GB, so 64 GiB of RAM leaves room.
+@app.function(image=hopper, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, timeout=60 * 60)
+def merge_adapter(adapter_dir: str, output_dir: str) -> int:
+    return _run(
+        ["halo", "run", "merge-peft-adapters", "--adapter_dir", adapter_dir, "--output_dir", output_dir],
+        "merge-adapter",
+    )
+
+
+# Create the White Circle policies once and print the rewards block to paste into configs/whitecircle-rewards.yaml.
+@app.function(image=hopper, volumes={"/mnt/halo": volume}, secrets=WC_SECRETS)
+def create_policies(environment_id: str, dry_run: bool = True) -> int:
+    argv = [
+        "halo",
+        "run",
+        "create-whitecircle-policies",
+        "--environment-id",
+        environment_id,
+        "--policies",
+        "/opt/hc/configs/whitecircle-policies.json",
+    ]
+    return _run(argv + (["--dry-run"] if dry_run else []), "create-policies")
+
+
+# (c1) Score sampled completions with the White Circle term (CPU only; needs WHITECIRCLE_API_KEY).
+@app.function(
+    image=hopper,
+    volumes={"/mnt/halo": volume},
+    secrets=WC_SECRETS,
+    timeout=4 * 3600,
+)
+def score_whitecircle(input_path: str, output_path: str) -> int:
+    return _run(
+        [
+            "halo",
+            "run",
+            "score-offline-grpo",
+            "/opt/hc/configs/whitecircle-rewards.yaml",
+            "--input",
+            input_path,
+            "--output",
+            output_path,
+        ],
+        "score-whitecircle",
+    )
+
+
+# (c2) Offline GRPO on the combined rewards, LoRA on top of the merged SFT model, one B200.
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=10 * 3600)
+def grpo_offline(max_steps: int = -1) -> int:
+    extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
+    return _run(
+        ["halo", "launch", "grpo/offline", "/opt/hc/configs/grpo-offline-ministral3-8b-lora.yaml", "-n", "1", *extra],
+        "grpo-offline",
+    )
+
+
+@app.local_entrypoint()
+def main(job: str = "sft_smoke") -> None:
+    rc = {
+        "sft_smoke": sft_smoke,
+        "sft_pilot": sft_pilot,
+        "sft_lora": sft_lora,
+        "dpo_lora": dpo_lora,
+        "grpo_offline": grpo_offline,
+    }[job].remote()
+    if rc != 0:
+        raise SystemExit(rc)

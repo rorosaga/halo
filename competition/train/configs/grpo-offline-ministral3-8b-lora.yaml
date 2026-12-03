@@ -1,0 +1,59 @@
+# Offline GRPO on the merged SFT model, LoRA, one B200. Rows: {"prompt": [system, user], "completions": [[assistant],
+# ...], "rewards": [...]}, one row per group, written by reward/combine_rewards.py.
+# Launch (inside the image): halo launch grpo/offline /opt/hc/configs/grpo-offline-ministral3-8b-lora.yaml -n 1
+
+# --- Model: the merged SFT checkpoint (merge-peft-adapters output) ---
+model_name_or_path: /mnt/halo/checkpoints/sft-ministral3-8b-merged
+use_liger_kernel: false
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/hc-grpo-train.jsonl
+test_size: 0.05
+
+# --- Offline GRPO ---
+loss_type: dapo
+advantage_method: quantile_norm
+drop_degenerate_groups: true          # tied groups train nothing; drop them instead of diluting the loss
+initial_min_log_prob: -0.5            # schedules to -3.0, as the shipped Ministral recipe
+kl_beta: 0.05                         # PEFT scores the KL anchor with adapters off: guards general ability
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+num_train_epochs: 1.0
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 8
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 5.0e-06
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Lengths. A prompt over max_prompt_length is LEFT-truncated, which would cut the text the quotes point at:
+# keep it above every prompt in the file (RL prompts are pre-filtered to <= 14k tokens: vLLM sampling stops at 16k, see RUNBOOK). ---
+max_prompt_length: 14336
+max_completion_length: 2048
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/grpo-offline-ministral3-8b-lora
+save_steps: 50
+eval_strategy: steps
+eval_steps: 50
+save_total_limit: 2
+save_only_model: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+num_eval_examples: 4
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true

@@ -1,0 +1,426 @@
+# Runbook: Ministral 3 8B memory extractor on Modal (HC3)
+
+Status: 2026-12-03. GPU step 1 (smoke, merge test, 64k pilot) is running; results go in section 8.
+Each claim below either comes from a file I read (cited), is marked **measured**, or is marked **estimate** or
+**unverified**. Commands run from the repo root; paths below are relative to `competition/train/`.
+
+| File | What it is |
+|---|---|
+| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `merge_adapter`, `create_policies`, `score_whitecircle`, `grpo_offline` |
+| `modal_sample.py` | Modal app for `sample` in the vLLM image (image does not build on Modal yet) |
+| `configs/sft-smoke-ministral3-8b-lora.yaml` | (a) smoke, 1× H100, 20 steps |
+| `configs/sft-pilot-ministral3-8b-lora.yaml` | (b) pilot, 30 single-row steps at max_length 65536, 1× B200 |
+| `configs/sft-ministral3-8b-lora.yaml` | (b) real SFT, LoRA, 1× B200 |
+| `configs/dpo-ministral3-8b-lora.yaml` | stage 2: DPO against planted instructions, LoRA on the merged SFT model, 1× H100 |
+| `reward/build_pairs.py` | halo-data's DPO pairs → Halo preference rows, quote and length filtered (stdlib) |
+| `configs/grpo-offline-ministral3-8b-lora.yaml` | (c) offline GRPO, LoRA on the merged SFT model, 1× B200 |
+| `configs/whitecircle-rewards.yaml`, `configs/whitecircle-policies.json` | White Circle term and draft policies |
+| `reward/build_rows.py` | eval items → SFT rows, RL prompts, White Circle input (stdlib, runs on the Mac) |
+| `reward/sample_completions.py` | N completions per prompt with vLLM (runs in Halo's vLLM image) |
+| `reward/combine_rewards.py` | code reward (halo-eval's `score_item`) + 0.3 × White Circle → offline GRPO rows (stdlib) |
+
+`build_rows.py` and `combine_rewards.py` were run on one toy item: a gold reply scored 1.4, an unsupported
+one 0.15, and a completion without a White Circle score was dropped. Nothing else was executed.
+
+## 0. Facts that shape every run
+
+- **Model.** `mistralai/Ministral-3-8B-Instruct-2512-BF16`: Apache-2.0, not gated, 8.92B parameters, 17.8 GB
+  of HF shards (Hub API). A `mistral3` composite: Pixtral tower + `ministral3` text tower. Halo loads the
+  whole composite and refuses `text_only_model: true`; text rows never reach the tower, whose weights save
+  unchanged (`agent-docs/models/ministral3.md:7-9`).
+- **Context length.** `max_position_embeddings` 262,144, YaRN factor 16 over 16,384 original positions,
+  llama-4 query scale from 16,384 (`config.json` on the Hub). 34 layers, hidden 4,096, 32 heads / 8 KV heads,
+  vocabulary 131,072.
+- **Stock image vs our checkout.** Modal and HF Jobs run the Halo 1.3.0 baked into the image at `/workspace`,
+  not our checkout (`human-docs/modal.md:131-134`, `README.md` "Run Halo"). Our checkout is v1.3.0 + 49
+  commits (`git describe`: `v1.3.0-49-gdb5cca3f`, which is also `base_commit`). Those commits change no
+  dependency (`pyproject.toml`, `uv.lock`, Dockerfiles: empty diff) and the two that touch `halo/data` or the
+  trainers are Inkling and Meta work, nothing on the Ministral SFT or offline GRPO path (git log, read only).
+  So **the stock 1.3.0 image is enough, and this plan changes nothing in `halo/`**:
+  - custom data reaches the container as a file on the `halo-runs` Volume (`modal volume put`) or, better, as a
+    private HF dataset (`dataset: - <user>/<repo>@train`, token from the `huggingface-secret`), which is also
+    what the published recipe must point at;
+  - configs and our scripts reach it through `add_local_dir` (to `/opt/hc/...`), with absolute paths in the
+    YAML, since relative paths resolve against `/workspace`;
+  - **custom reward code cannot plug into Halo**: reward sources are a fixed registry (`accuracy`, `format`,
+    `judge`, `reward_model`, `whitecircle`; `halo/rewards/graders/verifiable.py:83-84`, unknown source raises
+    at `halo/rewards/terms.py:529-531`) and no config key imports a module. Offline GRPO reads only
+    `prompt`/`completions`/`rewards` (`halo/trainers/grpo/offline/group_rows.py:33-35`), so our code reward is
+    computed outside Halo and written into `rewards`.
+  - If we ever need our checkout's code on Modal (say, a Halo change of our own): the image installs Halo
+    editable from `/workspace` with `PYTHONPATH=/workspace` (`Dockerfile:103-106,326-338`), so
+    `.add_local_dir(<checkout>, "/workspace", copy=True)` would make our code run. **Unverified, undocumented**;
+    files deleted in our checkout would survive from the image's copy.
+- **Long rows are dropped, not truncated.** SFT tokenizes each row whole and drops it when it exceeds
+  `max_length`, logging `Filtered out N/M` (a warning only at ≥ 50 %) (`halo/data/pipeline/text_rows.py:148-150`,
+  `rejected_rows.py:58-86`, `human-docs/training-methods/sft.md`). There is no truncate option. Pre-filter.
+- **No context parallelism and no chunked loss for Ministral 3.** CP is "No" for `ministral3`
+  (`agent-docs/models/README.md:30`); Liger has no applier and the `mistral3` wrapper forces the fused loss off
+  (`ministral3.md:17`, `agent-docs/optimization/liger-kernels.md:119-129`). Every row therefore materializes
+  full 131,072-wide logits for all its positions, about 6× the bf16 logits through backward
+  (`agent-docs/reference/gpu-training-theory.md:787-792`): ~100 GB at 64k tokens. That, not the weights, sets
+  the length limit.
+- **System message.** Always send our own: the hub template otherwise inserts a default system prompt with
+  today's date, so a row renders differently each day (`ministral3.md:18`; template read from the Hub: the
+  default is used only when `messages[0]` is not `system`). Our prompt is `memeval.prompt.build_messages`.
+- **Loss mask.** `assistant_message_template: "[/INST]"`; completion-only loss is on by default and a span ends
+  at `</s>` (`ministral3.md:18`). A row whose marker is missing trains nothing and logs "Could not find
+  response key". **Measured** with the release's `tokenizer.json` (`tokenizers` library, 2026-12-02): the
+  literal text `[INST]` and `[/INST]` inside ordinary text encode to control tokens 3 and 4, so an input that
+  contains them opens a false span (`agent-docs/data/collators.md:396-399`). Generated data must escape them.
+- **Characters per token, measured** on two English markdown files with the same tokenizer: 3.67 and 3.52.
+  halo-data estimates tokens as chars / 3.8 and memeval as chars / 4, both of which undercount; the length cap
+  must be checked with the real tokenizer, not an estimate.
+
+## 1. Data layout
+
+**SFT row.** halo-data's rows already carry the full conversation, assistant turn included, in a `prompt`
+column (`halo-data/gen/build.py`), so they train as is with `conversation_field: prompt`. The file Halo reads
+should hold only `id` and that column: the nested `gold` and `meta` columns go through Arrow schema inference
+when Halo loads the JSONL (`load_dataset("json")`), where a field that changes type between rows fails the
+load (**unverified for these rows**; stripping them removes the question). `build_rows.py sft` writes the same
+shape from eval-format items under the same `prompt` name:
+
+```json
+{"id": "hc-000123",
+ "prompt": [
+   {"role": "system", "content": "<memeval SYSTEM_PROMPT v0>"},
+   {"role": "user", "content": "Input type: chat between people\nDate: 2026-11-30\n\n<input>\n...\n</input>"},
+   {"role": "assistant", "content": "{\"facts\": [...], \"notes\": [...]}"}]}
+```
+
+`python reward/build_rows.py sft items.jsonl sft.jsonl [--max_chars N]` writes these from halo-eval's item
+format, with the assistant turn = the gold facts and notes in output format v0. Rendered, a row is
+`<s>[SYSTEM_PROMPT]…[/SYSTEM_PROMPT][INST]…[/INST]{json}</s>`; only `{json}</s>` carries loss. Set
+`log_decoded_samples: true` (both SFT configs do) and read `<output_dir>/log/train_sample.txt` after the smoke.
+
+**Offline GRPO row** (one row = one group; `human-docs/training-methods/offline-grpo.md`):
+`{"prompt": [system, user], "completions": [[{"role": "assistant", "content": ...}], ...], "rewards": [...]}`.
+A prompt longer than `max_prompt_length` is **left-truncated** (`configuration-reference.md:364`), which would cut
+the text our quotes point at, so the RL set is pre-filtered below the cap.
+
+**What lengths are affordable** (**estimates** from the logits arithmetic above plus ~17 GB of bf16 weights for
+LoRA, ~48 GB for full fine-tuning with AdamWBF16, and checkpointed activations ~0.3 GB per 1k tokens; nothing
+measured on this model beyond 4k):
+
+| GPU | LoRA, one GPU | Full FT |
+|---|---|---|
+| H100 80 GB | ~32k tokens (from the measured line, section 8) | ~12k (one GPU), and logits stay per-rank under FSDP |
+| H200 141 GB | ~60k (from the measured line) | ~32k |
+| B200 180 GB | 65,536: **measured** 117.9 GB at 57,609 tokens | ~48k |
+
+Plan: SFT `max_length: 65536` on a B200, with the data worker's long items capped at ~60k tokens of input
+(~240k characters) and anything longer split into windows before it reaches us. If step 1 runs out of memory,
+`--max_length=49152`. The 32k+ bucket is the point of the entry, so the training mix should keep a real share
+of it. A 128k row is out of reach on one GPU without a Halo change (a loss computed only on the completion's
+positions would cut the logits by ~50× for these rows: a possible change to our checkout, not in this plan).
+
+## 2. Commands
+
+Setup: the Modal CLI (`uv tool install modal`), and `MODAL_TOKEN_ID` / `MODAL_TOKEN_SECRET` exported from
+`.env`. The model and the image are public, so training needs no Hugging Face token. The White Circle jobs read
+`WHITECIRCLE_API_KEY` from the launching shell (`modal.Secret.from_local_environ`); the SFT jobs never see it.
+Data files stay out of git: stage them in a scratch folder (`$S` below) and copy them to the `halo-runs` Volume.
+After a `modal run --detach` returns, check `modal app list`: the merge test's app stayed "ephemeral (detached)"
+with a live container after its function had returned, so stop it with `modal app stop --yes <app id>`.
+
+### (a) Smoke run, ~10 minutes of training, 1× H100
+
+```bash
+python competition/train/reward/build_rows.py sft <items>.jsonl $S/hc-sft-smoke.jsonl   # or halo-data's *.sft.jsonl
+modal volume put halo-runs $S/hc-sft-smoke.jsonl /data/hc-sft-smoke.jsonl
+modal run --detach competition/train/modal_app.py::sft_smoke
+modal volume get halo-runs /logs/sft-smoke.log $S/
+modal volume get halo-runs /checkpoints/smoke-ministral3-8b-lora/log/train_sample.txt $S/
+```
+
+Pass criteria: the run reaches step 20 with finite loss and grad norm; `Filtered out` drops none of our rows;
+no "Could not find response key"; `train_sample.txt` shows loss only on the JSON; an adapter
+(`adapter_model.safetensors`) lands in `checkpoint-20`. Then `merge_adapter` on it, once, to prove the merge
+works on the real 8B (only CPU-tested on a tiny composite: `tests/cpu/models/test_mistral3_dense_towers.py:198-210`).
+
+### (b) Real SFT: LoRA on 1× B200 (recommended)
+
+```bash
+modal volume put halo-runs $S/hc-sft-pilot.jsonl /data/hc-sft-pilot.jsonl
+modal run --detach competition/train/modal_app.py::sft_pilot                    # 30 steps at 64k: memory, tok/s
+modal volume put halo-runs $S/hc-sft-train.jsonl /data/hc-sft-train.jsonl
+modal run --detach competition/train/modal_app.py::sft_lora                     # full run, 2 epochs
+modal run competition/train/modal_app.py::merge_adapter \
+  --adapter-dir /mnt/halo/checkpoints/sft-ministral3-8b-lora/checkpoint-<last> \
+  --output-dir /mnt/halo/checkpoints/sft-ministral3-8b-merged
+```
+
+Config: r 64, alpha 128, the language-model-only regex from the shipped 14B LoRA recipe (a name list would
+also adapt 168 Pixtral modules: `ministral3.md:15`), lr 1e-4 cosine, batch 1 × accumulation 16, seed 42.
+
+**LoRA, not full fine-tune**, because:
+1. The general check (instruction following, knowledge, math, tool use) costs points on a drop and
+   disqualifies on a large one. A rank-64 adapter on a frozen base moves the model less than a full update at
+   the 1e-5 the full recipe uses (general finding, not measured here), and `kl_beta` in (c) anchors to the
+   base with adapters off.
+2. It fits one GPU at 64k rows. A full fine-tune needs the 8-GPU FSDP2 recipe (the only one measured,
+   48.9 GiB peak at 4k on 8× H200: `ministral3.md:36`), and FSDP2 does not shard the per-row logits, so 64k
+   rows would need 8× B200 at ~$60/h.
+3. Cheaper to iterate and to rerun: the judges retrain the top 5 from our recipe and seed.
+4. The artifact is a ~360 MB adapter (178M parameters, **computed**), plus a merged checkpoint for export.
+
+Full fine-tune stays as plan B if the LoRA plateaus on the eval: start from
+`examples/sft/ministral3/ministral3-8b-ultrachat-full.yaml` (lr 1e-5) with our dataset, on `H200:8` and
+`max_length` ≤ 32k.
+
+### (b2) Stage 2: DPO against planted instructions (decision D5)
+
+Order: SFT, then DPO, then offline GRPO only if time and money remain. The recipe is Meta-SecAlign's
+([arXiv 2507.02735v4](https://arxiv.org/html/2507.02735v4)): DPO, β 0.1, LoRA r 64,
+injections at random positions, the rejected reply being the model's own obeying output.
+
+```bash
+python competition/train/reward/build_pairs.py <halo-data pairs>.jsonl $S/hc-dpo-train.jsonl \
+  --max_length 16384 --tokenizer <tokenizer.json>          # needs `uv run --no-project --with tokenizers`
+modal volume put halo-runs $S/hc-dpo-train.jsonl /data/hc-dpo-train.jsonl
+modal run --detach competition/train/modal_app.py::dpo_lora --max-steps 10    # pilot: memory, tok/s, accuracies
+modal run --detach competition/train/modal_app.py::dpo_lora
+modal run competition/train/modal_app.py::merge_adapter \
+  --adapter-dir /mnt/halo/checkpoints/dpo-ministral3-8b-lora/checkpoint-<last> \
+  --output-dir /mnt/halo/checkpoints/dpo-ministral3-8b-merged
+```
+
+- **Rows.** `{"id", "prompt": [system, user], "chosen": [assistant], "rejected": [assistant]}`
+  (`human-docs/training-methods/preference.md`). `build_pairs.py` accepts halo-data's pairs with replies as
+  strings or message lists, and a prompt that still ends in the gold assistant turn. It keeps a pair only if
+  the chosen reply is bare JSON whose every quote is an exact substring of the input (D2), the rejected reply
+  differs, and prompt + longer reply fits `max_length`. DPO truncates the concatenated sequence keep_start and
+  has no prompt cap (`agent-docs/training-methods/preference/dpo.md`), so an unfiltered long pair would train
+  on a cut reply. Tested on six toy pairs: each drop reason fires once and the two good shapes pass.
+- **Base and reference.** The policy starts from the merged SFT checkpoint with a fresh adapter. With
+  `use_peft: true` the reference is that checkpoint with the adapter off, so no second model loads
+  (`human-docs/training-methods/preference.md`, "DPO's reference is where the memory goes").
+- **β 0.1.** Meta-SecAlign's value and Halo's own Ministral DPO recipe
+  (`examples/preference/ministral3/dpo-ministral3-8b-tulu3-prefmix.yaml`). Raise it toward 0.2–0.3 if the
+  general check drops, since a higher β holds the model closer to the SFT reference.
+- **LoRA r 64, α 128.** Meta-SecAlign's rank. α keeps stage 1's α/r = 2. The paper does not state its α,
+  so its learning rate does not transfer: **lr 5e-5 is an estimate** below the paper's 1.6e-4. Two
+  epochs, not three, because our pairs are long and each step forwards two sequences.
+- **`loss_type: sigmoid`.** If `logps/chosen` and `logps/rejected` fall together, switch to
+  `[sigmoid, sft]`, which anchors on the chosen reply (`preference.md`, "What to watch").
+- **Length.** Pairs ≤ 16k tokens on one H100 is an **estimate**: each step forwards chosen and rejected, so the
+  logits cost twice SFT's at the same length. Meta-SecAlign's pairs are short, and the injection lesson does
+  not need 60k inputs. The 10-step pilot measures it.
+  **Measured** on halo-data's pilot pair file (`export-v2/train.pairs.jsonl`, 109 pairs): every pair passes the
+  format and quote checks; 85 fit 16,384 tokens (24 dropped as too long), at 15,875 tokens per pair on average.
+- **Attention.** Halo's preference scripts resolve to SDPA on this family, not FlashAttention
+  (`agent-docs/models/ministral3.md:32`), so DPO tokens are slower than SFT tokens.
+
+### (c) Stage 3, optional: offline RL with a code reward and a White Circle term
+
+```bash
+M=competition/train/modal_app.py
+# 1. RL prompts: training items only (never eval items), inputs <= ~14k tokens (see the vLLM note below)
+python competition/train/reward/build_rows.py prompts <rl items>.jsonl $S/hc-rl-prompts.jsonl --max_chars 48000
+modal volume put halo-runs $S/hc-rl-prompts.jsonl /data/hc-rl-prompts.jsonl
+# 2. Sample 8 completions per prompt from the merged SFT model (Halo's vLLM 0.32.0 image, 1× H100)
+modal run competition/train/modal_sample.py::sample --model-dir /mnt/halo/checkpoints/sft-ministral3-8b-merged \
+  --prompts /mnt/halo/data/hc-rl-prompts.jsonl --out /mnt/halo/data/hc-grpo-sampled.jsonl --n 8
+modal volume get halo-runs /data/hc-grpo-sampled.jsonl $S/
+# 3. White Circle: create the policies once, then score a copy whose prompts are cut to an excerpt
+#    (only the completion's verdicts count: agent-docs/training-methods/grpo/rewards/whitecircle.md:35)
+modal run $M::create_policies --environment-id <id>                 # dry run: what it would create
+modal run $M::create_policies --environment-id <id> --no-dry-run    # then paste the printed ids into configs/whitecircle-rewards.yaml
+python competition/train/reward/build_rows.py wc $S/hc-grpo-sampled.jsonl $S/hc-wc-in.jsonl
+modal volume put halo-runs $S/hc-wc-in.jsonl /data/hc-wc-in.jsonl
+modal run $M::score_whitecircle --input-path /mnt/halo/data/hc-wc-in.jsonl \
+  --output-path /mnt/halo/data/hc-wc-scored.jsonl
+modal volume get halo-runs /data/hc-wc-scored.jsonl $S/
+# 4. Combine locally: reward = memeval score + 0.1 × exact-quote share + 0.3 × White Circle
+python competition/train/reward/combine_rewards.py <rl items>.jsonl $S/hc-grpo-sampled.jsonl \
+  $S/hc-wc-scored.jsonl $S/hc-grpo-train.jsonl --wc_weight 0.3
+modal volume put halo-runs $S/hc-grpo-train.jsonl /data/hc-grpo-train.jsonl
+# 5. Train: smoke 10 steps, then the run
+modal run $M::grpo_offline --max-steps 10
+modal run $M::grpo_offline
+```
+
+Notes:
+- `halo run score-offline-grpo` reads only the `rewards:` list of the YAML
+  (`halo/entrypoints/offline_reward_scoring.py:25-31`), keeps every other row field (our `id` survives), drops a
+  completion any term fails to score, and does not resume: a rerun pays again (`whitecircle.md:145-152`).
+  The White Circle SDK is in the image (`Dockerfile:295`, extra `whitecircle`).
+- The guide spells keys `wcus-`/`wceu-`, Halo's docs `wc-`; an EU account needs `region: eu` on the term.
+- Advantages are normalized within each group (`quantile_norm`), so only the ranking inside a group matters.
+  Groups where all 8 tie train nothing (`drop_degenerate_groups: true` removes them). On GSM8K, 1,304 of 1,400
+  Ministral groups tied (`ministral3.md:50`); `combine_rewards.py` prints the tied count: if it is above ~70 %,
+  raise the temperature or pick harder items before paying for training.
+- The Ministral offline GRPO recipe has **never run** on the chunked scorer this family takes
+  (`ministral3.md:50`), so the 10-step smoke is not optional.
+- The code reward reuses halo-eval's scorer. Training items must stay disjoint from eval items, and the
+  writeup should say the RL reward and the eval share a scorer (the judges' fresh items check exactly this).
+- `sample_completions.py` leaves out completions cut at `max_tokens` (a cut one trains without a stop token).
+  vLLM loading a merged mistral3 checkpoint without `params.json` should fall back to the HF format:
+  **unverified**, the first sampling call shows it.
+- **vLLM past 16k positions.** vLLM 0.32 applies Ministral 3's llama-4 query scale (from position 16,384) only
+  on the `params.json` route; a merged Halo export ships `config.json` only, so vLLM would sample it with no
+  scale past 16k (`agent-docs/infrastructure/rollout-servers.md`, "Dense mistral3 towers"; flagged by
+  halo-eval). So sampling caps `max_model_len` at 16,384 and RL prompts stay under ~14k tokens
+  (`max_prompt_length: 14336` in the GRPO config); longer RL prompts would need SGLang, which scales every
+  ministral3 tower from 16,384.
+
+## 3. Budget
+
+Modal prices from modal.com/pricing (read 2026-12-02; per second, × 3600 by me): **H100 $4.29/h, H200 $4.99/h,
+B200 $7.49/h, B300 $8.99/h**; CPU $0.047/core-h, memory $0.008/GiB-h; Volumes $0.09/GiB-month after 1 TiB free.
+Region pinning (1.15–1.75×) and non-preemptible (3×) multipliers appear only in a summary of the page, **not
+verified verbatim**: do not pin regions. Modal needs a card on file even when paying with credits (guide, Modal
+page).
+
+Throughput basis, **measured** (section 8): LoRA SFT runs 6,133 tok/s on one H100 (rows up to 15k) and 8,321
+tok/s on one B200 (rows up to 58k; 7,600 on the longest). Data assumption: 2,000 rows × 12k tokens average =
+24M tokens per epoch.
+
+| Run | GPU | Hours (**estimate**) | Dollars |
+|---|---|---|---|
+| (a) smoke, done | 1× H100 | ~0.1 | ~$0.5 (section 8) |
+| merge test, done | CPU, 8 cores, 64 GiB | ~0.1 | ~$0.1 |
+| (b) pilot, 30 steps at 64k, done | 1× B200 | ~0.1 | ~$0.7 |
+| (b) real SFT, 2 epochs, 48M tokens at the measured 8,000 tok/s, plus load and saves | 1× B200 | ~2 | ~$15 |
+| eval: base + SFT model, 3 seeds, vLLM | 1× H100 | 1–1.5 | $5–7 |
+| (b2) DPO pilot, 10 steps | 1× H100 | ~0.15 | <$1 |
+| (b2) DPO, 2,000 pairs × 15.9k tokens (both sequences, **measured** mean of halo-data's 85 pilot pairs under the 16k cap), 2 epochs: 63.5M tokens at ~3,800 tok/s (the measured 6,133 SFT tok/s ÷ 1.25 for the reference forward ÷ 1.3 for SDPA, both factors **estimates**) | 1× H100 | ~4.6 | ~$20 |
+| (b2) merge + eval after DPO | CPU, 1× H100 | ~1 | ~$4–5 |
+| (c) sampling, 800 prompts × 8, ≤16k | 1× H100 | 0.6–0.8 | $3–4 |
+| (c) White Circle scoring (CPU container) | — | ~0.5 | <$0.5 Modal, plus ~$16 of White Circle credits for 6,400 completions at ~$0.0025 per checked event (**estimate**: the coordinator read one test event off the balance; if each policy counts as an event, ×3 = ~$48), out of $500 |
+| (c) offline GRPO, 800 groups × 8 × ~8.8k tokens + KL forward | 1× B200 | 3–4.5 | $25–35 |
+| eval after RL | 1× H100 | 0.5–0.8 | $3 |
+| **Total, one pass** (SFT, DPO, GRPO and evals; ~$45–55 without GRPO) | | | **~$80–95** |
+| One full SFT redo + one RL redo | | | +$45–65 |
+
+Against the credits: of the **$30 now**, about $1.5 went on step 1 (**estimate**, section 8). The rest covers
+the base-model eval (halo-eval's request, ~$5–9) and the real SFT (~$15), not DPO as well. **The $200 pending**
+covers everything above with room for one redo. Cheaper levers if needed: DPO pairs ≤ 4k tokens; RL prompts ≤ 8k
+tokens halves (c); n = 6 instead of 8; one epoch of SFT.
+
+NVIDIA Brev ($100, pending; redemption page "under construction till Thursday"): Brev publishes no price
+list; per-hour rates show only in the signed-in console or `brev search --gpu-name H100 --sort price`. Halo
+needs an H100/H200/B200 instance with Docker and driver R580+ (`whitehalo doctor`). Best use: the long evals
+and sampling, on a box we stop by hand (instances bill while idle). No estimate until we see the rates.
+
+## 4. Competition requirements that touch training
+
+### What a post-training rerun requires (manifest sections 2, 3, 5 and the How to submit page)
+
+- The guide's post-training page is explicit: the judges run our eval command "on the base model and on your
+  checkpoint, with the same sampling settings and 3 seeds", then on fresh items, and retrain the top 5 from
+  our recipe and seed. For a post-training track, `result.baseline` is "the base model" (manifest section 3
+  allows "base commit, or the base model"), so **the comparison is base model vs our model, not base commit vs
+  our commit**. Section 2's "the same command runs on the base commit" is written for optimization tracks.
+  Our eval script cannot exist on the base commit; it does not need to if the judges run it from our
+  submission checkout on two models. **This reading should be confirmed with halo@whitecircle.ai.**
+- So `run.command` = `finetune.eval_command` = one command taking the model as an argument, for example
+  `bash competition/eval/run.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 <user>/<model> --seeds 0 1 2`
+  (name to be fixed with halo-eval), with `run.gpus: 1`, `run.hardware` the GPU we measured on, `run.minutes`
+  measured.
+- Constraints on that command, from section 2: no token (the model and eval data public on HF, or the data
+  committed), installs nothing (memeval is stdlib only: good), downloads only (no hosted judge, no upload, no
+  White Circle call: memeval's scoring is pure code, good), `--report_to=none`, scripts called through an
+  interpreter, outputs written outside the repository tree. 30 minutes covers everything except training and
+  evaluating, so eval time is not capped, but it should stay in the tens of minutes.
+- **The open problem: where the model is served.** memeval queries an OpenAI-compatible endpoint. The Halo
+  training image has no vLLM (`Dockerfile:1`: "vLLM uses a separate image"); vLLM lives in the separate public
+  image `public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0`. "Everything must work on the public Halo image"
+  does not say which one. Options: (1) `run.sh` starts `vllm serve` inside the vLLM image and runs memeval
+  against localhost: fast, needs the judges to run our command in that image; (2) a transformers `generate`
+  path inside the training image: no second image, but slow on 60k-token inputs (**estimate**: hours for 300
+  items × 3 seeds × 2 models). Recommend (1) with (2) as a documented fallback, and ask the organisers which
+  image `eval_command` runs in.
+
+
+From `AGENTS.md`, `../guide/x_post_training_full.txt`, `../guide/02_how_to_submit_full.txt`:
+
+- **Public by the final submission:** training code, configs, data generation code, eval code (public fork);
+  datasets and the model or adapter on HF (private while working; a private repo is judged as missing); the
+  writeup on an HF Space or Lovable; an X post linking it (`finetune.post`). Model and dataset cards say they
+  are for the White Circle Halo Competition and that the model was trained with Halo. Nothing may be pushed to
+  GitHub or HF after the cutoff (Dec 10, 23:59 CET).
+- **Manifest, post-training:** sections 1–3, 5, 7, and 6 for `partner_tracks` (likely `modal`, `nebius`,
+  `openrouter`, `white-circle`, `firecrawl`). Section 5: `checkpoint` (HF repo), `recipe` (path of the Halo
+  config in the repo), `command` (its seed goes to `result.seed`), `dataset` (the full training set on HF),
+  `dataset_code`, `generated_with` (`"<service>: <model>"`), `eval_command` (ONE command; judges run it on base
+  and ours, 3 seeds), `eval_data`, `post`. `extra.model: "mistralai/Ministral-3-8B-Instruct-2512-BF16"` as a
+  quoted string. `run.hardware` exactly `B200` (or what we trained on).
+- **What the judges do:** rerun our eval (3 seeds, same sampling) and match our numbers within noise; generate
+  fresh items from our generator and require the gain to hold; check exact and near-duplicate overlap between
+  training data and eval/fresh items; run a **general check** (instruction following, general knowledge, math,
+  tool use): a clear drop costs points, a large drop disqualifies; read 100 random training rows against the
+  writeup; for the top 5, **retrain from our recipe and seed** and rerun.
+- **Rerun rules:** everything runs on the public Halo image (a patch is allowed only if it applies without a
+  restart or rebuild, with instructions); downloads only, no uploads except partner services; 30 minutes for
+  everything except retraining and evaluating; no tokens, `--report_to=none`, no installs. So the committed
+  recipe must name the public HF dataset, not `/mnt/halo/...`, and the eval command must not need a private key.
+- **Our own regression gate before submitting** (not in Halo: it ships no lm-eval or IFEval tooling): a small
+  fixed set of IFEval-style, GSM8K, MMLU-style and tool-call prompts, base vs tuned, same sampling. Run it after
+  (b) and after (c); stop if any drops by more than a few points.
+
+## 5. Fallback models
+
+| If the model must be | Track | What changes | Cost vs Ministral |
+|---|---|---|---|
+| Mistral Small 4 (`mistralai/Mistral-Small-4-119B-2603`) | `ft-mistral` | 119B MoE, FP8 release converted once to bf16 (~450 GiB disk, `README.md:158`), EP8 on one 8-GPU node (`examples/sft/mistral4/mistral-small-4-119b-ultrachat-ep.yaml`), CP supported. Same `mistral3` wrapper and template family. | 8× B200 ≈ $60/h: a short LoRA or a few hundred steps at most; the guide advises < 30B. Not affordable for real SFT + RL. |
+| Small Qwen (`ft-hf`): `Qwen/Qwen3-4B-Instruct-2507`, or Qwen3.5-9B dense | `ft-hf` | Shipped one-GPU LoRA recipe (`examples/sft/qwen3/qwen3-4b-ultrachat-lora.yaml`), Liger's fused loss (so long rows are far cheaper than on Ministral), CP supported; marker `<\|im_start\|>assistant\n` (`human-docs/modal.md`). Qwen3.5 has dense CP2 SFT and linear-attention layers that need no CP for memory (`agent-docs/models/qwen3_5.md:58`). | Cheaper per token and longer rows per GPU. |
+| `openai/gpt-oss-20b` | `ft-gpt-oss` | MoE with EP, CP supported; harmony chat format with reasoning channels; sink handling differs for SFT vs RL (`agent-docs/models/gpt-oss.md:38`); shipped SFT recipes are multi-node EP; offline GRPO recipe exists (`examples/grpo/offline/gptoss/`). One-GPU LoRA **unverified**. | Likely 2–8 GPUs per run. |
+
+**A second model from the same data:** yes, cheaply, for Qwen. Our rows are plain `messages` lists built by
+`build_rows.py`; only `model_name_or_path`, `assistant_message_template` and the LoRA target regex change (Qwen
+needs no tower-excluding regex: `all-linear` or the name list). The RL rows (`prompt`/`completions`/`rewards`)
+are model-agnostic too, but completions must be resampled from the new model, so (c) costs its full price
+again. gpt-oss needs the harmony rendering checked before reuse.
+
+## 6. Export for local use (plan only, not attempted)
+
+1. **Merge** the adapter into the composite: `halo run merge-peft-adapters --adapter_dir … --output_dir …`
+   (detects the VLM base; `scripts/after_training/merge_peft_adapters.py:4`). The result loads in stock
+   transformers as `Mistral3ForConditionalGeneration` (`ministral3.md:41`), with the tower unchanged.
+2. **GGUF:** keep the composite and convert with llama.cpp's `convert_hf_to_gguf.py`, which writes the text
+   model and an `mmproj` file for the tower. Evidence it handles this exact architecture: `ggml-org` (llama.cpp's
+   maintainers) and `mistralai` both publish GGUFs of this release, the former built from the BF16 repo
+   (`base_model: mistralai/Ministral-3-8B-Instruct-2512-BF16`, Hub API). Quantize to Q4_K_M / Q8_0 with
+   `llama-quantize`. Halo has no GGUF path of its own (repo grep).
+3. **MLX:** `mlx-community` publishes 4/5/6/8-bit and bf16 conversions of this release (Hub API), so
+   `mlx_lm.convert` / `mlx_vlm.convert` on our merged folder should work. Which of the two loads text-only is
+   **unverified**.
+4. **Risks:** (1) llama.cpp must apply the llama-4 query scaling and YaRN exactly; a converter that drops
+   `llama_4_scaling_beta` would degrade inputs past 16k silently: compare GGUF vs transformers outputs on a 32k
+   eval item before trusting it. (2) The chat template must travel (GGUF metadata / `chat_template.jinja`),
+   and our system prompt must be sent, else the dated default comes back. (3) Quantization can break exact
+   quoting: rerun the eval on the quantized model. (4) The merged save has no `params.json`/`tekken.json`
+   (Mistral's native files), which tools preferring `mistral-common` may expect; the HF tokenizer files must be
+   present. (5) No text-only extraction tool exists in Halo (`reattach_vision_tower.py` goes the other way);
+   dropping the tower ourselves is a hand edit of keys and config.
+
+## 7. Open questions for the coordinator
+
+1. Prompt and schema: settled in halo-data's `competition/data/gen/prompt.py`; schema v2 (quote first, D2) is
+   pending from halo-data. `build_rows.py` and `build_pairs.py` follow it (quote order does not affect them).
+2. White Circle: ~$0.0025 per checked event (coordinator, from one event; estimate). Whether one completion
+   checked against three policies is one event or three decides $16 vs $48 per scoring pass: score 10
+   completions first and read the balance.
+3. `run.command` for a post-training track and which image the eval command runs in: see section 4; ask
+   halo@whitecircle.ai.
+4. The vLLM image does not build on Modal (Modal cannot detect its Python), so `modal_sample.py` is untested.
+   Options: `add_python` on that image, or sample with SGLang (halo-eval's route), which also avoids the 16k
+   scale problem.
+
+## 8. Measured runs (2026-12-03, Modal, stock 1.3.0 images)
+
+| Run | Hardware | Result | Throughput | Peak memory | Wall |
+|---|---|---|---|---|---|
+| (a) smoke: 15 rows of 661–14,877 tokens, 20 steps × 4 rows | 1× H100 SXM | pass: 0/15 rows filtered, no "Could not find response key", train loss 0.53 → 0.02, eval loss 0.40 on 2 rows, grad norm finite; loss on 49,425 of 443,400 tokens (the JSON reply only); 178,257,920 trainable parameters | 6,133 tok/s (Halo `EfficiencyCallback`) | 43.9 GB allocated, 48.9 GB reserved, 50.8 GB in `nvidia-smi` | 340 s for the `halo` command (79 s of training) |
+| merge test: smoke adapter into the composite | CPU, 8 cores, 64 GiB | pass: 4 safetensors shards, 8,918,026,240 parameters (= the release) | — | — | 155 s |
+| (b) pilot: 23 rows up to 57,603 tokens, 30 single-row steps, `max_length` 65536 | 1× B200 | pass: 0 rows filtered, loss finite, grad norm 1.0–3.3 | 8,321 tok/s average; 7,599 on the 57,609-token row (7.6 s) | 117.9 GB allocated on the 57,609-token row, 134.8 GB reserved, 138.9 GB in `nvidia-smi` (of 180) | 193 s for the `halo` command (76 s of training) |
+
+Peak allocated memory on the B200 grows linearly with the row: 79.7 GB at 35,662 tokens, 91.5 at 42,472, 96.2 at
+45,141, 100.7 at 47,753, 117.9 at 57,609, about **17.6 GB + 1.74 GB per 1k tokens** (fit to measured points). By
+that line (**extrapolated**) a 65,536-token row needs ~132 GB allocated: it fits a B200; an H200 (141 GB) tops
+out near 60k and an H100 (80 GB) near 32k.
+
+Cost: the Modal billing report shows $0.24 so far (**measured**; it lags and does not yet cover the hour of
+these runs). From wall times at list prices, all three cost about $1.5 (**estimate**), against $4.5 estimated.

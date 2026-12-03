@@ -1,0 +1,56 @@
+# Real SFT: LoRA on Ministral 3 8B, one B200 (180 GB). Our memory-extraction rows up to 64k tokens.
+# Launch (inside the image): halo launch sft /opt/hc/configs/sft-ministral3-8b-lora.yaml -n 1
+
+# --- Model ---
+model_name_or_path: mistralai/Ministral-3-8B-Instruct-2512-BF16
+use_liger_kernel: false
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/hc-sft-train.jsonl
+conversation_field: prompt              # halo-data rows carry the whole conversation here
+test_size: 0.02
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.05
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+num_train_epochs: 2.0
+per_device_train_batch_size: 1        # rows are long: one per step, the effective batch comes from accumulation
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Length. 65,536 is an ESTIMATE of what one B200 holds with LoRA: the full-vocabulary logits (131,072 wide,
+# no chunked loss on mistral3) dominate. If step 1 runs out of memory, drop to 49152 and pre-split longer inputs.
+# Rows above max_length are dropped silently except for a "Filtered out N/M" line: pre-filter the data instead. ---
+max_length: 65536
+packing: false
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/sft-ministral3-8b-lora
+save_strategy: steps
+save_steps: 100
+save_total_limit: 3
+save_only_model: true
+eval_strategy: steps
+eval_steps: 100
+log_decoded_samples: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+enable_efficiency_metrics: true      # logs tokens/s and peak allocated memory per step
+dataloader_num_workers: 2
+
+# --- Chat template ---
+assistant_message_template: "[/INST]"
