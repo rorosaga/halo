@@ -7,6 +7,7 @@ See RUNBOOK.md next to this file.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import threading
@@ -57,6 +58,8 @@ def _prepare() -> None:
 
 def _sample_gpu_memory(peak: list[int], stop: threading.Event) -> None:
     """Record the highest device memory nvidia-smi reports (MiB, allocator cache and CUDA context included)."""
+    if shutil.which("nvidia-smi") is None:  # CPU containers (the merge) have no GPU to sample
+        return
     while not stop.wait(2.0):
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
@@ -115,12 +118,23 @@ def sft_lora(max_steps: int = -1) -> int:
     return _sft("sft-ministral3-8b-lora.yaml", "sft-lora", extra)
 
 
-# Stage 2: DPO against planted instructions, LoRA on the merged SFT model. Pairs <= 16k tokens: one H100 (estimate).
-@app.function(image=hopper, gpu="H100", volumes={"/mnt/halo": volume}, timeout=8 * 3600)
+# Stage 2: DPO against planted instructions, LoRA on the merged SFT model, one B200 (pairs up to 64k per sequence).
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=8 * 3600)
 def dpo_lora(max_steps: int = -1) -> int:
     extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
     return _run(
         ["halo", "launch", "dpo", "/opt/hc/configs/dpo-ministral3-8b-lora.yaml", "-n", "1", *extra], "dpo-lora"
+    )
+
+
+# DPO smoke on one B200: pilot pairs, one pair per step, from the merged SFT smoke checkpoint.
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=45 * 60)
+def dpo_smoke(max_length: int = -1, log_name: str = "dpo-smoke", probe: bool = False) -> int:
+    extra = [f"--max_length={max_length}"] if max_length > 0 else []
+    if probe:  # memory probe on the longest pairs: own output folder, no save, so the smoke adapter stays intact
+        extra += ["--output_dir=/mnt/halo/checkpoints/dpo-probe", "--save_strategy=no"]
+    return _run(
+        ["halo", "launch", "dpo", "/opt/hc/configs/dpo-smoke-ministral3-8b-lora.yaml", "-n", "1", *extra], log_name
     )
 
 

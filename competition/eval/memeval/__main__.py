@@ -34,7 +34,9 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--items", required=True)
     r.add_argument("--base-url", default=None, help="OpenAI-compatible base, e.g. http://localhost:8000/v1")
     r.add_argument("--local", action="store_true", help="load --model in-process with transformers (one GPU)")
-    r.add_argument("--batch-tokens", type=int, default=131072, help="--local: padded tokens per generation batch")
+    r.add_argument(
+        "--batch-tokens", type=int, default=0, help="--local: padded tokens per batch (0: from free memory)"
+    )
     r.add_argument("--model", required=True)
     r.add_argument("--api-key-env", default=None, help="name of the env var holding the key (never the key itself)")
     r.add_argument("--env-file", default=None, help="KEY=VALUE file to read keys from")
@@ -90,7 +92,7 @@ def _parser() -> argparse.ArgumentParser:
     lo.add_argument("--data", required=True, help="path of locomo10.json (CC BY-NC; keep it out of the repo)")
     lo.add_argument("--base-url", default=None)
     lo.add_argument("--local", action="store_true")
-    lo.add_argument("--batch-tokens", type=int, default=131072)
+    lo.add_argument("--batch-tokens", type=int, default=0)
     lo.add_argument("--model", required=True)
     lo.add_argument("--api-key-env", default=None)
     lo.add_argument("--env-file", default=None)

@@ -10,13 +10,13 @@
 #
 # Labels written into report.json: MEMEVAL_LABEL (display name), MEMEVAL_ROLE (base | base-fewshot | tuned | hosted).
 # Settings: MEMEVAL_MODE (whole | chunked: long inputs read in parts of about 10k tokens), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (4096), CONTEXT (65536), PORT (30000),
-# MEMEVAL_BACKEND (auto | url | sglang | docker | transformers), BATCH_TOKENS (131072, transformers only).
+# MEMEVAL_BACKEND (auto | url | sglang | docker | transformers), BATCH_TOKENS (0 = sized from free GPU memory; transformers only).
 #   url           an OpenAI-compatible server already running: MEMEVAL_BASE_URL, MEMEVAL_MODEL, and
 #                 MEMEVAL_API_KEY_ENV naming the variable that holds its key, if it needs one
-#   sglang        SGLang in this interpreter (inside the SGLang image)
-#   docker        the public SGLang image, started through docker
-#   transformers  the model loaded in-process on one GPU (inside the Halo image, which has no inference server)
-# auto picks the first that applies, in that order.
+#   transformers  the model loaded in-process on one GPU: the reference route, the one the stock Halo image runs
+#   sglang        SGLang in this interpreter (inside the SGLang image): faster, for cross-checks only
+#   docker        the public SGLang image, started through docker: the same, from a host with no torch
+# auto takes url when MEMEVAL_BASE_URL is set, else transformers where torch and transformers import, else docker.
 #
 # SGLang, not vLLM: SGLang 0.5.22 applies Ministral 3's llama-4 query scale from position 16,384 to the Hub release
 # and to a merged Halo export alike, while vLLM 0.32 applies it only on the params.json route, which an export lacks.
@@ -27,6 +27,9 @@ MODEL=${1:?usage: bash competition/eval/run.sh MODEL [ITEMS] [OUT]}
 HERE=$(cd "$(dirname "$0")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 PY=${PYTHON:-$(command -v python3 || command -v python)}
+for f in __init__.py prompt.py chunking.py; do  # memeval imports the training prompt and chunker from competition/data
+  [[ -f $REPO/competition/data/gen/$f ]] || { echo "competition/data/gen/$f is missing: run.sh needs a full checkout of the repository" >&2; exit 2; }
+done
 ITEMS=${2:-${MEMEVAL_ITEMS:-}}
 [[ -n $ITEMS ]] || { echo "give ITEMS (a JSONL path or https URL) or set MEMEVAL_ITEMS" >&2; exit 2; }
 OUT=${3:-${HALO_SCRATCH:-${TMPDIR:-/tmp}}/memeval/$(basename "$MODEL")}
@@ -50,10 +53,9 @@ ITEMS=$("$PY" -c "import os,sys; print(os.path.abspath(sys.argv[1]))" "$ITEMS")
 BACKEND=${MEMEVAL_BACKEND:-auto}
 if [[ $BACKEND == auto ]]; then
   if [[ -n ${MEMEVAL_BASE_URL:-} ]]; then BACKEND=url
-  elif "$PY" -c "import sglang" 2>/dev/null; then BACKEND=sglang
-  elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then BACKEND=docker
   elif "$PY" -c "import torch, transformers" 2>/dev/null; then BACKEND=transformers
-  else echo "no way to run $MODEL here: no server URL, no SGLang, no docker, no torch" >&2; exit 2
+  elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then BACKEND=docker
+  else echo "no way to run $MODEL here: no server URL, no torch and transformers, no docker" >&2; exit 2
   fi
 fi
 echo "backend: $BACKEND   items: $ITEMS   out: $OUT" >&2
@@ -65,7 +67,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-target=(--model "$MODEL" --local --batch-tokens "${BATCH_TOKENS:-131072}")
+target=(--model "$MODEL" --local --batch-tokens "${BATCH_TOKENS:-0}")
 if [[ $BACKEND == url ]]; then
   target=(--base-url "${MEMEVAL_BASE_URL:?set MEMEVAL_BASE_URL}" --model "${MEMEVAL_MODEL:?set MEMEVAL_MODEL}")
   [[ -n ${MEMEVAL_API_KEY_ENV:-} ]] && target+=(--api-key-env "$MEMEVAL_API_KEY_ENV")

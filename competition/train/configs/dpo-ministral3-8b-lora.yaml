@@ -1,4 +1,4 @@
-# Stage 2: DPO against planted instructions (Meta-SecAlign recipe), LoRA on the merged SFT model, one GPU.
+# Stage 2: DPO against planted instructions (Meta-SecAlign recipe), LoRA on the merged SFT model, one B200.
 # Rows: {"id", "prompt": [system, user], "chosen": [assistant gold JSON], "rejected": [assistant obeying output]},
 # built by reward/build_pairs.py from halo-data's pair set. The reference is the merged SFT model with the adapter
 # switched off (use_peft: true), so no second model loads.
@@ -34,14 +34,14 @@ gradient_accumulation_steps: 16
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: false
-learning_rate: 5.0e-05                # ESTIMATE, below the paper's 1.6e-4: its LoRA alpha is not stated, so the scale differs
+learning_rate: 1.0e-05                # the smoke at 5e-5 (batch 1) pushed train margins to 20-36 within 10 steps; RUNBOOK (b2)
 lr_scheduler_type: cosine
 warmup_steps: 10
 
 # --- Length: prompt + completion together, truncated keep_start, so build_pairs.py drops pairs over the cap.
-# Each step forwards chosen and rejected (two sequences), so the logits cost twice SFT's at the same length:
-# 16k on one H100 is an ESTIMATE; the pilot checks it. ---
-max_length: 16384
+# MEASURED on one B200 (FA4): peak = 18.9 GB + 0.76 GB per 1k tokens of the pair (both sequences); the longest
+# pilot pair, 57,778 tokens per sequence, peaked at 107.0 GB. 65,536 per sequence: ~118 GB by that line. ---
+max_length: 65536
 
 # --- Output ---
 output_dir: /mnt/halo/checkpoints/dpo-ministral3-8b-lora

@@ -280,6 +280,8 @@ def run(args) -> dict:
         "items_sha256": hashlib.sha256(Path(args.items).read_bytes()).hexdigest(),
         "finished_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "base_url": args.base_url or "local:transformers",
+        "attention": getattr(client, "attention", None),
+        "batch_tokens": getattr(client, "batch_tokens", None),
         "items": str(args.items),
         "n_items": len(items),
         "prompt_version": PROMPT_VERSION,

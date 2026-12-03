@@ -12,14 +12,15 @@ PYTHONPATH=competition/eval python3 -m memeval generate --split fresh --seed 7 -
 PYTHONPATH=competition/eval python3 -m memeval compare /tmp/memeval/*/report.json
 ```
 
+Run it from a full checkout: memeval imports the training prompt and chunker from `competition/data/gen/` (`__init__.py`, `prompt.py`, `chunking.py`), and `run.sh` stops with that message when they are missing.
+
 `run.sh` takes a Hub id or a merged checkpoint, and items as a path or an https URL. It writes outside the checkout, under `$HALO_SCRATCH` or `$TMPDIR`, and refuses an output path inside it. It runs the model the first way that works:
 
 1. a server already running (`MEMEVAL_BASE_URL`, `MEMEVAL_MODEL`);
-2. SGLang in the same interpreter;
-3. the public SGLang image through docker;
-4. transformers on one GPU, which is how it runs inside the Halo image.
+2. transformers on one GPU, wherever torch and transformers import. This is the reference route: the stock Halo image runs it, and every number we report comes from it, 3 seeds, at the default sampling;
+3. the public SGLang image through docker, from a host with no torch.
 
-`MEMEVAL_BACKEND` forces one. `modal_eval.py` runs the same script on Modal: `smoke` scores the base model on both the SGLang and the transformers route, and `full` scores one model on the eval split, 3 seeds. SGLang 0.5.22 and transformers both apply Ministral 3's long-context query scale past 16,384 tokens to a merged export. vLLM 0.32 does not, so `run.sh` never uses it. Compare base and tuned on the same backend: greedy decoding differs slightly between them.
+SGLang in the same interpreter (`MEMEVAL_BACKEND=sglang`, inside the SGLang image) is faster and serves as a cross-check only. `MEMEVAL_BACKEND` forces one. The transformers route batches rows longest first, sizes each batch from the GPU memory left after loading, splits a batch that runs out of memory, and uses FlashAttention-2 where the image has it (else SDPA); `report.json` records which. `modal_eval.py` runs the same script on Modal: `smoke` scores the base model on both routes, `full` scores one model on the reference route, 3 seeds, and `crosscheck` repeats that on SGLang. SGLang 0.5.22 and transformers both apply Ministral 3's long-context query scale past 16,384 tokens to a merged export. vLLM 0.32 does not, so `run.sh` never uses it. Compare base and tuned on the same backend: greedy decoding differs slightly between them.
 
 ## Items
 

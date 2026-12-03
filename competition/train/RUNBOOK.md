@@ -11,7 +11,8 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | `configs/sft-smoke-ministral3-8b-lora.yaml` | (a) smoke, 1× H100, 20 steps |
 | `configs/sft-pilot-ministral3-8b-lora.yaml` | (b) pilot, 30 single-row steps at max_length 65536, 1× B200 |
 | `configs/sft-ministral3-8b-lora.yaml` | (b) real SFT, LoRA, 1× B200 |
-| `configs/dpo-ministral3-8b-lora.yaml` | stage 2: DPO against planted instructions, LoRA on the merged SFT model, 1× H100 |
+| `configs/dpo-ministral3-8b-lora.yaml` | stage 2: DPO against planted instructions, LoRA on the merged SFT model, 1× B200 |
+| `configs/dpo-smoke-ministral3-8b-lora.yaml` | stage 2 smoke: 24 single-pair steps on the pilot pairs |
 | `reward/build_pairs.py` | halo-data's DPO pairs → Halo preference rows, quote and length filtered (stdlib) |
 | `configs/grpo-offline-ministral3-8b-lora.yaml` | (c) offline GRPO, LoRA on the merged SFT model, 1× B200 |
 | `configs/whitecircle-rewards.yaml`, `configs/whitecircle-policies.json` | White Circle term and draft policies |
@@ -177,9 +178,9 @@ injections at random positions, the rejected reply being the model's own obeying
 
 ```bash
 python competition/train/reward/build_pairs.py <halo-data pairs>.jsonl $S/hc-dpo-train.jsonl \
-  --max_length 16384 --tokenizer <tokenizer.json>          # needs `uv run --no-project --with tokenizers`
+  --max_length 65536 --tokenizer <tokenizer.json>          # needs `uv run --no-project --with tokenizers`
 modal volume put halo-runs $S/hc-dpo-train.jsonl /data/hc-dpo-train.jsonl
-modal run --detach competition/train/modal_app.py::dpo_lora --max-steps 10    # pilot: memory, tok/s, accuracies
+modal run --detach competition/train/modal_app.py::dpo_smoke                   # done: 24 pilot pairs, then merge
 modal run --detach competition/train/modal_app.py::dpo_lora
 modal run competition/train/modal_app.py::merge_adapter \
   --adapter-dir /mnt/halo/checkpoints/dpo-ministral3-8b-lora/checkpoint-<last> \
@@ -200,17 +201,22 @@ modal run competition/train/modal_app.py::merge_adapter \
   (`examples/preference/ministral3/dpo-ministral3-8b-tulu3-prefmix.yaml`). Raise it toward 0.2–0.3 if the
   general check drops, since a higher β holds the model closer to the SFT reference.
 - **LoRA r 64, α 128.** Meta-SecAlign's rank. α keeps stage 1's α/r = 2. The paper does not state its α,
-  so its learning rate does not transfer: **lr 5e-5 is an estimate** below the paper's 1.6e-4. Two
-  epochs, not three, because our pairs are long and each step forwards two sequences.
+  so its learning rate does not transfer. **lr 1e-5**: the smoke at 5e-5 with one pair per step (section 8)
+  pushed train margins to 20–36 within 10 steps, and one missed-gold pair then flipped to a margin of −12
+  with a grad norm of 832. The real run averages 16 pairs per step and holds out 3 % of pairs: watch
+  `eval_rewards/accuracies`, not the train ones, which a pair set this easy saturates. Two epochs, not three.
 - **`loss_type: sigmoid`.** If `logps/chosen` and `logps/rejected` fall together, switch to
   `[sigmoid, sft]`, which anchors on the chosen reply (`preference.md`, "What to watch").
-- **Length.** Pairs ≤ 16k tokens on one H100 is an **estimate**: each step forwards chosen and rejected, so the
-  logits cost twice SFT's at the same length. Meta-SecAlign's pairs are short, and the injection lesson does
-  not need 60k inputs. The 10-step pilot measures it.
+- **Length, measured** (section 8). On one B200 the peak is 18.9 GB + 0.76 GB per 1k tokens of the pair, both
+  sequences together, less per token than SFT's 1.74: the preference trainer computes log-probs with a chunked
+  fp32 log-softmax instead of a full-vocabulary cross-entropy. The longest pilot pair, 57,778 tokens per
+  sequence, peaked at 107.0 GB, so `max_length: 65536` holds on a B200 (~118 GB by the line).
   **Measured** on halo-data's pilot pair file (`export-v2/train.pairs.jsonl`, 109 pairs): every pair passes the
-  format and quote checks; 85 fit 16,384 tokens (24 dropped as too long), at 15,875 tokens per pair on average.
-- **Attention.** Halo's preference scripts resolve to SDPA on this family, not FlashAttention
-  (`agent-docs/models/ministral3.md:32`), so DPO tokens are slower than SFT tokens.
+  format and quote checks; all fit 65,536 tokens per sequence, at 29,487 tokens per pair on average (both
+  sequences); under a 16,384 cap 85 remain, at 15,875.
+- **Attention.** On the B200 the DPO script runs FlashAttention-4 (**measured**, the run log); the SDPA in
+  `agent-docs/models/ministral3.md:32` is the Hopper result, where cuDNN SDPA is off. DPO ran 9,500 tok/s on
+  short pairs and 6,100 on the longest, counting both sequences.
 
 ### (c) Stage 3, optional: offline RL with a code reward and a White Circle term
 
@@ -284,18 +290,19 @@ tok/s on one B200 (rows up to 58k; 7,600 on the longest). Data assumption: 2,000
 | (b) pilot, 30 steps at 64k, done | 1× B200 | ~0.1 | ~$0.7 |
 | (b) real SFT, 2 epochs, 48M tokens at the measured 8,000 tok/s, plus load and saves | 1× B200 | ~2 | ~$15 |
 | eval: base + SFT model, 3 seeds, vLLM | 1× H100 | 1–1.5 | $5–7 |
-| (b2) DPO pilot, 10 steps | 1× H100 | ~0.15 | <$1 |
-| (b2) DPO, 2,000 pairs × 15.9k tokens (both sequences, **measured** mean of halo-data's 85 pilot pairs under the 16k cap), 2 epochs: 63.5M tokens at ~3,800 tok/s (the measured 6,133 SFT tok/s ÷ 1.25 for the reference forward ÷ 1.3 for SDPA, both factors **estimates**) | 1× H100 | ~4.6 | ~$20 |
+| (b2) DPO smoke + long-pair probe + merge, done | 1× B200, CPU | ~0.25 | ~$1.6 (section 8) |
+| (b2) DPO, 2,000 pairs × 2 epochs on 1× B200 at ~8,000 tok/s (**measured**: 9,500 on short pairs, 6,100 on the longest). At the pilot pairs' **measured** mean of 29.5k tokens per pair (both sequences, all lengths): 118M tokens | 1× B200 | ~4.1 | ~$31 |
+| (b2) the same, pairs capped at 16k tokens per sequence (mean 15.9k per pair, **measured** on the pilot pairs) | 1× B200 | ~2.2 | ~$17 |
 | (b2) merge + eval after DPO | CPU, 1× H100 | ~1 | ~$4–5 |
 | (c) sampling, 800 prompts × 8, ≤16k | 1× H100 | 0.6–0.8 | $3–4 |
 | (c) White Circle scoring (CPU container) | — | ~0.5 | <$0.5 Modal, plus ~$16 of White Circle credits for 6,400 completions at ~$0.0025 per checked event (**estimate**: the coordinator read one test event off the balance; if each policy counts as an event, ×3 = ~$48), out of $500 |
 | (c) offline GRPO, 800 groups × 8 × ~8.8k tokens + KL forward | 1× B200 | 3–4.5 | $25–35 |
 | eval after RL | 1× H100 | 0.5–0.8 | $3 |
-| **Total, one pass** (SFT, DPO, GRPO and evals; ~$45–55 without GRPO) | | | **~$80–95** |
+| **Total, one pass** (SFT, DPO at full length, GRPO and evals; ~$60–65 without GRPO) | | | **~$95–110** |
 | One full SFT redo + one RL redo | | | +$45–65 |
 
-Against the credits: of the **$30 now**, about $1.5 went on step 1 (**estimate**, section 8). The rest covers
-the base-model eval (halo-eval's request, ~$5–9) and the real SFT (~$15), not DPO as well. **The $200 pending**
+Against the credits: of the **$30 now**, about $3 went on steps 1 and 2 (**estimate**, section 8). The rest covers
+the base-model eval (halo-eval's request, ~$5–9) and the real SFT (~$15), not DPO (~$17–31) as well. **The $200 pending**
 covers everything above with room for one redo. Cheaper levers if needed: DPO pairs ≤ 4k tokens; RL prompts ≤ 8k
 tokens halves (c); n = 6 instead of 8; one epoch of SFT.
 
@@ -416,11 +423,19 @@ again. gpt-oss needs the harmony rendering checked before reuse.
 | (a) smoke: 15 rows of 661–14,877 tokens, 20 steps × 4 rows | 1× H100 SXM | pass: 0/15 rows filtered, no "Could not find response key", train loss 0.53 → 0.02, eval loss 0.40 on 2 rows, grad norm finite; loss on 49,425 of 443,400 tokens (the JSON reply only); 178,257,920 trainable parameters | 6,133 tok/s (Halo `EfficiencyCallback`) | 43.9 GB allocated, 48.9 GB reserved, 50.8 GB in `nvidia-smi` | 340 s for the `halo` command (79 s of training) |
 | merge test: smoke adapter into the composite | CPU, 8 cores, 64 GiB | pass: 4 safetensors shards, 8,918,026,240 parameters (= the release) | — | — | 155 s |
 | (b) pilot: 23 rows up to 57,603 tokens, 30 single-row steps, `max_length` 65536 | 1× B200 | pass: 0 rows filtered, loss finite, grad norm 1.0–3.3 | 8,321 tok/s average; 7,599 on the 57,609-token row (7.6 s) | 117.9 GB allocated on the 57,609-token row, 134.8 GB reserved, 138.9 GB in `nvidia-smi` (of 180) | 193 s for the `halo` command (76 s of training) |
+| (b2) DPO smoke: 93 pilot pairs ≤ 32,768 tokens per sequence, 24 single-pair steps, from the merged SFT smoke checkpoint | 1× B200, FA4 | pass: rows accepted, loss finite, `logps/chosen` and `logps/rejected` logged, rewards/accuracies 1.0 from step 3, adapter saved | 9,473 tok/s median (both sequences) | 60.5 GB at 54,484 pair tokens | 180 s (83 s of training) |
+| (b2) long-pair probe: the 14 longest pilot pairs (42.6k–57.8k tokens per sequence), `max_length` 65536, 24 steps, no save | 1× B200, FA4 | pass: no OOM | 6,100 tok/s on the longest pair (18.9 s per step) | 107.0 GB at 115,376 pair tokens (57,778 per sequence), 135.9 GB reserved, 140.1 GB in `nvidia-smi` | 445 s (371 s of training) |
+| (b2) merge test of the DPO smoke adapter | CPU, 8 cores, 64 GiB | pass: 8,918,026,240 parameters | — | — | 117 s |
 
 Peak allocated memory on the B200 grows linearly with the row: 79.7 GB at 35,662 tokens, 91.5 at 42,472, 96.2 at
 45,141, 100.7 at 47,753, 117.9 at 57,609, about **17.6 GB + 1.74 GB per 1k tokens** (fit to measured points). By
 that line (**extrapolated**) a 65,536-token row needs ~132 GB allocated: it fits a B200; an H200 (141 GB) tops
 out near 60k and an H100 (80 GB) near 32k.
 
+DPO peak memory on the B200 fits **18.9 GB + 0.76 GB per 1k tokens of the pair** (both sequences; fit to the
+smoke's steps, and the probe's 107.0 GB at 115.4k lands on the line), so a 65,536-token sequence pair needs
+~118 GB (**extrapolated**).
+
 Cost: the Modal billing report shows $0.24 so far (**measured**; it lags and does not yet cover the hour of
-these runs). From wall times at list prices, all three cost about $1.5 (**estimate**), against $4.5 estimated.
+these runs). From wall times at list prices, step 1 (smoke, merge, pilot) cost about $1.5 and
+step 2 (DPO smoke, probe, merge) about $1.6 (**estimates**), against $4.5 and the $4 cap.

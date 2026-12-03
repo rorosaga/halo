@@ -3,7 +3,9 @@
 Run from the repository root:
   modal run competition/eval/modal_eval.py::smoke              both routes, base model, 14 short and 6 long items,
                                                                greedy and at temperature 0.15
-  modal run competition/eval/modal_eval.py::full --items PATH  the SGLang route, 3 seeds (PATH on the halo-runs Volume)
+  modal run competition/eval/modal_eval.py::tune                     the reference route on the smoke items, speed + seeds
+  modal run competition/eval/modal_eval.py::full --items PATH        the reference route (transformers, Halo image), 3 seeds
+  modal run competition/eval/modal_eval.py::crosscheck --items PATH  the same on SGLang; PATH is on the halo-runs Volume
 Replies and reports land on the halo-runs Volume under /mnt/halo/eval/<run>/.
 """
 
@@ -117,9 +119,24 @@ def smoke_transformers(model: str = BASE_MODEL) -> list[dict]:
     ]
 
 
+@app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=60 * 60)
+def tune_transformers(model: str = BASE_MODEL) -> list[dict]:
+    """The reference route on the smoke items: greedy (speed and replies against smoke), then run.sh's default."""
+    items = _smoke_items("tune-transformers")
+    return [
+        _score(model, items, "tune-transformers-t0", "transformers", "0", 0.0),
+        _score(model, items, "tune-transformers-default", "transformers", "0 1 2"),
+    ]
+
+
+@app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600)
+def full_transformers(items: str, run: str, model: str = BASE_MODEL, seeds: str = "0 1 2") -> dict:
+    return _score(model, items, run, "transformers", seeds)
+
+
 @app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600)
-def full_sglang(items: str, run: str, model: str = BASE_MODEL) -> dict:
-    return _score(model, items, run, "sglang", "0 1 2")
+def full_sglang(items: str, run: str, model: str = BASE_MODEL, seeds: str = "0 1 2") -> dict:
+    return _score(model, items, run, "sglang", seeds)
 
 
 @app.local_entrypoint()
@@ -130,5 +147,17 @@ def smoke(model: str = BASE_MODEL) -> None:
 
 
 @app.local_entrypoint()
-def full(items: str, run: str = "base-sglang", model: str = BASE_MODEL) -> None:
-    print(json.dumps(full_sglang.remote(items, run, model), indent=2))
+def tune(model: str = BASE_MODEL) -> None:
+    print(json.dumps(tune_transformers.remote(model), indent=2))
+
+
+@app.local_entrypoint()
+def full(items: str, run: str = "base", model: str = BASE_MODEL, seeds: str = "0 1 2") -> None:
+    """The reported number: transformers in the stock Halo image, run.sh's default sampling."""
+    print(json.dumps(full_transformers.remote(items, run, model, seeds), indent=2))
+
+
+@app.local_entrypoint()
+def crosscheck(items: str, run: str = "base-sglang", model: str = BASE_MODEL, seeds: str = "0 1 2") -> None:
+    """The same items on SGLang, to compare with the reference route; never a reported number."""
+    print(json.dumps(full_sglang.remote(items, run, model, seeds), indent=2))
