@@ -318,24 +318,58 @@ class ExportCutTests(unittest.TestCase):
             ):
                 export.main()
 
-    def test_a_whole_row_over_the_cut_leaves_the_sft_file_and_its_chunks_stay(self):
+    def test_each_row_names_its_writer_once_per_model_whatever_the_host(self):
+        writers = ["deepseek/deepseek-v4.1-flash-1017", "deepseek-v4-1-flash-1017", "gpt-4.1-mini"]
+        rows = []
+        for k, w in enumerate(writers):
+            row = self._row(f"hc-w{k}", "User: hello there.")
+            row["meta"]["renderer"] = w
+            rows.append(json.dumps(row))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rows.jsonl"
+            path.write_text("\n".join(rows) + "\n")
+            with mock.patch.object(sys, "argv", ["export", "--rows", str(path), "--out-dir", tmp]):
+                export.main()
+            got = {
+                json.loads(line)["id"]: json.loads(line)["meta"]["writer"]
+                for f in Path(tmp).glob("*.jsonl")
+                if not f.name.endswith(".sft.jsonl") and f.name != "rows.jsonl"
+                for line in f.read_text().splitlines()
+            }
+        self.assertEqual(
+            got, {"hc-w0": "deepseek-v4.1-flash", "hc-w1": "deepseek-v4.1-flash", "hc-w2": "gpt-4.1-mini"}
+        )
+
+    def test_a_long_whole_row_trains_beside_its_chunks_is_counted_and_one_over_the_cap_leaves(self):
         paragraph = "The assistant explains the sorting step once more, with an example. " * 6 + "\n\n"
-        long_text = paragraph * (40000 * 4 // len(paragraph))  # about 45k tokens at 3.5 characters per token
+
+        def text(tokens):  # tokens at 3.5 characters per token, the export's fallback count
+            return paragraph * (tokens * 7 // 2 // len(paragraph))
+
         with tempfile.TemporaryDirectory() as tmp:
             rows = Path(tmp) / "rows.jsonl"
             rows.write_text(
-                json.dumps(self._row("hc-long", long_text))
-                + "\n"
-                + json.dumps(self._row("hc-short", paragraph))
-                + "\n"
+                "".join(
+                    json.dumps(self._row(rid, content)) + "\n"
+                    for rid, content in (("hc-long", text(45000)), ("hc-huge", text(65000)), ("hc-short", paragraph))
+                )
             )
-            with mock.patch.object(sys, "argv", ["export", "--rows", str(rows), "--out-dir", tmp]):
+            with (
+                mock.patch.object(sys, "argv", ["export", "--rows", str(rows), "--out-dir", tmp]),
+                self.assertLogs(export.logger) as logs,
+            ):
                 export.main()
             sft_ids = [
                 json.loads(line)["id"] for f in Path(tmp).glob("*.sft.jsonl") for line in f.read_text().splitlines()
             ]
         self.assertIn("hc-short", sft_ids)
-        self.assertNotIn("hc-long", sft_ids)
+        self.assertIn("hc-long", sft_ids)
+        self.assertNotIn("hc-huge", sft_ids)
+        self.assertTrue(any(i.startswith("hc-long-c") for i in sft_ids))
+        self.assertTrue(any(i.startswith("hc-huge-c") for i in sft_ids))
+        split = next(iter(json.loads(logs.records[-1].getMessage())["splits"].values()))
+        self.assertEqual(split[export.LONG_ROWS], 1)
+        self.assertGreater(split[export.LONG_TOKENS], export.LONG_WHOLE_TOKENS)
         self.assertTrue(any(i.startswith("hc-long-c") for i in sft_ids))
 
 
@@ -616,7 +650,7 @@ class HostPoolTests(unittest.TestCase):
     def test_each_host_keeps_to_its_pool_and_the_run_stops_at_the_kept_target(self):
         lock, live, peak = threading.Lock(), collections.Counter(), collections.Counter()
 
-        def stub(ledger, seed, held, log, renderers, host, free):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
             with lock:
                 live[host] += 1
                 peak[host] = max(peak[host], live[host])
@@ -651,7 +685,7 @@ class HostPoolTests(unittest.TestCase):
             pools = Path(tmp) / "pools.txt"
             pools.write_text("openrouter:1")
 
-            def stub(ledger, seed, held, log, renderers, host, free):
+            def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
                 with lock:
                     live[host] += 1
                     peak[host] = max(peak[host], live[host])
@@ -671,7 +705,7 @@ class HostPoolTests(unittest.TestCase):
         self.assertEqual(dict(peak), {"openrouter": 1, "nebius": 2})
 
     def test_a_quota_fills_each_bucket_and_no_more(self):
-        def stub(ledger, seed, held, log, renderers, host, free):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
@@ -699,7 +733,7 @@ class HostPoolTests(unittest.TestCase):
 
 class TypeQuotaTests(unittest.TestCase):
     def test_a_type_quota_fills_each_source_type_and_no_more(self):
-        def stub(ledger, seed, held, log, renderers, host, free):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
@@ -713,6 +747,40 @@ class TypeQuotaTests(unittest.TestCase):
                 build.main()
             kept = [json.loads(x)["source_type"] for x in Path(f"{tmp}/r.jsonl").read_text().splitlines()]
         self.assertEqual(collections.Counter(kept), {"ai_chat": 2, "human_chat": 4, "web_page": 1})
+
+
+class BucketMixTests(unittest.TestCase):
+    def test_a_bucket_mix_aims_each_seed_at_a_drawn_bucket_the_default_never_gives(self):
+        got = {}
+
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
+            got[seed] = bucket
+            sk = skeleton.build_skeleton(seed, bucket=bucket)
+            return {"id": seed, "bucket": sk["bucket_target"], "source_type": sk["source_type"]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["x", "--n", "400", "--quota", "s:3,l:6", "--bucket-mix", "s:1,l:3"]
+            argv += ["--hosts", "openrouter:4", "--out", f"{tmp}/r.jsonl"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(build, "build_item", stub):
+                build.main()
+            kept = [json.loads(x)["bucket"] for x in Path(f"{tmp}/r.jsonl").read_text().splitlines()]
+        self.assertEqual(collections.Counter(kept), {"s": 3, "l": 6})
+        self.assertEqual(got, {seed: build.forced_bucket(seed, {"s": 1, "l": 3}) for seed in got})
+        self.assertNotIn("l", {skeleton.build_skeleton(seed)["bucket_target"] for seed in range(1, 401)})
+
+    def test_full_labels_reaches_every_row_and_is_off_by_default(self):
+        seen = {}
+
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
+            seen.setdefault(tuple(sys.argv[-1:]), set()).add(full)
+            return {"id": seed}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for extra in ([], ["--full-labels"]):
+                argv = ["x", "--n", "6", "--hosts", "openrouter:2", "--out", f"{tmp}/r.jsonl", *extra]
+                with mock.patch.object(sys, "argv", argv), mock.patch.object(build, "build_item", stub):
+                    build.main()
+        self.assertEqual(seen, {(f"{tmp}/r.jsonl",): {False}, ("--full-labels",): {True}})
 
 
 class DocumentLanguageTests(unittest.TestCase):

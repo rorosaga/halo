@@ -3,7 +3,8 @@
 Usage (from the repo root): python3 competition/train/sft_preflight.py EXPORT_DIR [--split train]
 Reads EXPORT_DIR/<split>.sft.jsonl (what Halo trains on) and EXPORT_DIR/<split>.jsonl (token counts from gen.export).
 Checks: every row is [system, user, assistant]; every target is schema 3 in the frozen key order; every row fits
-the SFT config's max_length. Then prints rows, tokens, optimizer steps, wall time and dollars at three rates.
+the SFT config's max_length. Then prints rows, tokens, optimizer steps, wall time and dollars at three rates. With no
+test_size in the config the eval rows are --eval_rows validation rows (sft_dataset.py), priced at their mean length.
 Stdlib only. Exits 1 on any failed check.
 """
 
@@ -19,8 +20,9 @@ FACT_KEYS = ["quote", "text", "speaker", "kind", "fade"]
 NOTE_KEYS = ["quote", "text", "due", "stake"]
 TEMPLATE_SLACK = 64  # [SYSTEM_PROMPT], [INST], [/INST], </s> and the BOS: well under this
 B200_PER_HOUR = 7.49
-# tok/s on one B200: H100-class floor (6,100, long DPO pair), SFT pilot average (8,321), DPO loss test (9,300)
-RATES = {"slow": 6100, "measured SFT": 8321, "fast": 9300}
+# tok/s on one B200: H100-class floor (6,100, long DPO pair), 64k pilot average (8,321), the real-data pilot SFT
+# on halo-data's first 449 rows (about 10,500)
+RATES = {"slow": 6100, "64k pilot": 8321, "real-data pilot": 10500}
 LOAD_S = 117 + 25  # pilot: halo command minus training time, plus the container start the bill adds
 
 
@@ -28,9 +30,11 @@ def _say(*parts):
     sys.stdout.write(" ".join(str(x) for x in parts) + "\n")
 
 
-def _config_value(text, key, cast):
+def _config_value(text, key, cast, default=None):
     m = re.search(rf"^{key}:\s*([^\s#]+)", text, re.MULTILINE)
     if not m:
+        if default is not None:
+            return default
         sys.exit(f"{key} not found in {CONFIG}")
     return cast(m.group(1))
 
@@ -39,12 +43,13 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("export_dir")
     ap.add_argument("--split", default="train")
+    ap.add_argument("--eval_rows", type=int, default=40)
     args = ap.parse_args()
     cfg = CONFIG.read_text()
     max_length = _config_value(cfg, "max_length", int)
     epochs = _config_value(cfg, "num_train_epochs", float)
     accum = _config_value(cfg, "gradient_accumulation_steps", int)
-    test_size = _config_value(cfg, "test_size", float)
+    test_size = _config_value(cfg, "test_size", float, default=0.0)
     eval_steps = _config_value(cfg, "eval_steps", int)
 
     d = Path(args.export_dir)
@@ -83,20 +88,30 @@ def main():
     whole = sum(1 for _, m, _ in counted if m == "whole")
     train_rows = math.floor(n * (1 - test_size))
     train_tokens = total * (1 - test_size)
+    eval_tokens = total * test_size
+    if not test_size:
+        sft_ids = {json.loads(line)["id"] for line in (d / "validation.sft.jsonl").read_text("utf-8").splitlines()}
+        val = [
+            r["n_tokens_row"]
+            for r in map(json.loads, (d / "validation.jsonl").read_text("utf-8").splitlines())
+            if r["id"] in sft_ids
+        ]
+        eval_tokens = args.eval_rows * sum(val) / max(len(val), 1)
     steps = math.ceil(train_rows / accum) * math.ceil(epochs)
     _say(
         f"{args.split}.sft.jsonl: {n} rows ({whole} whole, {n - whole} chunk), {total:,} tokens, "
         f"mean {total / max(n, 1):,.0f}, max {max((t for t, _, _ in counted), default=0):,} "
         f"({counted[0][2] if counted else '?'})"
     )
-    _say(f"config: {epochs:g} epochs, {accum} rows per step, test_size {test_size}, max_length {max_length}")
+    held_out = f"test_size {test_size}" if test_size else f"{args.eval_rows} validation rows held out"
+    _say(f"config: {epochs:g} epochs, {accum} rows per step, {held_out}, max_length {max_length}")
     _say(
         f"~{train_rows} training rows, {steps} optimizer steps, eval every {eval_steps}, "
         f"{train_tokens * epochs / 1e6:.1f}M training tokens"
     )
     for name, rate in RATES.items():
         evals = steps // eval_steps + 1
-        eval_s = evals * total * test_size / (3 * rate)  # forward only, about a third of a training step
+        eval_s = evals * eval_tokens / (3 * rate)  # forward only, about a third of a training step
         wall = train_tokens * epochs / rate + LOAD_S + eval_s
         _say(
             f"  {name:>12} {rate:,} tok/s: {wall / 60:5.1f} min, {wall / 3600 * B200_PER_HOUR:5.2f} dollars (ESTIMATE)"

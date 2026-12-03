@@ -16,6 +16,9 @@ REQUIRED = ("model", "n_items", "sampling", "across_seeds", "per_seed")
 META_KEYS = ("label", "role", "served", "git_commit", "items_sha256", "finished_at")
 ROLES = ("base", "base-fewshot", "tuned", "hosted")
 OUTPUT_ROLES = ("base", "tuned")
+# The hosted API's copy of the base model: a check that our serving is not what scores the base low.
+HELDOUT_ROLES = (*OUTPUT_ROLES, "hosted")
+JUDGE_FIELDS = ("n_items", "recall", "precision", "judge_recall", "judge_precision")
 CICADA_KEYS = (
     "model",
     "points_recall",
@@ -135,26 +138,48 @@ def _tag_counts(scores: list[dict], bucket: str | None = None) -> dict:
     return {"rows": len(rows), "tags": tags}
 
 
-def collect_heldout(role: str, dirs: list[Path]) -> dict:
+def _report_path(path: Path) -> Path:
+    return path / "report.json" if path.is_dir() else path
+
+
+def _seed_file(folder: Path, stem: str, seed: str) -> Path:
+    """A seed's file in a run folder: <stem>_seed<n>.jsonl, or the .local.jsonl copy a merged folder holds."""
+    for name in (f"{stem}_seed{seed}.jsonl", f"{stem}_seed{seed}.local.jsonl"):
+        if (folder / name).exists():
+            return folder / name
+    raise SystemExit(f"no {stem} file for seed {seed} in {folder}")
+
+
+def collect_heldout(role: str, paths: list[Path]) -> dict:
     """One role's runs on the held-out split, their seeds merged into one report: the runs must share the items, the
-    model, the prompt and the sampling, and no seed may come twice. Each seed carries the breakdown of its scores."""
-    reports = [(d, _read_json(d / "report.json")) for d in dirs]
-    first = reports[0][1]
+    model, the prompt and the sampling, and no seed may come twice. Each seed carries the breakdown of its scores,
+    and halo-eval's own breakdown file where one sits beside the report."""
+    reports = [(_report_path(p).parent, _report_path(p), _read_json(_report_path(p))) for p in paths]
+    dirs = [d for d, _, _ in reports]
+    first = reports[0][2]
     same = ("model", "items_sha256", "prompt_version", "mode", "served")
-    for d, report in reports[1:]:
+    for d, _, report in reports[1:]:
         for key in same:
             if report.get(key) != first.get(key):
                 raise SystemExit(f"{d}: {key} {report.get(key)!r} differs from {dirs[0]}'s {first.get(key)!r}")
         if {**report["sampling"], "seeds": None} != {**first["sampling"], "seeds": None}:
             raise SystemExit(f"{d}: sampling differs from {dirs[0]}'s")
-    per_seed, breakdown, usage, xs_mix = {}, {}, {}, None
-    for d, report in reports:
+    per_seed, breakdown, quote_kinds, usage, xs_mix = {}, {}, {}, {}, None
+    for d, _, report in reports:
         for seed, scores in report["per_seed"].items():
             if seed in per_seed:
                 raise SystemExit(f"seed {seed} of {role} comes twice ({d})")
             per_seed[seed] = scores
-            rows = _read_jsonl(d / f"scores_seed{seed}.jsonl")
+            rows = _read_jsonl(_seed_file(d, "scores", seed))
             breakdown[seed] = _breakdown(rows)
+            if (b := d / f"breakdown_seed{seed}.json").exists():
+                own = _read_json(b)
+                quote_kinds[seed] = {
+                    "quotes": own["quotes"],
+                    "ai_chat_located": own["rows"]["ai_chat located quotes"],
+                    "ai_chat_assistant": own["rows"]["ai_chat quotes on an assistant line"],
+                    "source": _tail(b, 4),
+                }
             xs_mix = xs_mix or _tag_counts(rows, "xs")
             usage[seed] = report.get("usage", {}).get(seed)
     return {
@@ -169,9 +194,10 @@ def collect_heldout(role: str, dirs: list[Path]) -> dict:
         "seeds": sorted(per_seed, key=int),
         "per_seed": per_seed,
         "breakdown": breakdown,
+        "quote_kinds": quote_kinds,
         "usage": usage,
         "xs_tags": xs_mix,
-        "sources": [{"source": _tail(d / "report.json", 4), "sha256": _sha256(d / "report.json")} for d, _ in reports],
+        "sources": [{"source": _tail(p, 4), "sha256": _sha256(p)} for _, p, _ in reports],
     }
 
 
@@ -187,6 +213,36 @@ def _item_mix(path: Path, bucket: str | None = None) -> dict:
         "median_chars": lengths[len(lengths) // 2],
         "required_per_row": required / len(rows),
         "optional_per_row": optional / len(rows),
+    }
+
+
+def _judge_fields(scores: dict) -> dict:
+    return {k: scores.get(k) for k in JUDGE_FIELDS}
+
+
+def collect_judge(path: Path, heldout: list[dict]) -> dict:
+    """The content judge on one scored held-out seed: the seed is the one whose strict score the judged report
+    repeats, so a judged file that matches no collected seed is refused."""
+    report = _read_json(path)
+    score = report["aggregate"]["score"]
+    seed = next(
+        ((h["role"], s) for h in heldout for s in h["seeds"] if h["per_seed"][s]["overall"]["score"] == score), None
+    )
+    if seed is None:
+        raise SystemExit(f"{path}: its strict score {score} matches no collected held-out seed")
+    return {
+        "source": _tail(path, 4),
+        "sha256": _sha256(path),
+        "role": seed[0],
+        "seed": seed[1],
+        "judge_model": report["judge_model"],
+        "judge_prompt_sha": report["judge_prompt_sha"],
+        "judge_params": report["judge_params"],
+        "overall": _judge_fields(report["aggregate"]),
+        "sparse_precision": report["aggregate"]["sparse_judge_precision"],
+        "sparse_sampled": report["aggregate"]["sparse_judge_sampled"],
+        "bucket": {b: _judge_fields(v) for b, v in report["breakdown"]["bucket"].items()},
+        "kind": {k: _judge_fields(v) for k, v in report["breakdown"]["kind"].items()},
     }
 
 
@@ -454,9 +510,11 @@ def main() -> None:
         "--heldout",
         action="append",
         default=[],
-        metavar="ROLE=DIR",
-        help="a memeval run on the frozen held-out split, as base=DIR or tuned=DIR; several DIRs of one role merge seeds",
+        metavar="ROLE=PATH",
+        help="a memeval report (or its run folder) on the frozen held-out split, as base=PATH, tuned=PATH or hosted=PATH "
+        "(the hosted API's copy of the base); several of one role merge their seeds",
     )
+    ap.add_argument("--judge", type=Path, help="halo-eval's content-judge report on one held-out seed")
     ap.add_argument("--short", type=Path, help="the base model's memeval run on the short hand-written items")
     ap.add_argument("--short-items", type=Path, help="the short hand-written items file of that run")
     ap.add_argument("--ledger", type=Path, action="append", default=[], help="halo-data generation ledger")
@@ -475,8 +533,8 @@ def main() -> None:
     by_role: dict[str, list[Path]] = {}
     for spec in args.heldout:
         role, _, path = spec.partition("=")
-        if role not in OUTPUT_ROLES or not path:
-            raise SystemExit(f"--heldout {spec!r}: give ROLE=DIR with ROLE one of {OUTPUT_ROLES}")
+        if role not in HELDOUT_ROLES or not path:
+            raise SystemExit(f"--heldout {spec!r}: give ROLE=PATH with ROLE one of {HELDOUT_ROLES}")
         by_role.setdefault(role, []).append(Path(path))
     heldout = [collect_heldout(role, dirs) for role, dirs in by_role.items()]
     if len({h["items_sha256"] for h in heldout}) > 1:
@@ -485,7 +543,8 @@ def main() -> None:
     heldout_runs, heldout_replies = [], []
     for h, (role, dirs) in zip(heldout, by_role.items(), strict=True):
         seed = h["seeds"][0]
-        replies = next(_read_jsonl(p) for d in dirs if (p := d / f"replies_seed{seed}.jsonl").exists())
+        folders = [_report_path(p).parent for p in dirs]
+        replies = next(_read_jsonl(p) for d in folders if (p := d / f"replies_seed{seed}.jsonl").exists())
         heldout_runs.append(
             {"meta": {"role": role, "label": h["label"], "served": h["served"]}, "source": h["sources"][0]["source"]}
         )
@@ -494,6 +553,7 @@ def main() -> None:
     examples = collect_examples(
         args.rows, ids, heldout_runs + runs, heldout_replies + [replies for _, replies in collected]
     )
+    judge = collect_judge(args.judge, heldout) if args.judge else None
     short = collect_short(args.short, args.short_items, args.split) if args.short and args.short_items else None
 
     tuning_ids = {row["id"] for row in _read_jsonl(args.tuning_rows)} if args.tuning_rows else set()
@@ -509,6 +569,7 @@ def main() -> None:
             # The page is a draft, banner and wording included, until a tuned model's run is collected.
             "draft": not any(run["meta"]["role"] == "tuned" for run in runs) and "tuned" not in by_role,
             "heldout": heldout,
+            "judge": judge,
             "short": short,
             "runs": runs,
             "general": general,

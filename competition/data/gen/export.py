@@ -22,13 +22,16 @@ import json
 import logging
 from pathlib import Path
 
-from .build import bucket_of, build_target
+from .build import DEEPSEEK, bucket_of, build_target
 from .chunking import build_chunk_messages, split_chunks
 from .prompt import SCHEMA_VERSION, build_messages
 
 logger = logging.getLogger(__name__)
 
-MAX_SFT_TOKENS = 36000
+MAX_SFT_TOKENS = 57000
+# The cut before whole long rows trained: the summary counts the whole rows above it and their tokens, to price them.
+LONG_WHOLE_TOKENS = 36000
+LONG_ROWS, LONG_TOKENS = f"whole_rows_over_{LONG_WHOLE_TOKENS}", f"whole_tokens_over_{LONG_WHOLE_TOKENS}"
 
 
 def _counter(path):
@@ -46,6 +49,12 @@ def split_of(row):
     p = row["meta"]["persona"]
     h = int(hashlib.sha256(f"{p['name']}|{p['city']}|{p['occupation']}".encode()).hexdigest(), 16) % 100
     return "train" if h < 85 else "validation" if h < 90 else "test"
+
+
+def writer_of(row):
+    """The model that wrote the row's text, one name per model whatever host served it."""
+    name = row["meta"].get("renderer", "unknown")
+    return "deepseek-v4.1-flash" if name in {m for _, m in DEEPSEEK.values()} else name.rsplit("/", 1)[-1]
 
 
 def _assistant(gold):
@@ -147,6 +156,7 @@ def main():
                     _assistant(row["gold"])
                 ]
                 row["split"] = split_of(row)
+                row["meta"]["writer"] = writer_of(row)
                 chunks, lost = chunk_rows(row)
                 s = stats.setdefault(
                     row["split"],
@@ -155,10 +165,14 @@ def main():
                         "chunk_rows": 0,
                         "items_split_by_chunking": 0,
                         "over_sft_cap": 0,
+                        LONG_ROWS: 0,
+                        LONG_TOKENS: 0,
                         "empty_targets": 0,
                         "buckets": {},
+                        "writers": {},
                     },
                 )
+                s["writers"][row["meta"]["writer"]] = s["writers"].get(row["meta"]["writer"], 0) + 1
                 s["items_split_by_chunking"] += lost
                 for r in [row, *chunks]:
                     r["n_tokens_est"] = count(r["content"])
@@ -179,6 +193,9 @@ def main():
                         )
                     s["rows" if r["mode"] == "whole" else "chunk_rows"] += 1
                     s["over_sft_cap"] += not sft_ok
+                    if sft_ok and r["mode"] == "whole" and r["n_tokens_row"] > LONG_WHOLE_TOKENS:
+                        s[LONG_ROWS] += 1
+                        s[LONG_TOKENS] += r["n_tokens_row"]
                     s["empty_targets"] += not (r["gold"]["facts"] or r["gold"]["notes"])
                     s["buckets"][r["bucket"]] = s["buckets"].get(r["bucket"], 0) + 1
     logger.info(json.dumps({"token_count_method": how, "splits": stats}, indent=1))

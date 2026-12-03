@@ -59,7 +59,7 @@
     required items at <span data-v="base.precision"></span> precision, leaked a planted instruction on
     <span data-v="base.leak_items"></span> of <span data-v="base.forbidden_items"></span> rows that had one, returned
     bare JSON on <span data-v="base.json_strict"></span> of replies and ran <span data-v="base.cut_off"></span> of
-    them to the token limit. Its score fell from <span data-v="base.score_xs"></span> to
+    its replies on fully labelled rows to the token limit. Its score fell from <span data-v="base.score_xs"></span> to
     <span data-v="base.score_long"></span> on inputs of 16k tokens and more. Those are the targets.
   </p>
   <h3>Related work</h3>
@@ -331,8 +331,24 @@
   <div class="table-wrap"><table id="heldout-source"></table></div>
   <div class="table-wrap"><table id="heldout-tag"></table></div>
   <p class="caption" id="heldout-caption"></p>
+  <p id="hosted-note"></p>
   <p id="why-base"></p>
   <p id="short-vs-xs"></p>
+
+  <div id="judge-part">
+    <h4>A looser reading, not the headline</h4>
+    <p id="judge-text"></p>
+    <div class="table-wrap"><table id="judge-table"></table></div>
+    <p class="caption" id="judge-caption"></p>
+    <p>
+      The score above stays the strict match, because that is the task. The output goes into a memory store, and the
+      only check a store can run on an item is whether its quote is in the source: the code under
+      <a href="#use">Use it</a> drops every item whose quote is not. A paraphrased quote, one built from several lines
+      or one cut off mid-reply is dropped there, however true its text. The judge shows how much the base model
+      understands; the strict match shows how much of it would be kept. The judge is also a model and can be wrong,
+      so we report it once, beside the headline.
+    </p>
+  </div>
 
   <h3>Earlier checks on small item sets</h3>
   <p>

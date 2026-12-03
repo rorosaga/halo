@@ -45,13 +45,21 @@ app = modal.App("halo-hc-eval")
 
 
 def _score(
-    model: str, items: str, run: str, backend: str, seeds: str, temperature: float | None = None, prefill: int = 0
+    model: str,
+    items: str,
+    run: str,
+    backend: str,
+    seeds: str,
+    temperature: float | None = None,
+    prefill: int = 0,
+    mode: str = "whole",
+    role: str = "",
 ) -> dict:
     """Run run.sh once; return its headline per seed mean, the wall time and where the report is."""
     for sub in ("hf", "tmp", "eval"):
         Path("/mnt/halo", sub).mkdir(parents=True, exist_ok=True)
     out = f"/mnt/halo/eval/{run}"
-    env = {**os.environ, "MEMEVAL_BACKEND": backend, "SEEDS": seeds}
+    env = {**os.environ, "MEMEVAL_BACKEND": backend, "SEEDS": seeds, "MEMEVAL_MODE": mode, "MEMEVAL_ROLE": role}
     if temperature is not None:  # else run.sh's default
         env["TEMPERATURE"] = str(temperature)
     if prefill:  # else memeval.local.PREFILL_TOKENS
@@ -176,8 +184,10 @@ def merge_seeds(items: str, run: str, seeds: list[str]) -> dict:
 
 
 @app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600)
-def full_sglang(items: str, run: str, model: str = BASE_MODEL, seeds: str = "0 1 2") -> dict:
-    return _score(model, items, run, "sglang", seeds)
+def full_sglang(
+    items: str, run: str, model: str = BASE_MODEL, seeds: str = "0 1 2", mode: str = "whole", role: str = ""
+) -> dict:
+    return _score(model, items, run, "sglang", seeds, mode=mode, role=role)
 
 
 @app.local_entrypoint()
@@ -220,7 +230,15 @@ def merge(items: str, run: str = "base", seeds: str = "0 1 2") -> None:
 
 
 @app.local_entrypoint()
-def sglang(items: str, run: str = "base-sglang", model: str = BASE_MODEL, seeds: str = "0 1 2") -> None:
+def sglang(
+    items: str,
+    run: str = "base-sglang",
+    model: str = BASE_MODEL,
+    seeds: str = "0 1 2",
+    mode: str = "whole",
+    role: str = "",
+) -> None:
     """The held-out numbers we report: SGLang 0.5.22 in its public image, run.sh's default sampling, the seeds in turn
-    in one container (continuous batching, so a reply that loops to max_tokens holds only itself)."""
-    print(json.dumps(full_sglang.remote(items, run, model, seeds), indent=2))
+    in one container (continuous batching, so a reply that loops to max_tokens holds only itself). ``mode`` and
+    ``role`` are run.sh's MEMEVAL_MODE (whole | chunked) and MEMEVAL_ROLE (base | base-fewshot | tuned | hosted)."""
+    print(json.dumps(full_sglang.remote(items, run, model, seeds, mode, role), indent=2))

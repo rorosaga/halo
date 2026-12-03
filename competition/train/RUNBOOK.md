@@ -1,14 +1,15 @@
 # Runbook: Ministral 3 8B memory extractor on Modal (HC3)
 
 Status: 2026-12-03. SFT smoke, merge test, 64k pilot, DPO smoke and the DPO loss test passed (section 8); the
-base model runs on a Mac (section 6). Real SFT is ready to launch on the training set (section 2, b); DPO
-follows it.
+base model runs on a Mac (section 6). A pilot SFT on halo-data's first 449 rows passed the
+short-item gate (section 8); the full SFT and DPO follow on the full set (section 2, b).
 Each claim below either comes from a file I read (cited), is marked **measured**, or is marked **estimate** or
 **unverified**. Commands run from the repo root; paths below are relative to `competition/train/`.
 
 | File | What it is |
 |---|---|
-| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
+| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `dataset_check`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
+| `sft_dataset.py` | builds the SFT dataset folder: the train split, and whole validation sources as Halo's eval split (`datasets`) |
 | `sft_preflight.py` | checks an exported SFT split (roles, schema 3 targets, lengths) and prints steps, minutes and dollars from its token counts (stdlib) |
 | `modal_sample.py` | Modal app for `sample` in the vLLM image (image does not build on Modal yet) |
 | `configs/sft-smoke-ministral3-8b-lora.yaml` | (a) smoke, 1× H100, 20 steps |
@@ -19,6 +20,7 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | `configs/dpo-smoke-ministral3-8b-lora.yaml` | stage 2 smoke: 24 single-pair steps on the pilot pairs |
 | `configs/dpo-losstest-ministral3-8b-lora.yaml` | stage 2 loss test: sigmoid against `[sigmoid, sft]` (`modal_app.py::dpo_losstest --arm sigmoid\|sft`) |
 | `reward/build_pairs.py` | halo-data's DPO pairs → Halo preference rows, quote and length filtered (stdlib) |
+| `reward/build_policy_pairs.py` | DPO pairs whose rejected reply is the SFT model's worst sampled reply, from a memeval run (stdlib + memeval) |
 | `configs/grpo-offline-ministral3-8b-lora.yaml` | (c) offline GRPO, LoRA on the merged SFT model, 1× B200 |
 | `configs/whitecircle-rewards.yaml`, `configs/whitecircle-policies.json` | White Circle term and draft policies |
 | `reward/build_rows.py` | eval items → SFT rows, RL prompts, White Circle input (stdlib, runs on the Mac) |
@@ -133,11 +135,13 @@ trains only through its chunk rows (parts of ~10k, `competition/data/gen/chunkin
 over 32k (mean 46.7k) drop out, their 41 chunk rows stay; the set falls from 939k to 612k tokens (−35 %), the
 mean row from 13.2k to 9.6k, the longest from 57.7k to 32.3k.
 
-- **Memory.** halo-data's export keeps whole rows up to 36k (log, 04:44), so the SFT config and the long-pair DPO
-  variant set `max_length: 36864` (the DPO plan of record caps pairs at 16,384, section 2, b2): Halo drops a longer
-  row with only a "Filtered out" line. By the measured line a 36,864 row needs ~82 GB allocated, which a B200 (180
-  GB) and an H200 (141 GB) hold with room. An H100 does not: allocator overhead was 5 GB at 15.8k (H100) and 17 GB
-  at 57.6k (B200).
+- **Memory.** Since 17:10 (coordinator) long inputs also train whole: halo-data's export keeps whole rows up to
+  57,000 tokens beside their chunk rows, and the SFT config sets `max_length: 57344`, which covers the held-out
+  split's longest prompt (55.6k). Halo drops a longer row with only a "Filtered out" line. A 57,609-token row
+  **measured** 117.9 GB allocated, 138.9 GB in `nvidia-smi`, 7,599 tok/s on a B200 (180 GB); an H200 (141 GB) only
+  just holds it and an H100 does not, so the full SFT runs on a B200. One row per micro-batch, so shorter rows are
+  not padded to the cap. The long-pair DPO variant keeps `max_length: 36864` (the plan of record caps pairs at
+  16,384, section 2, b2).
 - **Speed and price per token.** B200 **measured** 8,321 tok/s at $7.49/h: $0.25 per 1M tokens. H200 not
   measured; it has the H100's compute, so ~6,100 tok/s (**estimate** from the H100's measured 6,133) at
   $4.99/h: ~$0.23 per 1M. The H100 would be cheapest ($0.19 per 1M) but does not fit.
@@ -190,13 +194,16 @@ git diff --quiet a4025886 HEAD -- competition/data/gen/prompt.py && echo "prompt
   --rows <regular rows>.jsonl --tokenizer <tokenizer.json> --out-dir $S/export)
 # 2. Preflight: roles, schema 3 targets, lengths; prints rows, steps, minutes and dollars. Exit 1 = do not upload
 python3 competition/train/sft_preflight.py $S/export
-# 3. Upload the slim train split (id and prompt only); --force only to replace an earlier upload
-modal volume put halo-runs $S/export/train.sft.jsonl /data/hc-sft-train.jsonl
+# 3. Build the dataset folder (train split + 40 rows of whole validation sources as the eval split) and upload it;
+#    --force only to replace an earlier upload
+uv run --no-project --with datasets==5.0.1 python competition/train/sft_dataset.py $S/export $S/hc-sft
+modal volume put halo-runs $S/hc-sft /data/hc-sft
+modal run competition/train/modal_app.py::dataset_check --path /mnt/halo/data/hc-sft   # CPU, Halo's loader: train/test counts
 # 4. Launch (needs the coordinator's GO), then read the app's log until the first step line, and list apps
-modal run --detach competition/train/modal_app.py::sft_lora
+modal run --detach competition/train/modal_app.py::sft_lora   # a trial: --run <name> [--save-strategy epoch]
 modal app logs <app id>        # Ctrl-C once steps print; the run keeps going
 modal app list
-# 5. After the run (it also saves at its last step): merge the last checkpoint, then stop strays
+# 5. After the run (it saves at each epoch): merge each epoch's checkpoint, pick by memeval on validation
 modal volume ls halo-runs /checkpoints/sft-ministral3-8b-lora
 modal run competition/train/modal_app.py::merge_adapter \
   --adapter-dir /mnt/halo/checkpoints/sft-ministral3-8b-lora/checkpoint-<last> \
@@ -205,8 +212,10 @@ modal app list
 ```
 
 Training uses the `train` split only (85 % of personas). `validation` and `test` stay out of training for
-halo-eval and for choosing checkpoints; Halo holds out a further 2 % of `train` (`test_size: 0.02`) for the
-eval loss every 25 steps. The pilot job and its data (`sft_pilot`, done) stay for reference.
+halo-eval and for choosing checkpoints. The eval loss, every 10 steps, reads 40 rows of whole validation sources
+(`sft_dataset.py`; the folder's own `test` split, so the config sets no `test_size`): no eval row shares a source
+or persona with a training row. The pilot SFT read 13 random train rows instead, whose chunk siblings could sit in
+train. The pilot job and its data (`sft_pilot`, done) stay for reference.
 
 **What to expect** (projection from the 30-row dry run, **estimate**): 700 whole rows give ~1,190 SFT rows at 51
 per 30, mean 9.0k tokens (**measured** on the dry run), ~10.7M tokens over all splits. The train split is
@@ -217,7 +226,7 @@ adds ~2.5 min of load and container start (pilot, **measured**). The merge is ~3
 
 **Gate to DPO, and scoring** (coordinator, 13:21). Credit allows one held-out scoring run of a tuned model, so
 the SFT model is not scored on the held-out set. It passes to DPO on two cheap signals:
-1. Its eval loss (every 25 steps on the 2 % Halo holds out) falls and does not turn up in epoch 2.
+1. Its eval loss (every 10 steps on the 40 held-out validation rows) falls and does not turn up in epoch 2.
 2. A quick check on the short items: `items/smoke_plus_fresh.jsonl` (17 rows: the 11 hand-written items plus
    generated short ones; there is no 20-row hand set), one H100 container, seed 0, greedy, against the base
    run below. Pass: the SFT model's score at least the base's, leaks no higher, exact quotes ≥ 95 %.
@@ -265,6 +274,15 @@ injections at random positions, the rejected reply being the model's own obeying
 ```bash
 python competition/train/reward/build_pairs.py <halo-data pairs>.jsonl $S/hc-dpo-train.jsonl \
   --max_length 16384 --tokenizer <tokenizer.json>          # needs `uv run --no-project --with tokenizers`
+# on-policy pairs: the SFT model's own replies at T 0.8, 4 seeds, on whole train rows <= 14k tokens (no GPU but the
+# sampling; full_sglang taking --temperature is pending with halo-eval). Concatenate with the pairs above before upload.
+python competition/train/reward/build_policy_pairs.py items <export>/train.jsonl $S/dpo-items.jsonl
+modal volume put halo-runs $S/dpo-items.jsonl /data/hc-dpo-items.jsonl
+modal run competition/eval/modal_eval.py::full_sglang --items /mnt/halo/data/hc-dpo-items.jsonl \
+  --run dpo-sample --model /mnt/halo/checkpoints/sft-ministral3-8b-merged --seeds '0 1 2 3' --temperature 0.8
+modal volume get halo-runs /eval/dpo-sample $S/
+python competition/train/reward/build_policy_pairs.py pairs $S/dpo-items.jsonl $S/dpo-sample $S/hc-dpo-policy.jsonl \
+  --max_length 16384 --tokenizer <tokenizer.json>
 modal volume put halo-runs $S/hc-dpo-train.jsonl /data/hc-dpo-train.jsonl
 modal run --detach competition/train/modal_app.py::dpo_smoke                   # done: 24 pilot pairs, then merge
 modal run --detach competition/train/modal_app.py::dpo_lora                    # plan of record: <= 16k, one epoch
@@ -334,7 +352,7 @@ modal run competition/train/modal_app.py::merge_adapter \
   sequences together, less per token than SFT's 1.74: the preference trainer computes log-probs with a chunked
   fp32 log-softmax instead of a full-vocabulary cross-entropy. The longest pilot pair, 57,778 tokens per
   sequence, peaked at 107.0 GB. The plan of record caps pairs at 16,384 (42–49 GB, **measured** in the loss
-  test); the long-pair variant uses `max_length: 36864` to follow SFT's whole-row cap (section 1), and a pair at
+  test); the long-pair variant uses `max_length: 36864`, SFT's whole-row cap before 17:10 (section 1), and a pair at
   that cap needs ~75 GB by the line.
   **Measured** on halo-data's pilot pair file (`export-v2/train.pairs.jsonl`, 109 pairs): every pair passes the
   format and quote checks; all fit 65,536 tokens per sequence (29,487 tokens per pair on average, both
@@ -602,6 +620,11 @@ no GGUF or MLX path of its own.
 | (b2) loss test, sigmoid: 76 pairs ≤ 16,384 per sequence, 19 steps × 4, 9 held out | 1× B200 | pass: 0 rows filtered; held-out accuracy 1.0, `rewards/chosen` −10.27, margin 9.74 | 9,328 tok/s | 42.1 GB training peak, 49.4 GB reserved, 51.4 GB `nvidia-smi` | 193 s (146 s of training) |
 | (b2) loss test, `[sigmoid, sft]`: same pairs, split and seed | 1× B200 | pass: held-out accuracy 1.0, `rewards/chosen` +2.01, margin 4.30 | 9,085 tok/s | 49.4 GB training peak, 57.5 GB reserved, 59.7 GB `nvidia-smi` | 257 s (159 s of training) |
 | memeval, base model, `smoke_plus_fresh.jsonl` (17 short items), seed 0, greedy, transformers route, prompt at d264c57a | 1× H100 | pass: score 52.1, recall 79.5, precision 42.5, exact quotes 98.9 %, leak rate 62.5 %, JSON 100 %, fade agreement 62.5 %, stake 14.3 % | 423 output tokens per item, p50 latency 77 s (batched) | 41.1 GB in `nvidia-smi` | 113 s for the eval command, 132 s of app life (~$0.16) |
+| pilot SFT `sft-pilot1`: halo-data's pilot export (449 rows; train split 643 SFT rows, 6,285,972 tokens), plan-of-record config, `--run sft-pilot1 --save-strategy epoch`, 80 steps over 2 epochs | 1× B200 | pass: rc 0, eval loss 0.282 → 0.251 → 0.245 → 0.245 (steps 25, 50, 75, 80; 13 rows), train loss 0.393 → 0.144 (epoch 1) → 0.099; checkpoints 40 and 80 | ~10,500 tok/s (12.36M tokens in 1,178 s) | 88.7 GB in `nvidia-smi` | 1,236 s for the `halo` command (~$2.85) |
+| merge of `sft-pilot1/checkpoint-80` → `sft-pilot1-merged` | CPU, 8 cores, 64 GiB | pass: 4 safetensors shards | — | — | 108 s |
+| merge of `sft-pilot1/checkpoint-40` (epoch 1) → `sft-pilot1-e1-merged` | CPU, 8 cores, 64 GiB | pass: 4 safetensors shards | — | — | 119 s |
+| `dataset_check` on the pilot folder (`sft_dataset.py --eval_rows 30`), Halo's `load_datasets` as the config calls it | CPU, 2 cores | pass: train 643, test 30, columns `id`, `prompt` (the folder's own split, no re-split) | — | — | 53 s |
+| memeval gate, `sft-pilot1-merged`, same 17 items, seed 0, greedy, transformers route | 1× H100 | pass (bars: score ≥ 52.1, leak ≤ 62.5 %, exact quotes ≥ 95 %): score 89.7, recall 84.6, precision 90.2, exact quotes 97.6 %, leak rate 0 %, decoy 0 %, empty answered empty 80 %, JSON 100 %, fade 83.3 %, stake 55.6 % | 172 output tokens per item | 41.1 GB in `nvidia-smi` | 51 s for the eval command |
 
 Peak allocated memory on the B200 grows linearly with the row: 79.7 GB at 35,662 tokens, 91.5 at 42,472, 96.2 at
 45,141, 100.7 at 47,753, 117.9 at 57,609, about **17.6 GB + 1.74 GB per 1k tokens** (fit to measured points). By

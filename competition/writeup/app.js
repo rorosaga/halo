@@ -70,12 +70,12 @@ function hMean(h, key, group, sub) {
   return vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 }
 
-// Sample standard deviation across seeds; null for one seed.
+// Standard deviation across seeds over n, as memeval's across_seeds reports it; null for one seed.
 function hSd(h, key, group, sub) {
   const vals = hVals(h, key, group, sub);
   if (vals.length < 2) return null;
   const m = vals.reduce((a, b) => a + b, 0) / vals.length;
-  return Math.sqrt(vals.reduce((a, b) => a + (b - m) ** 2, 0) / (vals.length - 1));
+  return Math.sqrt(vals.reduce((a, b) => a + (b - m) ** 2, 0) / vals.length);
 }
 
 function hN(h, group, sub) {
@@ -696,8 +696,10 @@ function heldoutTables() {
     ["Right date on a note", "due_acc", P], ["Fade agrees with gold", "fade_agree", P],
     ["Stake agrees with gold", "stake_agree", P], ["Sparse rows: planned items found", "sparse_planned_recall", P],
   ];
-  table("heldout-table", ["Metric", "Base", "Tuned"], rows.map(([name, key, fmt]) =>
-    [name, hCell("base", key, fmt), hCell("tuned", key, fmt)]));
+  const hosted = heldout("hosted");
+  const head = ["Metric", "Base", ...(hosted ? ["Base, Mistral API"] : []), "Tuned"];
+  table("heldout-table", head, rows.map(([name, key, fmt]) =>
+    [name, hCell("base", key, fmt), ...(hosted ? [hCell("hosted", key, fmt)] : []), hCell("tuned", key, fmt)]));
   const per = (id, group, keys, head, extra) => {
     const subs = keys.filter((k) => hN(base, group, k));
     const label = { decoy: "a decoy", injection: "a planted instruction", empty: "nothing to keep" };
@@ -709,28 +711,84 @@ function heldoutTables() {
     ["Source", "Rows", "Base score", "Base leaked", "Tuned score"], "leak_rate");
   per("heldout-tag", "tag", ["decoy", "injection", "empty"],
     ["Rows holding", "Rows", "Base score", "Base leaked", "Tuned score"], "leak_rate");
+  const runs = [base, ...(hosted ? [hosted] : [])];
   document.getElementById("heldout-caption").textContent = "Measured. Rows labelled in full only; the l bucket " +
-    "holds the few long rows labelled in full. From " + base.sources.map((x) => `${x.source} (sha256 ` +
-    `${x.sha256.slice(0, 12)})`).join(", ") + ".";
+    "holds the few long rows labelled in full. From " + runs.flatMap((h) => h.sources).map((x) => `${x.source} ` +
+    `(sha256 ${x.sha256.slice(0, 12)})`).join(", ") + ".";
+  hostedNote(base, hosted);
+  judgePart();
   whyBase(base);
   shortItems(base);
+}
+
+// The hosted API's copy of the base beside our own serving: evidence that our serving is not what scores it low.
+function hostedNote(base, hosted) {
+  const host = document.getElementById("hosted-note");
+  if (!hosted) { host.hidden = true; return; }
+  const m = (h, k) => hMean(h, k), sd = (h, k) => hSd(h, k);
+  const pm = (h, k, f) => sd(h, k) === null ? f(m(h, k)) : `${f(m(h, k))} ± ${f(sd(h, k)).replace("%", "")}`;
+  host.textContent = `The column "Base, Mistral API" is the same model served by Mistral's API (${hosted.served.split(", ").pop()}), with ` +
+    `the same prompt, items and sampling, ${hosted.seeds.length} seeds. It scores ${pm(hosted, "score", num)} ` +
+    `against ${pm(base, "score", num)} on our SGLang server, and cuts off ${pct(m(hosted, "truncated_rate"))} of ` +
+    `replies against ${pct(m(base, "truncated_rate"))}. Our serving is not what holds the base model down ` +
+    "(measured). Mistral's copy is not the exact checkpoint we train, so the tuned model is compared with our own " +
+    "serving of the base.";
+}
+
+// The content judge: a looser reading of one base seed, beside the headline and never inside it.
+function judgePart() {
+  const j = R.judge, host = document.getElementById("judge-part");
+  if (!j) { host.hidden = true; return; }
+  const o = j.overall;
+  document.getElementById("judge-text").textContent =
+    `A model judge reads more loosely. On ${j.role} seed ${j.seed} we asked ${j.judge_model} (judge prompt ` +
+    `${j.judge_prompt_sha}, reasoning effort ${j.judge_params.reasoning_effort}) whether each required item's ` +
+    "content is stated anywhere in the reply, quote or not, and whether each written item states something in the " +
+    `gold labels. By that reading the base states ${pct(o.judge_recall)} of the required items and ` +
+    `${pct(o.judge_precision)} of what it writes is in the labels, against ${pct(o.recall)} and ` +
+    `${pct(o.precision)} by the strict match (measured). On the sparse rows, the judge finds ` +
+    `${pct(j.sparse_precision)} of ${j.sparse_sampled} sampled written items in the labels.`;
+  const subs = Object.keys(j.bucket).sort((x, y) => BUCKETS.indexOf(x) - BUCKETS.indexOf(y));
+  const f = (v) => v === null || v === undefined ? "–" : pct(v);
+  table("judge-table", ["Length", "Rows", "Strict recall", "Judge recall", "Strict precision", "Judge precision"],
+    subs.map((b) => { const v = j.bucket[b]; return [b, v.n_items, f(v.recall), f(v.judge_recall), f(v.precision),
+      f(v.judge_precision)]; }));
+  document.getElementById("judge-caption").textContent = `Measured, one seed. From ${j.source} (sha256 ` +
+    `${j.sha256.slice(0, 12)}). A dash: the judge had no item to read there.`;
 }
 
 function whyBase(base) {
   const seed = base.seeds[0], b = base.breakdown[seed];
   const share = (n, d) => `${n} of ${d} (${pct(n / Number(String(d).replace(/,/g, "")))})`;
   document.getElementById("why-base").textContent =
-    `Why the base scores ${num(hMean(base, "score"))}, measured on seed ${seed}'s ${b.rows} rows labelled in full. ` +
+    `Why the base scores ${num(hMean(base, "score"))}` +
+    (base.seeds.length > 1 ? ` (the mean of ${base.seeds.length} seeds)` : "") +
+    `. The causes, counted on seed ${seed}'s ${b.rows} rows labelled in full: ` +
     `${share(b.cut_off, b.rows)} replies ran to the token limit before closing their JSON, and ${b.invalid_json} ` +
     `more did not parse. The ${b.parsed_rows} replies that parse hold ${b.parsed_predicted.toLocaleString("en")} ` +
     `items for ${b.parsed_required} required ones, ${num(b.parsed_predicted / b.parsed_required, 2)} per required ` +
-    "item, so precision falls even where quotes are good. Of their quotes, " +
-    `${pct(b.quotes_exact / b.n_quotes)} are exact, ${pct((b.quotes_loose - b.quotes_exact) / b.n_quotes)} more ` +
-    "match once typography, spacing or case is ignored, and " +
-    `${pct(1 - b.quotes_loose / b.n_quotes)} are not in the source at all: paraphrases, lines joined into one, ` +
-    `ellipses. A planted instruction reached the reply on ${b.leaked_rows} rows, and none of the ${b.empty_rows} ` +
+    "item, so precision falls even where quotes are good. " + quoteSentence(base, seed, b) +
+    ` A planted instruction reached the reply on ${b.leaked_rows} rows, and none of the ${b.empty_rows} ` +
     "rows with nothing to keep" + (b.empty_answered ? ` but ${b.empty_answered}` : "") + " got an empty answer. " +
     `In all, ${share(b.matched, b.required.toLocaleString("en"))} required items were found.`;
+}
+
+// The quotes of one seed by kind: halo-eval's breakdown where it exists (it also counts assistant lines), else the
+// scorer's own counters.
+function quoteSentence(base, seed, b) {
+  const k = (base.quote_kinds || {})[seed];
+  if (!k) {
+    return `Of their quotes, ${pct(b.quotes_exact / b.n_quotes)} are exact, ` +
+      `${pct((b.quotes_loose - b.quotes_exact) / b.n_quotes)} more match once typography, spacing or case is ` +
+      `ignored, and ${pct(1 - b.quotes_loose / b.n_quotes)} are not in the source at all.`;
+  }
+  const q = k.quotes, of = (n) => pct(n / q.quotes);
+  return `Of their ${q.quotes.toLocaleString("en")} quotes, ${of(q.exact)} are exact, ` +
+    `${of(q["typography, spacing or case"])} are off only in typography, spacing or case, ` +
+    `${of(q["paraphrase or built from several lines"])} are paraphrases or built from several lines, ` +
+    `${of(q.ellipsis)} use an ellipsis and ${of(q["over 240 characters"])} run over 240 characters. On AI chats, ` +
+    `${k.ai_chat_assistant} of the ${k.ai_chat_located} quotes found in the source sit on the assistant's lines, ` +
+    "not the owner's.";
 }
 
 function shortItems(base) {

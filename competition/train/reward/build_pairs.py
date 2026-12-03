@@ -17,7 +17,7 @@ from collections import Counter
 TEMPLATE_SLACK = 64  # system/INST markers and the closing </s>, rounded up
 
 
-def _counter(path):
+def token_counter(path):
     if not path:
         return lambda text: round(len(text) / 3.5)
     from tokenizers import Tokenizer  # noqa: PLC0415  optional; present only under `uv run --with tokenizers`
@@ -81,7 +81,7 @@ def main():
     parser.add_argument("--max_length", type=int, default=16384)
     parser.add_argument("--tokenizer")
     args = parser.parse_args()
-    count = _counter(args.tokenizer)
+    count = token_counter(args.tokenizer)
     dropped = Counter()
     kept = 0
     with open(args.src, encoding="utf-8") as src, open(args.dst, "w", encoding="utf-8") as out:

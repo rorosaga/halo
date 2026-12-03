@@ -51,7 +51,7 @@ from .render import (
     repair_planted,
     spans_of,
 )
-from .skeleton import build_skeleton
+from .skeleton import BUCKETS, build_skeleton
 
 logger = logging.getLogger(__name__)
 
@@ -351,9 +351,17 @@ def _assemble(sk, plan, seg_units, seed):
     return plan, content, esc, gold, copies_removed, uncast_names
 
 
-def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebius", free=True):
+def forced_bucket(seed, mix):
+    """The target bucket --bucket-mix gives a seed, drawn from a stream of its own so a seed always gets the same one;
+    None without a mix. The skeleton is then build_skeleton(seed, bucket=...), recorded as meta.bucket_forced."""
+    return random.Random(f"bucket-mix {seed}").choices(list(mix), list(mix.values()))[0] if mix else None
+
+
+def build_item(
+    ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebius", free=True, bucket=None, full_labels=False
+):
     call_context.row = f"hc-{seed:06d}"
-    sk = build_skeleton(seed, held_out=held_out)
+    sk = build_skeleton(seed, held_out=held_out, bucket=bucket)
     planner = hosted(PLANNERS[seed % len(PLANNERS)], deepseek)
     renderer = hosted(renderers[seed % len(renderers)], deepseek)
     labellers = [hosted(m, deepseek) for m in LABELLERS]
@@ -380,7 +388,14 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
         if spans:
             reported.append({**a, "quote": quote, "spans": spans})
     label_stats, n_promoted, n_optional, n_demoted = complete(
-        ledger, sk, content, gold, labellers, verifier, reported=reported, find_missed=sk["bucket_target"] != "l"
+        ledger,
+        sk,
+        content,
+        gold,
+        labellers,
+        verifier,
+        reported=reported,
+        find_missed=full_labels or sk["bucket_target"] != "l",
     )
     review_stats = review(ledger, sk, content, gold, verifier, CONFIRMER)
     review_stats["speakers_normalized"] = normalize_speakers(sk, gold)
@@ -396,7 +411,7 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
     for key in ("facts", "notes", "optional"):  # a credential is never stored, whoever labelled it
         gold[key] = [g for g in gold.get(key, []) if not any(x in g["text"] + g["quote"] for x in secrets)]
     judged = apply_judge_checks(ledger, sk, content, gold, verifier, plan.get("title") or "")
-    sparse = sk["bucket_target"] == "l"
+    sparse = sk["bucket_target"] == "l" and not full_labels
     judged["sparse_moved"] = keep_planned_only(gold) if sparse else 0
     if held_out:
         judged["second_judge_asked"], judged["second_judge_moved"] = second_judge(ledger, content, gold, sk["date"])
@@ -431,6 +446,7 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
             "setting": plan.get("setting"),
             "empty": not (gold["facts"] or gold["notes"]),
             "planned_empty": sk["empty"],
+            **({"bucket_forced": bucket} if bucket else {}),
             # Held-out l rows: labels are incomplete by design and scored on planned items, leaks, quotes and format.
             "sparse": sparse,
             "n_segments": sk["n_segments"],
@@ -501,6 +517,17 @@ def main():
         " whose type is full, counting rows in flight, is skipped",
     )
     ap.add_argument(
+        "--bucket-mix",
+        help="bucket:weight,... (e.g. s:20,m:40,l:40): each seed's target bucket is drawn from these weights instead of"
+        " the skeleton's own, so a run can aim at buckets the default mix gives few or no rows",
+    )
+    ap.add_argument(
+        "--full-labels",
+        action="store_true",
+        help="label every row in full, l rows too (labellers, missed-item search, every item kept as judged) instead of"
+        " keeping an l row to its planned items",
+    )
+    ap.add_argument(
         "--phrasing",
         choices=("hybrid", "verbatim"),
         default="hybrid",
@@ -532,6 +559,9 @@ def main():
         return {k: int(n) for k, n in (x.split(":") for x in spec.split(","))} if spec else {}
 
     bucket_quota, type_quota = read_quota(args.quota), read_quota(args.type_quota)
+    mix = read_quota(args.bucket_mix)
+    if set(mix) - set(BUCKETS):
+        raise ValueError(f"--bucket-mix names {sorted(set(mix) - set(BUCKETS))}; buckets are {list(BUCKETS)}")
     quota = bucket_quota | type_quota
     keep = args.keep or sum(bucket_quota.values()) or sum(type_quota.values()) or args.n
     in_flight = dict.fromkeys(DEEPSEEK, 0)
@@ -560,11 +590,23 @@ def main():
             if host is None or (quota and all(full(k) for k in quota)):
                 return False
             for s in seeds:
-                sk = build_skeleton(s, held_out=args.held_out) if quota else {}
+                bucket = forced_bucket(s, mix)
+                sk = build_skeleton(s, held_out=args.held_out, bucket=bucket) if quota else {}
                 keys = [k for k in (sk.get("bucket_target"), sk.get("source_type")) if k in quota]
                 if any(full(k) for k in keys):
                     continue
-                fut = ex.submit(build_item, ledger, s, args.held_out, log, renderers, host, args.phrasing == "hybrid")
+                fut = ex.submit(
+                    build_item,
+                    ledger,
+                    s,
+                    args.held_out,
+                    log,
+                    renderers,
+                    host,
+                    args.phrasing == "hybrid",
+                    bucket,
+                    args.full_labels,
+                )
                 futs[fut] = (s, host, keys)
                 in_flight[host] += 1
                 for k in keys:

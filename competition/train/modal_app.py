@@ -174,6 +174,21 @@ def memeval_models(models: str, run: str, items: str = EVAL_ITEMS) -> int:
 
 # Merge the LoRA adapter into the composite (base read from adapter_config.json), for sampling, evals and export.
 # CPU only: the 8.9B model in bf16 needs about 18 GB, so 64 GiB of RAM leaves room.
+# Halo's own dataset loader on a dataset folder, as the SFT config names it (a one-entry list), on CPU: prints the
+# train and test row counts the run would see, so a folder that does not load fails here and not on a B200.
+LOAD_CHECK = """
+import sys
+from halo.data.sources.loading import load_datasets
+ds = load_datasets([sys.argv[1]], None, None, conversation_field="prompt")
+print("[hc] train", len(ds["train"]), "test", len(ds["test"]), "columns", ds["train"].column_names)
+"""
+
+
+@app.function(image=hopper, cpu=2, memory=8192, volumes={"/mnt/halo": volume}, timeout=5 * 60, retries=0)
+def dataset_check(path: str) -> int:
+    return subprocess.run(["python", "-c", LOAD_CHECK, path], check=False).returncode
+
+
 @app.function(image=hopper, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, timeout=60 * 60)
 def merge_adapter(adapter_dir: str, output_dir: str) -> int:
     return _run(
