@@ -155,8 +155,9 @@ def dpo_losstest(arm: str) -> int:
     return _run(["halo", "launch", "dpo", str(config), "-n", "1", out], f"dpo-losstest-{arm}")
 
 
-# memeval on merged checkpoints (comma-separated), one seed, greedy, on the stock image's transformers route.
-@app.function(image=eval_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=12 * 60)
+# memeval on merged checkpoints or Hub ids (comma-separated), one seed, greedy, on the stock image's transformers
+# route: the gate from SFT to DPO scores the SFT model and the base on the short items in one container.
+@app.function(image=eval_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=25 * 60)
 def memeval_models(models: str, run: str, items: str = EVAL_ITEMS) -> int:
     rc = 0
     for model in models.split(","):

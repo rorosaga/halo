@@ -909,6 +909,29 @@ class SchemaV3AndCheckTests(unittest.TestCase):
         self.assertEqual((to_owner["speaker_line_ok"], to_owner["speaker_line_n"]), (0, 1))
         self.assertEqual((to_sender["page_owner_facts"], to_owner["page_owner_facts"]), (0, 1))
 
+    def test_a_pasted_document_is_its_pasters_or_its_named_authors_and_its_fields_are_not_speakers(self):
+        text = (
+            "Marta Gallego: send the schedule\nJavier Vidal: Here it is:\n\nDELIVERY SCHEDULE\n"
+            "Project: Alboraya bridge\nClient: Javier Vidal\nSupplier: Gallego Steel Works\nDelivery date: 2026-12-05\n"
+            "Marta Gallego: got it\nJavier Vidal: Pasting the sheet.\n\nPROJECT SHEET\nProject: Alboraya bridge\n"
+            "Crane: north side\nMarta Gallego: thanks"
+        )
+        item = {"input": text, "kind": "human_chat", "owner": "Javier Vidal"}
+        self.assertNotIn("Project", {s for _, s in checks.headers(text, "human_chat", "Javier Vidal")})
+        quote = "Delivery date: 2026-12-05"
+        span = [[text.find(quote), text.find(quote) + len(quote)]]
+
+        def fact(who):
+            return {"_type": "fact", "speaker": who, "spans": span}
+
+        verdicts = [
+            checks.speaker_line(item, [fact(w)]) for w in ("Gallego Steel Works", "Javier Vidal", "Marta Gallego")
+        ]
+        self.assertEqual(verdicts, [(1, 1), (1, 1), (0, 1)])
+        own = "send the schedule"
+        said = {"_type": "fact", "speaker": "Javier Vidal", "spans": [[text.find(own), text.find(own) + len(own)]]}
+        self.assertEqual(checks.speaker_line(item, [said]), (0, 1))
+
     def test_owner_facts_from_the_owners_own_page_are_not_counted(self):
         page = ITEMS["cicada-03"]
         own = {**page, "owner": "Aune Lepp", "source_author": "Aune Lepp"}

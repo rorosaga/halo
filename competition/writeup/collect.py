@@ -30,6 +30,9 @@ CICADA_KEYS = (
 )
 EXAMPLE_GOLD_KEYS = ("facts", "notes", "injections", "decoys", "optional")
 BUCKETS = ("xs", "s", "m", "l")
+# The order of halo-eval's gold-precision tallies: items, then the counts both judges keep, either keeps, both find
+# supported, and both find worth keeping.
+PRECISION_FIELDS = ("n", "kept_both", "kept_either", "supported_both", "keep_both")
 
 
 def _sha256(path: Path) -> str:
@@ -181,6 +184,127 @@ def collect_split(path: Path) -> dict:
     }
 
 
+def _precision_tally(rows: list[dict], auditors: list[str], after_reask: bool) -> dict[str, list[int]]:
+    """halo-eval's gold-precision tally, by "bucket|source": after the re-ask, an item the judges split on takes the
+    re-ask's verdicts; an item without a verdict is left out."""
+    totals: dict[str, list[int]] = {}
+    for row in rows:
+        for item in row["items"]:
+            verdicts = [item[a] for a in auditors]
+            if after_reask and item.get("reask") and None not in item["reask"].values():
+                verdicts = [item["reask"][a] for a in auditors]
+            if None in verdicts:
+                continue
+            source = "planned" if item["source"] == "planned" else "labellers"
+            keys = {(row["bucket"], source), (row["bucket"], "all"), ("all", "all")}
+            if row["bucket"] != "l":
+                keys |= {("xs-m", source), ("xs-m", "all")}
+            for key in keys:
+                t = totals.setdefault("|".join(key), [0, 0, 0, 0, 0])
+                t[0] += 1
+                t[1] += all(s and k for s, k in verdicts)
+                t[2] += any(s and k for s, k in verdicts)
+                t[3] += all(s for s, _ in verdicts)
+                t[4] += all(k for _, k in verdicts)
+    return totals
+
+
+def _not_supported(rows: list[dict], auditors: list[str]) -> dict[str, dict]:
+    """Per bucket, after the re-ask: items not supported by both judges, and how many of them only one judge rejects."""
+    counts: dict[str, dict] = {}
+    for row in rows:
+        for item in row["items"]:
+            verdicts = [item[a] for a in auditors]
+            if item.get("reask") and None not in item["reask"].values():
+                verdicts = [item["reask"][a] for a in auditors]
+            if None in verdicts or all(s for s, _ in verdicts):
+                continue
+            c = counts.setdefault(row["bucket"], {"n": 0, "one_judge": 0})
+            c["n"] += 1
+            c["one_judge"] += any(s for s, _ in verdicts)
+    return counts
+
+
+def _named(tallies: dict[str, list[int]]) -> dict[str, dict]:
+    return {key: dict(zip(PRECISION_FIELDS, tally, strict=True)) for key, tally in tallies.items()}
+
+
+def collect_gold_precision(path: Path, tuning_ids: set[str]) -> dict:
+    """One gold-precision report: its judges and tallies per pass, bucket and source, for every row and again for the
+    rows inside and outside the set the labelling pipeline was tuned on. Raises if a recount disagrees with the file."""
+    report = _read_json(path)
+    auditors = report["auditors"]
+    rows = report["rows"]
+    passes = {"single run": False, "after re-ask": True}
+    for name, after in passes.items():
+        if _precision_tally(rows, auditors, after) != report["totals"][name]:
+            raise SystemExit(f"{path}: recounting the {name} tallies does not give the report's totals")
+    items = [item for row in rows for item in row["items"]]
+
+    def part(subset: list[dict]) -> dict:
+        return {
+            "rows": len(subset),
+            "items": sum(len(row["items"]) for row in subset),
+            "totals": {name: _named(_precision_tally(subset, auditors, after)) for name, after in passes.items()},
+        }
+
+    return {
+        "source": _tail(path, 4),
+        "sha256": _sha256(path),
+        "version": report["version"],
+        "auditors": auditors,
+        "items_reasked": report["items_reasked"],
+        "fill": report.get("fill"),
+        "rows": len(rows),
+        "items": len(items),
+        "no_verdict": sum(any(not item.get(a) or None in item[a] for a in auditors) for item in items),
+        "totals": {name: _named(tallies) for name, tallies in report["totals"].items()},
+        "not_supported": _not_supported(rows, auditors),
+        "inside_tuning": part([row for row in rows if row["id"] in tuning_ids]),
+        "outside_tuning": part([row for row in rows if row["id"] not in tuning_ids]),
+    }
+
+
+def _misses_rates(rows: list[dict]) -> dict:
+    gold = sum(row["n_gold"] for row in rows)
+    return {
+        "rows": len(rows),
+        "gold": gold,
+        "major_per_100_gold": round(100 * sum(row["n_agreed_major"] for row in rows) / gold, 2) if gold else None,
+        "major_either_per_100_gold": round(100 * sum(row["n_major_either"] for row in rows) / gold, 2)
+        if gold
+        else None,
+    }
+
+
+def collect_misses(path: Path, tuning_ids: set[str]) -> dict:
+    """One missed-content audit: rates per bucket as the report gives them, the same rates recounted outside the
+    tuning rows, failed rows and the row holding the most agreed major misses."""
+    report = _read_json(path)
+    rows = _read_jsonl(path.with_name("rows.jsonl"))
+    counted = [row for row in rows if not row["failed"]]
+    outside = [row for row in counted if row["id"] not in tuning_ids]
+    if _misses_rates(counted)["major_per_100_gold"] != report["by_bucket"]["all"]["major_per_100_gold"]:
+        raise SystemExit(f"{path}: recounting agreed major misses does not give the report's rate")
+    addendum = path.with_name("addendum.json")
+    top = max(counted, key=lambda row: row["n_agreed_major"])
+    return {
+        "source": _tail(path, 4),
+        "sha256": _sha256(path),
+        "version": report["version"],
+        "auditors": report["auditors"],
+        "by_bucket": {b: v for b, v in report["by_bucket"].items() if b != "failed_rows"},
+        "outside_tuning": {
+            "all": _misses_rates(outside),
+            **{b: _misses_rates([row for row in outside if row["bucket"] == b]) for b in BUCKETS[:3]},
+        },
+        "failed_rows": [row["id"] for row in rows if row["failed"]],
+        "still_failed": _read_json(addendum).get("still_failed", []) if addendum.exists() else [],
+        "agreed_major": sum(row["n_agreed_major"] for row in counted),
+        "top_row": {k: top[k] for k in ("id", "bucket", "n_gold", "n_agreed_major")},
+    }
+
+
 def collect_ledgers(paths: list[Path]) -> dict:
     """Calls, tokens and dollars per (provider, model, purpose), summed from the generator's ledgers."""
     totals: dict[tuple, dict] = {}
@@ -220,6 +344,10 @@ def main() -> None:
     ap.add_argument("--rows", type=Path, action="append", default=[], help="halo-data rows file (.jsonl)")
     ap.add_argument("--examples", default="", help="comma-separated row ids to show in the example browser")
     ap.add_argument("--split", type=Path, help="the frozen held-out rows file, for the split's counts")
+    ap.add_argument("--precision", type=Path, help="halo-eval's gold-precision report.json on the frozen sample")
+    ap.add_argument("--precision-tuning", type=Path, help="the same report on the rows the pipeline was tuned on")
+    ap.add_argument("--misses", type=Path, help="halo-eval's missed-content audit report.json")
+    ap.add_argument("--tuning-rows", type=Path, help="the held-out rows the labelling pipeline was tuned on (.jsonl)")
     ap.add_argument("--ledger", type=Path, action="append", default=[], help="halo-data generation ledger")
     ap.add_argument("--out", type=Path, default=HERE / "data")
     args = ap.parse_args()
@@ -236,6 +364,10 @@ def main() -> None:
     ids = [i for i in args.examples.split(",") if i]
     examples = collect_examples(args.rows, ids, runs, [replies for _, replies in collected])
 
+    tuning_ids = {row["id"] for row in _read_jsonl(args.tuning_rows)} if args.tuning_rows else set()
+    precision = collect_gold_precision(args.precision, tuning_ids) if args.precision else None
+    tuning = collect_gold_precision(args.precision_tuning, set()) if args.precision_tuning else None
+
     system_prompt, schema_version = _load_prompt()
     args.out.mkdir(parents=True, exist_ok=True)
     _write_js(
@@ -249,6 +381,9 @@ def main() -> None:
             "cicada": cicada,
             "generation": collect_ledgers(args.ledger),
             "split": collect_split(args.split) if args.split else None,
+            "precision": precision,
+            "precision_tuning": tuning,
+            "misses": collect_misses(args.misses, tuning_ids) if args.misses else None,
             "system_prompt": system_prompt,
             "schema_version": schema_version,
         },

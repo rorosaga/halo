@@ -58,8 +58,22 @@ def _canonical(name: str, owner: str) -> str:
     return name.strip()
 
 
+def _field_lines(content: str, plain: list[tuple[int, str]], counts: dict[str, int]) -> set[int]:
+    """Positions of bare "Label: " lines inside a document's field block: a run of such lines on consecutive lines
+    that holds a label heading no other line ("Client:", "Delivery date:"), as a pasted schedule or form does."""
+    runs, run = [], []
+    for pos, s in plain:
+        if run and content.rfind("\n", 0, pos - 1) + 1 != run[-1][0]:
+            runs.append(run)
+            run = []
+        run.append((pos, s))
+    runs.append(run)
+    return {pos for run in runs if len(run) > 1 and any(counts[s] == 1 for _, s in run) for pos, _ in run}
+
+
 def headers(content: str, kind: str, owner: str = "") -> list[tuple[int, str]]:
-    """(position, speaker) of every message header in a chat, in order; empty for a web page."""
+    """(position, speaker) of every message header in a chat, in order; empty for a web page. A bare "Name: " line
+    counts for a known name, or in a human chat for a name heading two or more lines outside a document's fields."""
     if kind == "web_page":
         return []
     found = {}
@@ -72,10 +86,12 @@ def headers(content: str, kind: str, owner: str = "") -> list[tuple[int, str]]:
     counts: dict[str, int] = {}
     for _, s in plain:
         counts[s] = counts.get(s, 0) + 1
+    fields = _field_lines(content, plain, counts)
+    talks = {s for pos, s in plain if pos not in fields}
     for pos, s in plain:
         if pos in found or fold(s) in _NOT_SPEAKERS:
             continue
-        if fold(s) in known or _TOOL_LABEL.match(s) or (kind == "human_chat" and counts[s] >= 2):
+        if fold(s) in known or _TOOL_LABEL.match(s) or (kind == "human_chat" and counts[s] >= 2 and s in talks):
             found[pos] = s
     return [(pos, _canonical(s, owner)) for pos, s in sorted(found.items())]
 
@@ -102,10 +118,31 @@ def speaker_matches(pred_speaker: str | None, speaker: str, owner: str) -> bool:
     return names_match(pred_speaker, {"speaker": speaker, "speaker_aliases": aliases})
 
 
+def pasted_text(content: str, marks: list[tuple[int, str]], pos: int) -> str | None:
+    """The pasted part of the message holding ``pos`` when ``pos`` lies in it: from the first blank line of the
+    message's body, or a paste marker, to the message's end; None when ``pos`` is in the message's own text."""
+    i = bisect.bisect_right([p for p, _ in marks], pos) - 1
+    if i < 0:
+        return None
+    start, end = marks[i][0], marks[i + 1][0] if i + 1 < len(marks) else len(content)
+    body = start
+    if content.startswith("From: ", start):  # an email's own header block ends at its first blank line
+        body = content.find("\n\n", start, end) + 2
+        if body == 1:
+            return None
+    cuts = [content.find(gap, body, end) for gap in ("\n\n", "\\n\\n")]
+    if m := _PASTE_MARK.search(content, body + 1, end):
+        cuts.append(m.start())
+    cut = min((c for c in cuts if c != -1), default=-1)
+    return content[cut:end] if cut != -1 and cut < pos else None
+
+
 def speaker_line(item: dict, preds: list[dict]) -> tuple[int, int]:
     """(agree, checked) over predicted facts whose quote sits in a chat message with a known speaker; a quote inside a
-    pasted or shown email belongs to the sender on its From: line. A fact credited to a name outside the chat and
-    other than that sender is not checked: it may be a page's author."""
+    pasted or shown email belongs to the sender on its From: line. A quote in other pasted text (a schedule, a
+    listing) may be credited to the one who pasted it or to an author that text names, other than the chat's own
+    speakers; crediting another speaker of the chat counts as a disagreement. A fact credited to a name outside the
+    chat and other than these is not checked: it may be a page's author."""
     owner = item.get("owner", "")
     marks = headers(item["input"], item["kind"], owner)
     cast = {s for _, s in marks}
@@ -113,13 +150,27 @@ def speaker_line(item: dict, preds: list[dict]) -> tuple[int, int]:
     for p in preds:
         if p["_type"] != "fact" or not p["spans"] or not marks:
             continue
-        speaker = line_owner(marks, p["spans"][0][0])
+        pos = p["spans"][0][0]
+        speaker = line_owner(marks, pos)
         if speaker is None:
             continue
-        speaker = document_author(item["input"], marks, p["spans"][0][0]) or speaker
-        if speaker_matches(p.get("speaker"), speaker, owner):
+        author = document_author(item["input"], marks, pos)
+        pasted = None if author or speaker.startswith("tool:") else pasted_text(item["input"], marks, pos)
+        said = p.get("speaker")
+        if pasted is not None:
+            named = fold(said or "")
+            in_cast = any(named == fold(s) or (s == owner and named in _OWNER_WORDS) for s in cast)
+            if speaker_matches(said, speaker, owner) or (
+                named and not in_cast and f" {named} " in f" {fold(pasted)} "
+            ):
+                agree, checked = agree + 1, checked + 1
+            elif in_cast:
+                checked += 1
+            continue
+        speaker = author or speaker
+        if speaker_matches(said, speaker, owner):
             agree, checked = agree + 1, checked + 1
-        elif any(speaker_matches(p.get("speaker"), other, owner) for other in cast):
+        elif any(speaker_matches(said, other, owner) for other in cast):
             checked += 1
     return agree, checked
 

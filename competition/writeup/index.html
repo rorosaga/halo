@@ -206,16 +206,14 @@
   <ul>
     <li><b>Missed-content audit.</b> Two auditor models of different families that write no label, Kimi-K3.1-Pro
       and GLM-5.4 (which judges labels in the build), read each source beside its labels and list what the rules
-      would keep that no label covers. A miss counts only when
-      both flag the same passage. Agreed misses per 100 gold items:
-      <span class="pending">pending the final build</span>.</li>
+      would keep that no label covers, each marked major or minor. A miss counts when both flag the same passage.
+      </li>
     <li><b>Gold precision.</b> Two judge models that wrote none of the labels, Kimi-K3.1-Pro and gpt-5.4-mini, ask
       two questions of each held-out item: does its quote state it, and do the rules keep it. The passage around
-      the quote may only say what a pronoun refers to. Items the two split on are asked once more, and both figures
-      are given. The judge prompt is pinned to one commit, its hash stored with each result. The bar, set before
-      the final measurement, for rows up to 32k tokens: 90 percent supported by both judges, 85 percent kept by
-      both after the second ask. Measured on a fixed sample of held-out rows:
-      <span class="pending">pending the final build</span>.</li>
+      the quote may only say what a pronoun refers to. Items the two split on are asked once more. The judge prompt
+      is pinned to one commit, its hash stored with each result. The bar, set before the final measurement, for rows
+      up to 32k tokens: 90 percent supported by both judges, 85 percent kept by
+      both after the second ask.</li>
     <li><b>Planned items left out.</b> <span id="planned-lost"></span> "Labelling" means the verifier rejected it or the
       whole-source review moved it: a duplicate, or a label a later message contradicts or settles. "No date and no
       stake" is a note with nothing riding on it.</li>
@@ -223,6 +221,32 @@
       nothing planned, and the eval scores their output like any model's. That score shows how close the labels the
       model learns from come to the gold it is scored on: <span class="pending">pending the final build</span>.</li>
   </ul>
+  <p>
+    Both audits ran once on a fixed sample of the frozen held-out split, chosen before any call: in each length
+    bucket, rows in the split's mix of source types, taken in the order of a salted hash of the row id. Some sampled
+    rows are among the 31 held-out rows the labelling pipeline was tuned on, so each figure is also given for the
+    rows outside them. <span id="precision-figure"></span>
+  </p>
+  <div class="table-wrap"><table id="precision-table"></table></div>
+  <p class="caption" id="precision-caption"></p>
+  <p>
+    <span id="precision-xs"></span>
+    <span id="precision-xs-reading" data-xs-split="7" hidden>Read by hand, not measured: most of those split items
+    are first-person quotes without the speaker's name, which one judge rejects though the quote states the text
+    ("I don't have any computer science background", "I only have imperial measuring cups and spoons"). So the low
+    xs figure looks like judges disagreeing on such quotes more than wrong labels.</span>
+  </p>
+  <p>
+    <span id="misses-figure"></span><span id="misses-top-note" data-row="hc-909182" hidden>: a wedding page whose
+    schedule for the day, table-plan deadline and the venue's terms for the balance and the final numbers have no
+    label</span>.
+  </p>
+  <p>
+    An aside on why requests inside a source matter. In one sampled row (hc-907402) a user asks for help with a
+    message, and gpt-5.4-mini, there to judge the labels, answered that request instead. <span id="fill-figure"></span>
+    The model trained here faces the same pull on every source, and has to keep extracting whatever the source asks
+    for.
+  </p>
   <div class="table-wrap"><table id="generation-table"></table></div>
   <p class="caption" id="generation-caption"></p>
 </section>

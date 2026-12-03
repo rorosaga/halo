@@ -102,6 +102,7 @@ The output for a part follows every rule above, quotes only that part, and leave
 - Three gold-free checks from halo-eval (`memeval.checks`) read every output, and the generator repairs gold until it passes them: a fact's `speaker` is the author of the message holding its quote (a pasted email's sender for words inside it); no `text` holds a relative time word; no two items say the same thing (content-word overlap of 0.8 or more).
 - Every required item's `text` is written from its quote alone (the ground pass): the subject named, relative days resolved from the message date, nothing from elsewhere in the source; a proposal stays a proposal and a change names its old value only when the quote does. Then a support check runs on the new text, and on held-out rows a judge from a second model family (halo-eval's `judge_support_keep`); an item either check rejects goes to `gold.optional`.
 - Held-out rows of the `l` bucket are marked `meta.sparse`: their required gold is the planned items only, and every item the labellers added is in `gold.optional`.
+- The held-out split draws its owners from its own name regions (southeast Asian, East African), whose cities have no local language in the generator, so it is almost all English: 211 of its 215 rows. Non-English input is trained on (about a fifth of training rows) but scored on 4 held-out rows only.
 - Scores are reported per length bucket, counted with the Ministral 3 tokenizer: `xs` under 4k tokens, `s` 4k–16k, `m` 16k–32k, `l` 32k and over.
 
 ## 8. Worked examples

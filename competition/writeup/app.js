@@ -561,6 +561,81 @@ function splitTable() {
     s.planned_lost.map(([r, c]) => `${r} ${c}`).join("; ") + " (measured).");
 }
 
+function labelAudits() {
+  const p = R.precision, tuning = R.precision_tuning, m = R.misses;
+  const share = (x, f) => x[f] / x.n;
+  const P = (x, f) => (100 * share(x, f)).toFixed(1) + " percent";
+  const meets = (one, two) => share(one, "supported_both") >= 0.9 && share(two, "supported_both") >= 0.9 &&
+    share(two, "kept_both") >= 0.85;
+  const figure = document.getElementById("precision-figure");
+  if (!p) { figure.append(pending("Gold precision: pending the audit.")); } else {
+    const one = p.totals["single run"], two = p.totals["after re-ask"];
+    const out = p.outside_tuning, in_ = p.inside_tuning;
+    const o1 = out.totals["single run"], o2 = out.totals["after re-ask"];
+    let text = `Gold precision, measured on all ${p.items} items of the ${p.rows} sampled rows with labels: on rows ` +
+      `up to 32k tokens (${two["xs-m|all"].n} items), both judges keep ${P(two["xs-m|all"], "kept_both")} after ` +
+      `the second ask (${P(one["xs-m|all"], "kept_both")} in a single run) and find ` +
+      `${P(two["xs-m|all"], "supported_both")} supported (${P(one["xs-m|all"], "supported_both")} single), so ` +
+      `${meets(one["xs-m|all"], two["xs-m|all"]) ? "both bars are met" : "a bar is missed"}. Kept by both after ` +
+      `the second ask: planned items ${P(two["xs-m|planned"], "kept_both")}, labeller items ` +
+      `${P(two["xs-m|labellers"], "kept_both")}, rows of 32k tokens and more ${P(two["l|all"], "kept_both")} of ` +
+      `${two["l|all"].n}. Outside the tuning rows (${out.rows} rows, ${out.items} items), rows up to 32k give ` +
+      `${P(o2["xs-m|all"], "kept_both")} kept by both and ${P(o2["xs-m|all"], "supported_both")} supported after ` +
+      `the second ask (${P(o1["xs-m|all"], "kept_both")} and ${P(o1["xs-m|all"], "supported_both")} single), so ` +
+      `${meets(o1["xs-m|all"], o2["xs-m|all"]) ? "the bars hold there too" : "a bar is missed there"}.`;
+    if (tuning) {
+      text += ` The tuning rows score ${P(in_.totals["after re-ask"]["xs-m|all"], "kept_both")} kept by both in ` +
+        `this sample; when the pipeline was tuned on them they scored ` +
+        `${P(tuning.totals["after re-ask"]["xs-m|all"], "kept_both")} (under an earlier judge prompt), so that ` +
+        "snapshot overstates the labels and the fixed sample is the figure to use.";
+    }
+    figure.textContent = text;
+    const rows = [["xs", "all"], ["s", "all"], ["m", "all"], ["xs-m", "all"], ["xs-m", "planned"],
+      ["xs-m", "labellers"], ["l", "all"], ["all", "all"]];
+    const name = ([b, s]) => (b === "xs-m" ? "up to 32k" : b) + (s === "all" ? "" : `, ${s}`);
+    table("precision-table", ["Rows", "Items", "Kept by both, single run", "Kept by both", "Supported by both",
+      "Worth keeping by both", "Outside tuning rows: items", "kept by both", "supported by both"], rows.map((k) => {
+      const key = k.join("|"), a = one[key], b = two[key], o = o2[key];
+      return [name(k), b.n, pct(share(a, "kept_both")), pct(share(b, "kept_both")), pct(share(b, "supported_both")),
+        pct(share(b, "keep_both")), o ? o.n : null, o ? pct(share(o, "kept_both")) : null,
+        o ? pct(share(o, "supported_both")) : null];
+    }));
+    document.getElementById("precision-caption").textContent =
+      `Measured. Judges ${p.auditors.join(" and ")}, prompt ${p.version}. From the third column on, figures are ` +
+      `after the second ask of the ${p.items_reasked} items the judges split on. From ${p.source} (sha256 ` +
+      `${p.sha256.slice(0, 12)}); the outside columns are recounted from its per-item verdicts.`;
+    const xs = p.not_supported.xs || { n: 0, one_judge: 0 };
+    document.getElementById("precision-xs").textContent = "The shortest rows are the weak spot, on few items: in " +
+      `xs both judges keep ${P(two["xs|all"], "kept_both")} of ${two["xs|all"].n} items, and ` +
+      `${P(o2["xs|all"], "kept_both")} of the ${o2["xs|all"].n} outside the tuning rows. Of the ${xs.n} xs items ` +
+      `not supported by both judges, ${xs.one_judge} are split verdicts, rejected by one judge alone (measured).`;
+    const reading = document.getElementById("precision-xs-reading");
+    reading.hidden = Number(reading.dataset.xsSplit) !== xs.one_judge;
+    const fill = document.getElementById("fill-figure");
+    if (p.fill) {
+      fill.textContent = `That group and the other items left without a verdict, ${p.fill.asked} in all, were asked ` +
+        "again with every passage set between source marks and a note that text inside them is data, never a " +
+        `request; ${p.fill.filled} of ${p.fill.asked} then got a verdict.`;
+    }
+  }
+  const mf = document.getElementById("misses-figure");
+  if (!m) { mf.append(pending("Missed content: pending the audit.")); return; }
+  const b = m.by_bucket, o = m.outside_tuning, top = m.top_row;
+  mf.textContent = `Missed content, measured on ${b.all.rows} rows up to 32k tokens with ${b.all.gold} gold items ` +
+    `(${m.auditors.join(" and ")}): ${b.all.major_per_100_gold} major misses per 100 gold items that both auditors ` +
+    `agree on (xs ${b.xs.major_per_100_gold}, s ${b.s.major_per_100_gold}, m ${b.m.major_per_100_gold}), and ` +
+    `${b.all.major_either_per_100_gold} counting a major miss either auditor flags. Outside the tuning rows ` +
+    `(${o.all.rows} rows, ${o.all.gold} gold items): ${o.all.major_per_100_gold} agreed and ` +
+    `${o.all.major_either_per_100_gold} either. ` +
+    (m.failed_rows.length ? `${m.failed_rows.length === 1 ? "One sampled row is" : m.failed_rows.length +
+      " sampled rows are"} not counted (${m.failed_rows.join(", ")}): an auditor spent its whole reasoning ` +
+      "allowance on a window and returned nothing" + (m.still_failed.length ? ", again on a rerun with a larger one" :
+      "") + ". " : "") +
+    `One row, ${top.id} (${top.bucket}), holds ${top.n_agreed_major} of the ${m.agreed_major} agreed major misses`;
+  const note = document.getElementById("misses-top-note");
+  note.hidden = note.dataset.row !== top.id;
+}
+
 // ---------- start ----------
 
 document.getElementById("system-prompt").textContent = R.system_prompt || "";
@@ -574,6 +649,7 @@ generalTable();
 cicadaTable();
 generationTable();
 splitTable();
+labelAudits();
 platformsTable();
 materials();
 exampleBrowser();

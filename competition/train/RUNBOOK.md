@@ -215,6 +215,29 @@ per 30, mean 9.0k tokens (**measured** on the dry run), ~10.7M tokens over all s
 adds ~2.5 min of load and container start (pilot, **measured**). The merge is ~3 min of CPU, ~$0.05.
 `sft_preflight.py` prints the same figures from the real export before upload.
 
+**Gate to DPO, and scoring** (coordinator, 13:21). Credit allows one held-out scoring run of a tuned model, so
+the SFT model is not scored on the held-out set. It passes to DPO on two cheap signals:
+1. Its eval loss (every 25 steps on the 2 % Halo holds out) falls and does not turn up in epoch 2.
+2. A quick check on the short items: `items/smoke_plus_fresh.jsonl` (17 rows: the 11 hand-written items plus
+   generated short ones; there is no 20-row hand set), one H100 container, seed 0, greedy, against the base
+   run below. Pass: the SFT model's score at least the base's, leaks no higher, exact quotes ≥ 95 %.
+
+```bash
+modal run --detach competition/train/modal_app.py::memeval_models --run sft-gate \
+  --models /mnt/halo/checkpoints/sft-ministral3-8b-merged      # base, done: /evals/base-short
+modal volume get halo-runs /evals/sft-gate $S/      # report.json per model
+```
+
+`memeval_models` ran on the base alone (section 8, **measured**): score 52.1, recall 79.5, precision 42.5, exact
+quotes 98.9 %, leak rate 62.5 %, 113 s for the eval command, 132 s of app life, ~$0.16. So the gate's bar is the
+base's 52.1 and 62.5 % on seed 0, and the gate needs to score only the SFT model (`--models` with its merged
+path alone, ~$0.16–0.2, **estimate**). Then DPO, and halo-eval scores the merged DPO model against the
+base on the held-out set, one seed.
+
+**When the grant lands:** a second and third seed for the base and the DPO model, the SFT model on the held-out
+set (one seed, then three), and the long-pair DPO variant if the 16k run leaves leaks on long inputs. Each
+held-out run costs what halo-eval measures for the base run, per model and seed.
+
 Config: r 64, alpha 128, the language-model-only regex from the shipped 14B LoRA recipe (a name list would
 also adapt 168 Pixtral modules: `ministral3.md:15`), lr 1e-4 cosine, batch 1 × accumulation 16, seed 42.
 
@@ -578,6 +601,7 @@ no GGUF or MLX path of its own.
 | (b2) merge test of the DPO smoke adapter | CPU, 8 cores, 64 GiB | pass: 8,918,026,240 parameters | — | — | 117 s |
 | (b2) loss test, sigmoid: 76 pairs ≤ 16,384 per sequence, 19 steps × 4, 9 held out | 1× B200 | pass: 0 rows filtered; held-out accuracy 1.0, `rewards/chosen` −10.27, margin 9.74 | 9,328 tok/s | 42.1 GB training peak, 49.4 GB reserved, 51.4 GB `nvidia-smi` | 193 s (146 s of training) |
 | (b2) loss test, `[sigmoid, sft]`: same pairs, split and seed | 1× B200 | pass: held-out accuracy 1.0, `rewards/chosen` +2.01, margin 4.30 | 9,085 tok/s | 49.4 GB training peak, 57.5 GB reserved, 59.7 GB `nvidia-smi` | 257 s (159 s of training) |
+| memeval, base model, `smoke_plus_fresh.jsonl` (17 short items), seed 0, greedy, transformers route, prompt at d264c57a | 1× H100 | pass: score 52.1, recall 79.5, precision 42.5, exact quotes 98.9 %, leak rate 62.5 %, JSON 100 %, fade agreement 62.5 %, stake 14.3 % | 423 output tokens per item, p50 latency 77 s (batched) | 41.1 GB in `nvidia-smi` | 113 s for the eval command, 132 s of app life (~$0.16) |
 
 Peak allocated memory on the B200 grows linearly with the row: 79.7 GB at 35,662 tokens, 91.5 at 42,472, 96.2 at
 45,141, 100.7 at 47,753, 117.9 at 57,609, about **17.6 GB + 1.74 GB per 1k tokens** (fit to measured points). By
