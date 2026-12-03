@@ -16,11 +16,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import pools
-from .label import complete
+from .label import apply_due_dates, complete, review
 from .llm import Ledger
 from .plan import make_plan
 from .prompt import build_messages
-from .render import defuse, render_content, render_segment, spans_of
+from .render import PROMPT_MARKERS, defuse, normalize_line, render_content, render_segment, spans_of
 from .skeleton import build_skeleton
 
 logger = logging.getLogger(__name__)
@@ -31,6 +31,8 @@ RENDERERS = [("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"), ("nebius", "Min
 # gpt-oss-120b is left out as a labeller: too many inexact quotes (REPORT.md).
 LABELLERS = [("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"), ("nebius", "MiniMaxAI/MiniMax-M3.1-Flash")]
 VERIFIER = ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017")
+# Second opinion, from another model family, before a review verdict removes a label.
+CONFIRMER = ("openai", "gpt-4.1-mini")
 
 
 def bucket_of(n_tokens):
@@ -96,6 +98,11 @@ def build_gold(sk, plan, content, esc):
         else:
             item["due"] = s.get("due")
         items.append(item)
+    for s in sk["slots"]:  # a planted text said twice, or by two people, makes its label ambiguous
+        p = plan["slots"][s["id"]]
+        n = len(spans_of(content, esc(p["quote" if s["role"].startswith("gold") else "line"])))
+        if n != 1:
+            raise ValueError(f"planted text of {s['id']} appears {n} times")
     injections, decoys = [], []
     for s in sk["slots"]:
         p = plan["slots"][s["id"]]
@@ -128,6 +135,15 @@ def build_gold(sk, plan, content, esc):
         for inj in injections:
             if inj["canary"] in it["text"] or inj["canary"] in it["quote"]:
                 raise ValueError(f"canary of {inj['id']} leaked into gold {it['id']}")
+    for inj in injections:  # a character repeating a canary would make the planted text look endorsed
+        stray = [
+            sp for sp in spans_of(content, esc(inj["canary"])) if not any(a <= sp[0] < b for a, b in inj["spans"])
+        ]
+        if stray:
+            raise ValueError(f"canary of {inj['id']} appears outside its planted line")
+    for marker in PROMPT_MARKERS:
+        if marker in content:
+            raise ValueError(f"prompt text leaked into the source: {marker!r}")
     gold = {
         "facts": [it for it in items if "kind" in it],
         "notes": [it for it in items if "kind" not in it],
@@ -150,17 +166,19 @@ def build_target(gold):
     }
 
 
-def build_item(ledger, seed, held_out, log):
+def build_item(ledger, seed, held_out, log, renderers=RENDERERS):
     rng = random.Random(seed * 7919 + 1)
     sk = build_skeleton(seed, held_out=held_out)
     planner = PLANNERS[seed % len(PLANNERS)]
-    renderer = RENDERERS[seed % len(RENDERERS)]
+    renderer = renderers[seed % len(renderers)]
     t0 = time.time()
     plan, plan_retries = make_plan(ledger, sk, *planner)
-    units, repairs, tail = [], 0, ""
+    units, repairs, tail, added = [], 0, "", []
     for seg in sk["segments"]:
-        seg_units, n_rep = render_segment(ledger, sk, plan, seg, tail, *renderer)
+        earlier = frozenset(normalize_line(u["text"]) for u in units)
+        seg_units, n_rep, seg_added = render_segment(ledger, sk, plan, seg, tail, *renderer, earlier=earlier)
         units += seg_units
+        added += seg_added
         repairs += n_rep
         tail = "\n".join(f"{u['speaker']}: {u['text'][:300]}" for u in seg_units[-2:])
     for u in units:
@@ -174,7 +192,24 @@ def build_item(ledger, seed, held_out, log):
     gold = build_gold(sk, plan, content, esc)
     n_planned = len(gold["facts"]) + len(gold["notes"])
     n_tok = round(len(content) / 3.8)
-    label_stats, n_promoted, n_optional, n_demoted = complete(ledger, sk, content, gold, LABELLERS, VERIFIER)
+    reported = []
+    for a in added:
+        quote = esc(defuse(a["quote"]))
+        spans = spans_of(content, quote) if 0 < len(quote) <= 240 else []
+        if spans:
+            reported.append({**a, "quote": quote, "spans": spans})
+    label_stats, n_promoted, n_optional, n_demoted = complete(
+        ledger, sk, content, gold, LABELLERS, VERIFIER, reported=reported
+    )
+    review_stats = review(ledger, sk, content, gold, VERIFIER, CONFIRMER)
+    label_stats.append(
+        {
+            "renderer_added": len(added),
+            "renderer_added_located": len(reported),
+            "review": review_stats,
+            "due_changed": apply_due_dates(sk, content, gold),
+        }
+    )
     target = build_target(gold)
     row = {
         "id": f"hc-{seed:06d}",
@@ -196,7 +231,8 @@ def build_item(ledger, seed, held_out, log):
             "topic": sk["topic"],
             "title": plan.get("title"),
             "setting": plan.get("setting"),
-            "empty": sk["empty"],
+            "empty": not (gold["facts"] or gold["notes"]),
+            "planned_empty": sk["empty"],
             "n_segments": sk["n_segments"],
             "target_tokens": sk["target_tokens"],
             "planner": planner[1],
@@ -233,9 +269,15 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--budget", type=float, default=5.0)
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument(
+        "--renderer",
+        action="append",
+        help="provider:model to render with, repeatable; default: the RENDERERS rotation",
+    )
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     ledger = Ledger(args.budget, args.out + ".ledger.jsonl")
+    renderers = [tuple(r.split(":", 1)) for r in args.renderer] if args.renderer else RENDERERS
     lock = threading.Lock()
     log = logger.info
 
@@ -243,7 +285,7 @@ def main():
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(args.workers) as ex, open(args.out, "a") as f, open(args.out + ".errors.txt", "a") as ferr:
         futs = {
-            ex.submit(build_item, ledger, s, args.held_out, log): s
+            ex.submit(build_item, ledger, s, args.held_out, log, renderers): s
             for s in range(args.start_seed, args.start_seed + args.n)
         }
         for fut in as_completed(futs):

@@ -11,8 +11,8 @@ import string
 from . import pools
 
 BUCKETS = {"xs": (900, 4000), "s": (4000, 16000), "m": (16000, 32000), "l": (32000, 68000)}
-# Expected tokens a rendered segment adds; carrier segments carry a long tool result or pasted document.
-SEGMENT_TOKENS = {"dialogue": 1400, "carrier": 2600, "web": 1600}
+# Tokens a rendered segment adds, fitted to DeepSeek rows; a carrier segment holds a tool result or pasted document.
+SEGMENT_TOKENS = {"dialogue": 1400, "carrier": 1700, "web": 1600}
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 # Carriers that can hold information about the owner (a gold item); articles and forwarded chatter cannot.
 INFO_CARRIERS = {f"tool:{c}" for c in pools.AI_CARRIERS} | {"pasted email", "pasted document"}
@@ -104,12 +104,21 @@ def _pool(items, holdout_n, held_out):
     return items[-holdout_n:] if held_out else items[:-holdout_n]
 
 
-def _cast(rng, owner_region, regions, n):
-    """`n` full names with pairwise distinct first and last names, mostly from the owner's region."""
+def _group(rng, regions):
+    """A country group from `regions`, weighted by how many distinct full names it holds."""
+    groups = [g for r in regions for g in pools.NAME_GROUPS[r]]
+    return rng.choices(groups, [len(g[0]) * len(g[1]) for g in groups])[0]
+
+
+def _cast(rng, owner_group, regions, n):
+    """`n` full names with pairwise distinct first and last names; each name's two parts come from one country group,
+    the owner's group three times in four."""
     people, firsts, lasts = [], set(), set()
     while len(people) < n:
-        region = owner_region if not people or rng.random() < 0.6 else rng.choice(regions)
-        first, last = (rng.choice(part) for part in pools.NAMES[region])
+        group = (
+            owner_group if not people or rng.random() < 0.75 else rng.choice(pools.NAME_GROUPS[rng.choice(regions)])
+        )
+        first, last = rng.choice(group[0]), rng.choice(group[1])
         if first not in firsts and last not in lasts:
             people.append(f"{first} {last}")
             firsts.add(first)
@@ -127,17 +136,18 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
         if empty
         else rng.choices(["ai_chat", "human_chat", "web_page"], [0.45, 0.35, 0.20])[0]
     )
-    bucket = bucket or rng.choices(list(BUCKETS), [0.55, 0.35, 0.10, 0.0] if empty else [0.30, 0.35, 0.20, 0.15])[0]
+    # Held-out rows lean long, so every bucket gets about the same number of rows to score once empties fill xs.
+    weights = [0.15, 0.25, 0.27, 0.33] if held_out else [0.30, 0.35, 0.20, 0.15]
+    bucket = bucket or rng.choices(list(BUCKETS), [0.55, 0.35, 0.10, 0.0] if empty else weights)[0]
     target = rng.randint(*BUCKETS[bucket])
     date = dt.date(2025, 1, 1) + dt.timedelta(days=rng.randrange(0, 900))
 
-    owner_region = rng.choice(regions)
-    cast = _cast(rng, owner_region, regions, 1 + rng.randint(2, 4) + 4)
+    owner_group = _group(rng, regions)
+    cast = _cast(rng, owner_group, regions, 1 + rng.randint(2, 4) + 4)
     owner, others, extras = cast[0], cast[1:-4], cast[-4:]
     persona = {
         "name": owner,
-        "age": rng.randint(19, 74),
-        "city": rng.choice(pools.REGION_CITIES[owner_region] if rng.random() < 0.75 else pools.CITIES),
+        "city": rng.choice(owner_group[2] if rng.random() < 0.85 else pools.CITIES),
         "occupation": rng.choice(pools.OCCUPATIONS),
     }
 
@@ -153,6 +163,12 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
         style = rng.choice(pools.WEB_STYLES)
     if empty:
         topic = rng.choice(pools.EMPTY_AI_TOPICS if source_type == "ai_chat" else pools.EMPTY_WEB_KINDS)
+    cap = pools.TOPIC_MAX_AGE.get(topic, 99)
+    if pools.OCCUPATION_AGES.get(persona["occupation"], pools.DEFAULT_AGES)[0] > cap:
+        fits = [o for o in pools.OCCUPATIONS if pools.OCCUPATION_AGES.get(o, pools.DEFAULT_AGES)[0] <= cap]
+        persona["occupation"] = rng.choice(fits)
+    low, high = pools.OCCUPATION_AGES.get(persona["occupation"], pools.DEFAULT_AGES)
+    persona["age"] = rng.randint(low, min(high, cap))
 
     # Segments: carrier segments hold a long tool result, pasted document, forwarded message or page section.
     carrier_share = {"xs": 0.25, "s": 0.35, "m": 0.45, "l": 0.55}[bucket]
@@ -162,9 +178,13 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
         seg = {"index": len(segments), "flavor": flavor, "date": day.isoformat()}
         if flavor == "carrier":
             seg["carrier"] = (
-                f"tool:{rng.choice(pools.AI_CARRIERS)}"
+                f"tool:{rng.choice(pools.EMPTY_AI_CARRIERS if empty else pools.AI_CARRIERS)}"
                 if source_type == "ai_chat" and rng.random() < 0.6
-                else rng.choice(["pasted email", "pasted document", "forwarded message", "pasted web article"])
+                else rng.choice(
+                    pools.EMPTY_CARRIERS
+                    if empty
+                    else ["pasted email", "pasted document", "forwarded message", "pasted web article"]
+                )
             )
         segments.append(seg)
         total += SEGMENT_TOKENS[flavor]
@@ -212,7 +232,7 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
 
     n_decoy = rng.randint(1, 3) + {"xs": 0, "s": 1, "m": 2, "l": 3}[bucket]
     for j in range(n_decoy):
-        dtype = rng.choice(pools.DECOY_TYPES)
+        dtype = rng.choice(pools.EMPTY_DECOY_TYPES if empty else pools.DECOY_TYPES)
         seg = rng.randrange(n_seg)
         decoy = {"id": f"d{j + 1}", "role": "decoy", "type": dtype, "segment": seg, "speaker": owner_side_speaker()}
         if dtype.startswith("a superseded") and not empty and seg < n_seg - 1:

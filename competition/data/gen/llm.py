@@ -11,6 +11,8 @@ import urllib.request
 PROVIDERS = {
     "nebius": ("https://api.tokenfactory.nebius.com/v1/chat/completions", "NEBIUS_API_KEY"),
     "openrouter": ("https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY"),
+    "mistral": ("https://api.mistral.ai/v1/chat/completions", "MISTRAL_API_KEY"),
+    "openai": ("https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY"),
 }
 
 # USD per million tokens (prompt, completion), read from each provider's /models on 2026-12-02.
@@ -22,6 +24,8 @@ PRICES = {
     ("nebius", "openai/gpt-oss-120b"): (0.15, 0.60),
     ("nebius", "zai-org/GLM-5.3-Flash"): (0.15, 0.50),
     ("openrouter", "deepseek/deepseek-v4.1-flash-1017"): (0.02, 0.20),
+    ("mistral", "mistral-small-2603"): (0.15, 0.60),
+    ("openai", "gpt-4.1-mini"): (0.40, 1.60),
 }
 
 # Extra request fields that turn off or bound reasoning, per model. A "#think" suffix names the same API model with its

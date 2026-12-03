@@ -18,6 +18,17 @@ MONTHS = [
     "december",
 ]
 WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+# Weekday names of the other languages renderers write chats in, Monday first.
+WEEKDAY_NAMES = [
+    WEEKDAYS,
+    ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"],
+    ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"],
+    ["montag", "dienstag", "mittwoch", "donnerstag", "freitag", "samstag", "sonntag"],
+    ["lunedì", "martedì", "mercoledì", "giovedì", "venerdì", "sabato", "domenica"],
+]
+_WEEKDAY = {name: i for names in WEEKDAY_NAMES for i, name in enumerate(names)}
+# "next Friday" is read as two different dates, so a quote saying it names no date.
+_NEXT = re.compile(r"\bnext \w+|\w+ prochain\b|\bpróximo \w+|\bnächsten \w+|\w+ prossimo\b")
 _MON = {m[:3]: i + 1 for i, m in enumerate(MONTHS)}
 _MONTH_RE = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b"
 _ORD = r"(\d{1,2})(?:st|nd|rd|th)?"
@@ -77,7 +88,9 @@ def resolve(quote, anchor):
         found.add(d)
     if re.search(r"\btomorrow\b", q):
         found.add(anchor + dt.timedelta(days=1))
-    if re.search(r"(?<!from )\b(today|tonight)\b", q):
+    if re.search(r"\bdemain\b", q):
+        found.add(anchor + dt.timedelta(days=1))
+    if re.search(r"(?<!from )\b(today|tonight|aujourd'hui|ce soir|hoy|heute)\b", q):
         found.add(anchor)
     m = re.search(
         r"\b(?:in|within) (?:exactly )?(\d+|" + "|".join(_NUMBERS) + r") (day|week)s?\b|\b(two) weeks from today\b", q
@@ -100,10 +113,11 @@ def resolve(quote, anchor):
             if d >= anchor:
                 found.add(d)
                 break
-    for m in re.finditer(r"\b(this |on |by )?(" + "|".join(WEEKDAYS) + r")\b(?!,? (?:the )?\d)", q):
-        ahead = (WEEKDAYS.index(m[2]) - anchor.weekday()) % 7
-        if ahead and not re.search(r"\bnext " + m[2], q):
-            found.add(anchor + dt.timedelta(days=ahead))
+    for m in re.finditer(r"\b(" + "|".join(_WEEKDAY) + r")\b(?!,? (?:the )?\d)", q):
+        if any(m[1] in n[0] for n in _NEXT.finditer(q)):
+            continue
+        ahead = (_WEEKDAY[m[1]] - anchor.weekday()) % 7 or 7  # said on that weekday: the one a week later
+        found.add(anchor + dt.timedelta(days=ahead))
     found.discard(None)
     if len(found) != 1:
         return None

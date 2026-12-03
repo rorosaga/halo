@@ -62,6 +62,16 @@ def _shift(items, a, b):
     return out
 
 
+def _correction_chunk(decoy, gold_ids, bounds):
+    """Index of the chunk holding a superseded decoy's correction, or None when it is unknown."""
+    if decoy.get("corrected_by"):
+        return gold_ids.get(decoy["corrected_by"])
+    spans = decoy.get("correction_spans")
+    if not spans:
+        return None
+    return next((k for k, (lo, hi) in enumerate(bounds) if lo <= spans[0][0] < hi), None)
+
+
 def chunk_rows(row):
     """Chunk-mode rows of one long row, and how many gold items no chunk could hold whole."""
     content, gold = row["content"], row["gold"]
@@ -79,12 +89,11 @@ def chunk_rows(row):
     rows, prior = [], []
     for k, (a, b) in enumerate(bounds):
         part = {key: [g for g in gold[key] if first_chunk.get(id(g)) == k] for key in ("facts", "notes")}
-        # A decoy superseded by a correction in another chunk reads as a true memory inside its own chunk.
+        # A superseded decoy whose correction sits in another chunk (or nowhere known) reads as a true memory here.
         stranded = [
-            d for d in _shift(gold["decoys"], a, b) if d.get("corrected_by") and gold_ids.get(d["corrected_by"]) != k
-        ]
-        superseded_unknown = [
-            d for d in _shift(gold["decoys"], a, b) if d["type"].startswith("a superseded") and "corrected_by" not in d
+            d
+            for d in _shift(gold["decoys"], a, b)
+            if d["type"].startswith("a superseded") and _correction_chunk(d, gold_ids, bounds) != k
         ]
         cg = {
             "facts": _shift(part["facts"], a, b),
@@ -105,7 +114,7 @@ def chunk_rows(row):
         r["prompt"] = build_chunk_messages(
             row["source_type"], row["date"], row["owner"], chunk, k + 1, len(bounds), prior
         ) + [_assistant(cg)]
-        if not stranded and not superseded_unknown:
+        if not stranded:
             rows.append(r)
         prior += [g["quote"] for g in sorted(part["facts"] + part["notes"], key=lambda g: g["spans"][0][0])]
     return rows, lost

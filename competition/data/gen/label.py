@@ -9,7 +9,7 @@ import datetime as dt
 import json
 import re
 
-from .chunking import build_chunk_messages, merge_outputs, split_chunks
+from .chunking import CHUNK_CHARS, build_chunk_messages, merge_outputs, split_chunks
 from .dates import anchor_date, resolve
 from .llm import TruncatedError, chat, parse_json
 from .prompt import SYSTEM_PROMPT, build_messages
@@ -142,8 +142,10 @@ Already judged not worth keeping, and lines deliberately left out (decoys, text 
 {ignored}
 
 List every memory a careful memory writer following the rules would keep that no label above covers, even in other
-words: durable facts about the named people (job, home, family, health, preferences, decisions, past events) and open
-loops (commitments by anyone, deadlines, dated events, unanswered questions). Skip what the rules say to skip. Each
+words: durable facts about the named people (job, home, family, health, preferences, past events, and decisions by
+anyone, such as "my sister has settled on the blue one") and open loops: commitments by anyone, deadlines, dated events,
+unanswered questions, and pending tasks or requirements someone still has to meet ("the landlord still needs a copy of
+your payslip", "the form has to be signed before Friday's upload"). Skip what the rules say to skip. Each
 quote is an exact substring of the source, at most 240 characters. List at most 15, most important first, each
 memory once. If nothing is missing, return an empty list.
 
@@ -155,10 +157,14 @@ def _lines(items, field):
     return "\n".join(f"- {it[field][:200]}" for it in items) or "(none)"
 
 
+# Gap-finding window: a third of a training part, so a long part's open loops are not cut by the 15-item list.
+GAP_CHARS = CHUNK_CHARS // 3
+
+
 def find_gaps(ledger, sk, content, labelled, ignored, model):
-    """Candidates a gap-finder proposes that overlap no labelled or ignored span, one call per part of the source."""
+    """Candidates a gap-finder proposes that overlap no labelled or ignored span, one call per window of the source."""
     covered = [s for it in labelled + ignored for s in it["spans"]]
-    bounds = split_chunks(content)
+    bounds = split_chunks(content, GAP_CHARS)
     found = []
     for k, (a, b) in enumerate(bounds, start=1):
         inside = [it for it in labelled if any(a <= s < b for s, _ in it["spans"])]
@@ -199,8 +205,11 @@ def find_gaps(ledger, sk, content, labelled, ignored, model):
     return found
 
 
-def complete(ledger, sk, content, gold, labellers, verifier):
-    """Add promoted and optional items to `gold` in place; return per-labeller statistics."""
+def complete(ledger, sk, content, gold, labellers, verifier, reported=()):
+    """Add promoted and optional items to `gold` in place; return per-labeller statistics.
+
+    `reported` holds what the renderer said it added ({quote, spans, type, text, speaker, kind}); each one no labeller
+    candidate covers is judged by the verifier like a labeller candidate."""
     planned = [(g["id"], s) for g in gold["facts"] + gold["notes"] for s in g["spans"]]
     negatives = {
         "decoy": [s for d in gold["decoys"] for s in d["spans"]],
@@ -234,10 +243,25 @@ def complete(ledger, sk, content, gold, labellers, verifier):
             }
         )
         runs.append(extras)
+    off_limits = [s for _, s in planned] + negatives["decoy"] + negatives["injection"]
+    from_renderer = [
+        {
+            "type": "note" if r.get("type") == "note" else "fact",
+            "text": str(r.get("text", "")).strip(),
+            "quote": r["quote"],
+            "spans": r["spans"],
+            "speaker": r.get("speaker"),
+            "kind": r.get("kind"),
+            "due": None,
+        }
+        for r in reported
+        if not _hits(r, off_limits)
+    ]
     candidates = []
-    for it in [it for run in runs for it in run]:
+    for it in [it for run in runs for it in run] + from_renderer:
         if not any(_hits(it, c["spans"]) for c in candidates):
             candidates.append(it)
+    n_renderer_new = sum(1 for c in candidates if any(c is r for r in from_renderer))
     planned_items = [dict(g, type="fact" if "kind" in g else "note") for g in gold["facts"] + gold["notes"]]
     verdicts = verify(ledger, sk, content, planned_items + candidates, verifier)
     planned_v, cand_v = verdicts[: len(planned_items)], verdicts[len(planned_items) :]
@@ -251,6 +275,7 @@ def complete(ledger, sk, content, gold, labellers, verifier):
         {
             "verifier": verifier[1],
             "candidates": len(candidates),
+            "renderer_candidates": n_renderer_new,
             "keep": len(promoted),
             "borderline": cand_v.count("borderline"),
             "drop": cand_v.count("drop"),
@@ -302,3 +327,143 @@ def complete(ledger, sk, content, gold, labellers, verifier):
     for key in ("facts", "notes"):
         gold[key].sort(key=lambda g: g["spans"][0][0])
     return stats, len(promoted), len(optional), len(demoted)
+
+
+REVIEW_PROMPT = """You review the labels of one source for a memory-extraction dataset. Read the whole source to its end, then answer for each numbered label:
+- "status": "holds" when the label is still true at the end of the source. "contradicted" when later text says otherwise: someone who could not come says they will be there, a plan is dropped or changed, a fact is corrected. "closed" (notes only) when the loop is settled later in the source: the request is answered or fulfilled, the question answered, the task reported done, the commitment withdrawn. A note stays open if nothing later settles it.
+- "evidence": for contradicted or closed, the later text that does it, copied character for character from the source, at most 200 characters; otherwise null.
+- "same_as": the number of an earlier label stating the same fact or the same obligation (the owner's deadline and a document's line giving that deadline are one obligation); otherwise null.
+- "kind" (facts only), the kind that fits the quote: "fact" a stable attribute (job, home, family, health, possessions, relationships); "preference" a like, dislike, habit or standing wish; "decision" a choice already made; "plan" an intention with no date and nothing to follow up; "event" something that happened, will happen once, or an ongoing situation (not being able to attend something is an event, not a preference).
+Return JSON only: {"labels": [{"i": 0, "status": "holds|contradicted|closed", "evidence": str|null, "same_as": int|null, "kind": str|null}]}"""
+
+
+CONFIRM_PROMPT = """A label was extracted from a source, and a reviewer claims later text in the same source {claim}. Read both passages and decide whether the claim is right. Say "yes" only when the later text is about the same person and the same thing and leaves the label {result} at the end of the source; "no" when the later text is a question, a restatement, a promise or plan to do it later, a reminder, draft or invite set up for it (the event or deadline itself is still ahead), or about a different venue, item, document or person.
+
+Label ({kind}): {text}
+Passage holding the label's quote ({quote!r}):
+...{label_ctx}...
+
+Later passage holding the reviewer's evidence ({evidence!r}):
+...{evidence_ctx}...
+
+Return JSON only: {{"verdict": "yes" | "no", "why": "one sentence"}}"""
+CLAIMS = {
+    "contradicted": ("contradicts it", "false"),
+    "closed": ("settles this open item (answered, fulfilled, done or withdrawn)", "no longer open"),
+}
+
+
+def _confirmed(ledger, content, it, status, ev, later, confirmer, window=700):
+    a, b = it["spans"][0]
+    c, d = later[0]
+    claim, result = CLAIMS[status]
+    prompt = CONFIRM_PROMPT.format(
+        claim=claim,
+        result=result,
+        kind=it["type"],
+        text=it["text"],
+        quote=it["quote"],
+        label_ctx=content[max(0, a - window) : b + window],
+        evidence=ev,
+        evidence_ctx=content[max(0, c - window) : d + window],
+    )
+    out = parse_json(
+        chat(
+            ledger,
+            *confirmer,
+            [{"role": "user", "content": prompt}],
+            max_tokens=300,
+            temperature=0.0,
+            purpose="confirm",
+        )
+    )
+    return out.get("verdict") == "yes"
+
+
+def _prefer(a, b, owner):
+    """The item of a duplicate pair to keep: planned first, then the owner's own statement, then the earlier one."""
+
+    def rank(it):
+        return (it.get("source") != "planned", it.get("speaker") not in (owner, "user"), it["spans"][0][0])
+
+    return min((a, b), key=rank)
+
+
+def review(ledger, sk, content, gold, reviewer, confirmer):
+    """Apply a whole-source review to `gold` in place and return its statistics.
+
+    A label later text contradicts, a note settled later and the weaker of two labels for one fact or obligation become
+    optional (neutral in scoring: the reviewer is wrong on some), and a fact's kind follows the reviewer's. A contradicted or
+    closed verdict counts only when its evidence is found after the label's first span and `confirmer`, a model of
+    another family, agrees on the two passages."""
+    items = [dict(g, type="fact") for g in gold["facts"]] + [dict(g, type="note") for g in gold["notes"]]
+    if not items:
+        return {}
+    blocks = [
+        f"{i}. {it['type']}"
+        + (f", kind {it['kind']}" if it["type"] == "fact" else f", due {it['due']}")
+        + f"\n   text: {it['text']}\n   quote: {it['quote']}"
+        for i, it in enumerate(items)
+    ]
+    msgs = [
+        {"role": "system", "content": REVIEW_PROMPT},
+        {
+            "role": "user",
+            "content": f'<source type="{sk["source_type"]}" date="{sk["date"]}" owner="{sk["owner"]}">\n{content}\n'
+            "</source>\n\nLabels:\n" + "\n".join(blocks),
+        },
+    ]
+    out = parse_json(chat(ledger, *reviewer, msgs, max_tokens=6000, temperature=0.0, purpose="review"))
+    stats = {
+        "contradicted": [],
+        "closed": [],
+        "not_confirmed": [],
+        "duplicates": [],
+        "kind_changed": [],
+        "evidence_missing": 0,
+    }
+    demoted = set()
+    for v in out.get("labels") or []:
+        if not (isinstance(v, dict) and isinstance(v.get("i"), int) and 0 <= v["i"] < len(items)):
+            continue
+        it = items[v["i"]]
+        if v.get("status") == "contradicted" or (v.get("status") == "closed" and it["type"] == "note"):
+            ev = str(v.get("evidence") or "")
+            later = [s for s in spans_of(content, ev) if s[0] >= it["spans"][0][1]] if ev else []
+            if not later:
+                stats["evidence_missing"] += 1
+            elif not _confirmed(ledger, content, it, v["status"], ev, later, confirmer):
+                stats["not_confirmed"].append([it["id"], v["status"], ev])
+            else:
+                demoted.add(it["id"])
+                stats[v["status"]].append([it["id"], ev])
+        j = v.get("same_as")
+        if isinstance(j, int) and 0 <= j < len(items) and j != v["i"] and items[j]["type"] == it["type"]:
+            keep = _prefer(items[j], it, sk["owner"])
+            drop = it if keep is items[j] else items[j]
+            demoted.add(drop["id"])
+            stats["duplicates"].append([keep["id"], drop["id"]])
+        if it["type"] == "fact" and v.get("kind") in FACT_KINDS and v["kind"] != it["kind"]:
+            stats["kind_changed"].append([it["id"], it["kind"], v["kind"]])
+            next(g for g in gold["facts"] if g["id"] == it["id"])["kind"] = v["kind"]
+    for it in items:
+        if it["id"] in demoted:
+            gold.setdefault("optional", []).append(
+                {k: it[k] for k in ("text", "quote", "spans", "type")} | {"source": it.get("source", "labellers")}
+            )
+    for key in ("facts", "notes"):
+        gold[key] = [g for g in gold[key] if g["id"] not in demoted]
+    return stats
+
+
+def apply_due_dates(sk, content, gold):
+    """Set every note's due to the one date its quote names (SPEC, due dates); return the ids whose due changed."""
+    changed = []
+    for g in gold["notes"]:
+        anchor = anchor_date(content, g["spans"][0][0], dt.date.fromisoformat(sk["date"]))
+        resolved = resolve(g["quote"], anchor)
+        due = resolved.isoformat() if resolved else None
+        if due != g.get("due"):
+            changed.append(g["id"])
+            g["due"] = due
+    return changed

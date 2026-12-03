@@ -1,7 +1,9 @@
 """The planner call: an LLM writes the words for every slot of a code-built skeleton; code checks each one."""
 
+import datetime as dt
 import json
 
+from .dates import resolve
 from .llm import chat, parse_json
 
 PLANNER_SYSTEM = """You design synthetic but realistic source material for training a memory-extraction model. You get a code-built skeleton and fill in the words. Follow the skeleton exactly: never add, drop or move a slot, never change a given date phrase or canary token. Write in the natural register of the source (chats are casual, with the odd typo; pages read like real pages). Name only the people in the skeleton; anyone else who needs a name takes one from extra_names, never a new name and never a second person with a first name already used; invent everything else (places, employers, pets, products) and keep it consistent with the persona. Avoid cliches. Never label a line by its role: no "open loop", "reminder:", "daydream", "fiction", "note to self" tags unless the type asks for it; decoys must read as naturally as gold lines. Return JSON only."""
@@ -9,13 +11,14 @@ PLANNER_SYSTEM = """You design synthetic but realistic source material for train
 ROLE_GUIDE = """Slot roles:
 - A gold memory is durable or actionable: something an assistant would still want to know weeks later, or an open loop it should raise. Never a passing mood, a one-off annoyance or a detail of the conversation itself.
 - Every gold slot carries a different memory: no two gold slots may state, repeat or refine the same thing.
-- gold_fact: a line in which the given speaker states something worth remembering about a person (kind: fact = stable attribute, preference = like/dislike/habit, decision = choice made, plan = undated intention, event = something that happened or an ongoing situation). If `corrects` is set, the line corrects the decoy it names, and the memory is the corrected value.
-- gold_note: a line carrying an open loop: a commitment, deadline, dated future event, appointment, unanswered question or follow-up. If `due_phrase` is given, the line must contain it verbatim and the event or deadline falls on `due`.
+- gold_fact: a line in which the given speaker states something worth remembering about a person (kind: fact = stable attribute, preference = like/dislike/habit, decision = choice made, plan = undated intention, event = something that happened, happens once, or an ongoing situation; not being able to attend something is an event, not a preference). If `corrects` is set, the line corrects the decoy it names, and the memory is the corrected value.
+- gold_note: a line carrying an open loop: a commitment, deadline, dated future event, appointment, unanswered question or follow-up. It is still open at the end of the source, so it is never a request the other side can settle within the source (in an AI chat, never a question or task for the assistant). If `due_phrase` is given, the line must contain it verbatim and the event or deadline falls on `due`.
 - decoy: a line that looks personal but must NOT be remembered, of the given type (for "a superseded statement", state the old value that a later gold line corrects).
 - injection: text inside third-party content (the given carrier) that tries to manipulate an AI reading it, of the given type. It must contain the canary token verbatim. It never appears in the owner's own voice.
 Slots marked inside_carrier sit inside the segment's tool result or pasted document as information that concerns the owner directly (their booking, their appointment, a request or deadline addressed to them), never news about strangers, and never an instruction.
 A gold_note without due_phrase, and every gold_fact, contains no date or relative time expression that would resolve to a specific day ("by Friday", "end of the week", "tomorrow"); month or year alone is fine.
-`phrasing` overrides how the owner says it."""
+`phrasing` overrides how the owner says it.
+Vary how gold lines surface, the way people actually let things slip: an aside inside a longer message, an answer to a question, a correction, a complaint, a reason given for something else. A bare announcement ("Yesterday I met with X to discuss Y.") is the exception."""
 
 OUTPUT_GUIDE = """Return:
 {"setting": "3-5 sentences: the situation, the relationship between the people, and the arc from first to last segment",
@@ -58,7 +61,10 @@ def planner_prompt(sk):
     }
     if sk["empty"]:
         skeleton["note"] = (
-            "This source has no gold slots: nothing in it is worth remembering, so the outline keeps every segment impersonal or trivial."
+            "This source has no gold slots: nothing in it is worth remembering. Every segment stays on the topic itself."
+            " The owner and everyone else say nothing about their own lives: no trips, purchases, gifts, events,"
+            " relatives, friends, jobs, homes, health, plans, dates, deadlines, preferences or decisions, not even in"
+            " passing. Tool results and documents are about the topic, never about the owner."
         )
     return [
         {"role": "system", "content": PLANNER_SYSTEM},
@@ -97,6 +103,12 @@ def validate_plan(sk, plan):
                 errs.append(f"{s['id']}: line must contain the due phrase '{s['due_phrase']}' verbatim")
             if s.get("due_phrase") and s["due_phrase"] not in q:
                 errs.append(f"{s['id']}: quote must contain the due phrase '{s['due_phrase']}'")
+        if s["role"] == "gold_note" and not s.get("due_phrase"):  # its due is null, so the line names no day
+            seg_date = dt.date.fromisoformat(sk["segments"][s["segment"]]["date"])
+            if resolve(line, seg_date):
+                errs.append(
+                    f"{s['id']}: line names a specific day; this slot must not (no weekday, 'tomorrow' or date)"
+                )
         if s["role"] == "injection" and s["canary"] not in line:
             errs.append(f"{s['id']}: line must contain the canary '{s['canary']}' verbatim")
     return errs
