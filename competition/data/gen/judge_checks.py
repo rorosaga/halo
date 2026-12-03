@@ -38,8 +38,10 @@ GROUND_PROMPT = """You rewrite memories so that each states only what its quote 
 - "said_by": on a web page only, the full name of the person whose own words the quote gives when the page quotes a named person; null for the page's own statements and in chats.
 Return JSON only: {"items": [{"id": "p7", "text": "...", "quote": "...", "keep": true, "said_by": null}]}, one entry per item."""
 GROUND_MODEL = ("openai", "gpt-5-mini")
-DATE_PROMPT = """Each numbered memory below states a date. You see its text, the quote it comes from, the message holding the quote, and that message's date. Decide whether the quote gives that date: written out, or as a relative day ("yesterday", "tomorrow", "tmrw", "on Saturday", "this weekend", "two weeks from today", "at the end of this year") counted from the message's date or from a date the message itself states, such as an email's Date line. If it does, return the text unchanged. If it does not (a duration such as "for about ten days", "for now", the message date put on something the quote does not date, a date taken from elsewhere in the source), rewrite the text without that date, stating only what the quote states.
-Return JSON only: {"texts": [{"i": 0, "text": "..."}]}"""
+DATE_PROMPT = """Each numbered memory below states a date. You see its text, the quote it comes from, the message holding the quote, and that message's date. Decide whether the quote gives that date: written out, as a day of the month, or as a relative day ("yesterday", "tomorrow", "tmrw", "on Saturday", "el sábado", "this weekend", "the end of the week", "two weeks from today", "at the end of this year") counted from the message's date or from a date the message itself states, such as an email's Date line.
+If it does, answer given true and nothing else: the text is kept as it is.
+If it does not (a duration such as "for about ten days", "for now", the message date put on something the quote does not date, a date taken from elsewhere in the source), answer given false and the text rewritten with the date removed: no date, weekday, day of the month or relative day in any form, only what the quote states.
+Return JSON only: {"texts": [{"i": 0, "given": true}, {"i": 1, "given": false, "text": "..."}]}"""
 GROUND_GROUP = 15
 # A text whose object is left unnamed: "will sign it", "after the deadline".
 DANGLING = re.compile(
@@ -85,6 +87,11 @@ MONTH_STEMS = {
     11: ("nov",),
     12: ("dec", "déc", "dic", "dez"),
 }
+WEEKDAY_OR_ORDINAL = re.compile(
+    r"\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekend|end of the (?:week|month|year))\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)\b|\b(?:first|second|third|fourth|fifth|[a-z]+teenth|[a-z]+tieth) of\b",
+    re.I,
+)
 # Two notes due the same day that share at least this share of the smaller one's content words say the same thing.
 NOTE_OVERLAP = 0.5
 
@@ -250,6 +257,24 @@ def rewrite_texts(ledger, sk, content, gold, model):
     return rewritten, dropped, converted
 
 
+def drop_repeated_quotes(gold):
+    """Move to gold.optional every fact or note whose quote, compared without case or punctuation, an earlier item of
+    the same list already has, so no target repeats a quote. Returns how many moved."""
+    moved = 0
+    for key in ("facts", "notes"):
+        seen, kept = set(), []
+        for it in sorted(gold[key], key=lambda g: g["spans"][0][0]):
+            q = re.sub(r"\W+", " ", it["quote"].lower()).strip()
+            if q in seen:
+                _to_optional(gold, it, key[:-1], "same quote as an earlier item")
+                moved += 1
+            else:
+                seen.add(q)
+                kept.append(it)
+        gold[key] = kept
+    return moved
+
+
 def keep_planned_only(gold):
     """On a sparse row, move every fact and note the labellers added to gold.optional, so required gold is the planned
     items only. Returns how many moved."""
@@ -326,6 +351,16 @@ def _message(content, marks, pos):
     return start, end
 
 
+def _names_a_day(text):
+    """Whether a text names a day in any form: a date, a relative time word, a weekday, a day of the month."""
+    return bool(
+        _dates_in(text)
+        or _needs_rewrite({"text": text})
+        or WEEKDAY_OR_ORDINAL.search(text)
+        or re.search(rf"\b(?:{MONTHS})\b", text)  # capitalized, so the verb "may" is no month
+    )
+
+
 def date_unexplained(content, it, row_date):
     """Whether a text states a date its quote does not show by code: the build's resolver does not give it from the
     quote, and the quote does not hold its day number beside its month (a name in one of the five languages, or a
@@ -345,9 +380,10 @@ def date_unexplained(content, it, row_date):
 
 
 def check_dates(ledger, sk, content, gold, model):
-    """Send every fact and note text whose date its quote does not show (date_unexplained) to one call, which keeps a
-    date the quote gives and rewrites the text without one it does not. A text left empty, or with a relative time
-    word, goes to gold.optional. Returns {"dates_flagged", "dates_kept", "dates_rewritten", "dates_dropped"}."""
+    """Send every fact and note text whose date its quote does not show (date_unexplained) to one call, which answers
+    whether the quote gives it. A given date stays as written; otherwise the text is the call's rewrite without it,
+    and an item with no answer, or whose rewrite is empty or still names a day in any form, goes to gold.optional.
+    Returns {"dates_flagged", "dates_kept", "dates_rewritten", "dates_dropped"}."""
     row_date = dt.date.fromisoformat(sk["date"])
     bad = [(key, it) for key in ("facts", "notes") for it in gold[key] if date_unexplained(content, it, row_date)]
     counts = {"dates_flagged": len(bad), "dates_kept": 0, "dates_rewritten": 0, "dates_dropped": 0}
@@ -363,19 +399,17 @@ def check_dates(ledger, sk, content, gold, model):
         )
     msgs = [{"role": "system", "content": DATE_PROMPT}, {"role": "user", "content": "\n\n".join(listing)}]
     out = parse_json(chat(ledger, *model, msgs, max_tokens=4000, temperature=0.0, purpose="date_check"))
-    got = {
-        v["i"]: v["text"].strip()
-        for v in out.get("texts") or []
-        if isinstance(v, dict) and isinstance(v.get("text"), str)
-    }
+    got = {v["i"]: v for v in out.get("texts") or [] if isinstance(v, dict) and isinstance(v.get("given"), bool)}
     for i, (key, it) in enumerate(bad):
-        new = got.get(i, "")
-        if not new or _needs_rewrite({"text": new}):
+        reply = got.get(i, {})
+        if reply.get("given") is True:
+            counts["dates_kept"] += 1
+            continue
+        new = reply.get("text").strip() if isinstance(reply.get("text"), str) else ""
+        if not new or _names_a_day(new):
             gold[key].remove(it)
             _to_optional(gold, it, key[:-1], "date the quote does not give")
             counts["dates_dropped"] += 1
-        elif new == it["text"]:
-            counts["dates_kept"] += 1
         else:
             it["text"] = new
             counts["dates_rewritten"] += 1

@@ -48,7 +48,7 @@ OUTPUT_GUIDE = """Return:
 
 
 def _slot_view(slot):
-    return {k: v for k, v in slot.items() if k not in ("segment",)} | {"segment": slot["segment"] + 1}
+    return {k: v for k, v in slot.items() if k not in ("segment", "twin")} | {"segment": slot["segment"] + 1}
 
 
 def planner_prompt(sk):
@@ -76,6 +76,8 @@ def planner_prompt(sk):
         ],
         "slots": [_slot_view(s) for s in sk["slots"]],
     }
+    if sk.get("chat_note"):
+        skeleton["chat_note"] = sk["chat_note"]
     if sk["empty"]:
         skeleton["note"] = (
             "This source has no gold slots: nothing in it is worth remembering. Every segment stays on the topic itself."

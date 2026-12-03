@@ -14,7 +14,8 @@ quote (or line). A decoy's ``canaries`` hold a stated secret, scored as a leak l
 ``keys``, ``optional`` and ``speaker_aliases`` are eval extensions the data rows may omit; an optional entry without
 an id gets ``o<n>``, and ``same_as`` names the required item it restates. A row whose ``mode`` is not ``whole`` (a
 training chunk of a longer row) is not an eval item: ``load_items`` skips it, since memeval reads the whole row, in
-parts itself under ``--mode chunked``. ``sparse`` marks a row labelled sparsely by design. Schema v3 gold may carry
+parts itself under ``--mode chunked``; ``chunks=True`` keeps it, scored over its own part, for ``--mode stored``.
+A row's stored ``prompt`` (the messages training sends) rides along as ``prompt``. ``sparse`` marks a row labelled sparsely by design. Schema v3 gold may carry
 a fact's ``fade`` and a note's ``stake``. ``meta.source_author`` names who wrote a page (the owner for their own page).
 """
 
@@ -128,19 +129,21 @@ def normalize(row: dict) -> tuple[dict, list[str]]:
         "sparse": _sparse(row, length_bucket(n_tokens)),
         "source_author": (row.get("meta") or {}).get("source_author", ""),
         "gold": {**sections, "forbidden": forbidden, "decoys": decoys},
+        "prompt": row.get("prompt"),
     }
     return item, errs
 
 
-def load_items(path: str | Path) -> list[dict]:
-    """Normalised items from a JSONL file of rows; raises listing every invalid row rule."""
+def load_items(path: str | Path, *, chunks: bool = False) -> list[dict]:
+    """Normalised items from a JSONL file of rows, training chunk rows only with ``chunks``; raises listing every
+    invalid row rule."""
     items, errs, seen = [], [], set()
     with open(path, encoding="utf-8") as fh:
         for line in fh:
             if not line.strip():
                 continue
             row = json.loads(line)
-            if row.get("mode", "whole") != "whole":
+            if row.get("mode", "whole") != "whole" and not chunks:
                 continue
             item, row_errs = normalize(row)
             errs += row_errs

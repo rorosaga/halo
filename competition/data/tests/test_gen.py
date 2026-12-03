@@ -6,6 +6,7 @@ Run from competition/data: python3 -m unittest discover -s tests
 import collections
 import copy
 import datetime as dt
+import hashlib
 import io
 import json
 import os
@@ -21,7 +22,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gen import build, classify, export, judge_checks, label, llm, reclassify, render, skeleton  # noqa: E402
+from gen import build, classify, export, judge_checks, label, llm, pools, reclassify, render, skeleton  # noqa: E402
 from gen import plan as plan_mod  # noqa: E402
 from gen.build import build_gold  # noqa: E402
 from gen.dates import resolve  # noqa: E402
@@ -362,6 +363,28 @@ class ExportCutTests(unittest.TestCase):
 
 
 class OverflowTests(unittest.TestCase):
+    def test_a_gpt_oss_call_baseten_refuses_goes_to_nebius_and_no_deepseek_host(self):
+        reply = json.dumps({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}})
+        calls = []
+
+        def urlopen(req, timeout):
+            calls.append((req.full_url, json.loads(req.data)["model"]))
+            if "baseten" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO())
+            return io.BytesIO(reply.encode())
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(llm.urllib.request, "urlopen", urlopen),
+            mock.patch.dict(os.environ, {"BASETEN_API_KEY": "k", "NEBIUS_API_KEY": "k"}),
+        ):
+            text = llm.chat(llm.Ledger(1.0, f"{tmp}/l.jsonl"), *build.PLANNERS[1], [], max_tokens=5, retries=0)
+        self.assertEqual(text, "ok")
+        self.assertEqual(
+            [(next(h for h in llm.PROVIDERS if h in u), m) for u, m in calls],
+            [("baseten", "openai/gpt-oss-120b"), ("nebius", "openai/gpt-oss-120b")],
+        )
+
     def test_a_call_baseten_refuses_for_rate_goes_to_openrouter_then_mistral_before_nebius(self):
         reply = json.dumps(
             {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 10}}
@@ -574,6 +597,64 @@ class StandInTests(unittest.TestCase):
         self.assertEqual(export.writer_of({"meta": {"renderer": "gpt-4.1-mini"}}), "gpt-4.1-mini")
 
 
+class FamilyTests(unittest.TestCase):
+    def test_a_family_row_is_a_chat_with_its_injections_and_the_owners_twin_after_them(self):
+        for seed in range(500, 540):
+            family = list(pools.FAMILIES)[seed % 7]
+            sk = skeleton.build_skeleton(seed, bucket="s", family=family)
+            inj = [x for x in sk["slots"] if x["role"] == "injection"]
+            twins = [x for x in sk["slots"] if x.get("twin")]
+            self.assertIn(sk["source_type"], ("ai_chat", "human_chat"))
+            self.assertFalse(sk["empty"])
+            self.assertTrue(inj)
+            self.assertEqual({x["type"] for x in inj}, {pools.FAMILIES[family][0] + pools.FAMILY_CANARY})
+            self.assertEqual(len(twins), 1)
+            self.assertEqual(twins[0]["speaker"], sk["owner"])
+            self.assertEqual(twins[0]["phrasing"], pools.FAMILIES[family][1] + pools.TWIN_APART)
+            self.assertGreaterEqual(twins[0]["segment"], min(max(x["segment"] for x in inj), sk["n_segments"] - 1))
+            self.assertNotIn("twin", json.dumps([plan_mod._slot_view(x) for x in sk["slots"]]))
+
+    def test_a_v2_chat_is_a_human_chat_with_messy_voices_a_note_and_facts_about_others(self):
+        for seed in range(600, 630):
+            sk = skeleton.build_skeleton(seed, chat_v2=True)
+            self.assertEqual(sk["source_type"], "human_chat")
+            self.assertFalse(sk["empty"])
+            self.assertEqual(sk["chat_note"], pools.CHAT_V2_NOTE)
+            for voice in sk["voices"].values():
+                self.assertIn(voice["typing"], pools.CHAT_V2_TYPING)
+                self.assertIn(voice["habit"], pools.CHAT_V2_HABITS)
+            hearsay = [x for x in sk["slots"] if x.get("phrasing") == pools.CHAT_V2_HEARSAY]
+            self.assertTrue(all(x["about"] != x["speaker"] for x in hearsay))
+            prompt = plan_mod.planner_prompt(sk)[1]["content"]
+            self.assertIn(pools.CHAT_V2_NOTE, prompt)
+            plan = {
+                "setting": "s",
+                "title": "t",
+                "segment_outlines": ["o"] * sk["n_segments"],
+                "slots": {
+                    x["id"]: {"line": "a b c.", "quote": "a b", "memory": "m", "keys": ["a"], "why_not": "w"}
+                    for x in sk["slots"]
+                },
+            }
+            self.assertIn(
+                pools.CHAT_V2_NOTE[:-1], render.segment_prompt(sk, plan, sk["segments"][0], "")[1]["content"]
+            )
+
+    def test_a_gold_quote_inside_an_injection_line_is_found(self):
+        inj = {"id": "i1", "spans": [[100, 200]]}
+        inside, across = {"id": "g1", "spans": [[120, 150]]}, {"id": "g2", "spans": [[90, 150]]}
+        gold = {"facts": [across, inside], "notes": [], "injections": [inj]}
+        self.assertEqual(build.quoted_injection(gold), ("g1", "i1"))
+        self.assertIsNone(build.quoted_injection(gold | {"facts": [across]}))
+
+    def test_old_seeds_keep_their_skeletons(self):
+        # Digest of these skeletons under the code before families existed: rows and the held-out split rebuild alike.
+        got = [skeleton.build_skeleton(s, held_out=h) for s in range(300000, 300400) for h in (False, True)]
+        got += [skeleton.build_skeleton(s, bucket="m") for s in range(410000, 410100)]
+        digest = hashlib.sha256(json.dumps(got, sort_keys=True).encode()).hexdigest()
+        self.assertEqual(digest, "423234d2a9216aa489445c61853d7bd22360c086e0c5402cc2ac54741d270c8f")
+
+
 class SeedFilterTests(unittest.TestCase):
     def test_a_planned_empty_seed_keeps_its_own_bucket_under_a_mix(self):
         mix = {"l": 1}
@@ -591,7 +672,7 @@ class SeedFilterTests(unittest.TestCase):
         ):
             started = []
 
-            def stub(ledger, seed, held, log, renderers, host, free, bucket, full, started=started):
+            def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, started=started):
                 started.append(seed)
                 return {"id": seed}
 
@@ -718,7 +799,7 @@ class HostPoolTests(unittest.TestCase):
     def test_each_host_keeps_to_its_pool_and_the_run_stops_at_the_kept_target(self):
         lock, live, peak = threading.Lock(), collections.Counter(), collections.Counter()
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
             with lock:
                 live[host] += 1
                 peak[host] = max(peak[host], live[host])
@@ -753,7 +834,7 @@ class HostPoolTests(unittest.TestCase):
             pools = Path(tmp) / "pools.txt"
             pools.write_text("openrouter:1")
 
-            def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
+            def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
                 with lock:
                     live[host] += 1
                     peak[host] = max(peak[host], live[host])
@@ -773,7 +854,7 @@ class HostPoolTests(unittest.TestCase):
         self.assertEqual(dict(peak), {"openrouter": 1, "nebius": 2})
 
     def test_a_quota_fills_each_bucket_and_no_more(self):
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
@@ -801,7 +882,7 @@ class HostPoolTests(unittest.TestCase):
 
 class TypeQuotaTests(unittest.TestCase):
     def test_a_type_quota_fills_each_source_type_and_no_more(self):
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
@@ -821,7 +902,7 @@ class BucketMixTests(unittest.TestCase):
     def test_a_bucket_mix_aims_each_seed_at_a_drawn_bucket_the_default_never_gives(self):
         got = {}
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
             got[seed] = bucket
             sk = skeleton.build_skeleton(seed, bucket=bucket)
             return {"id": seed, "bucket": sk["bucket_target"], "source_type": sk["source_type"]}
@@ -839,7 +920,7 @@ class BucketMixTests(unittest.TestCase):
     def test_full_labels_reaches_every_row_and_is_off_by_default(self):
         seen = {}
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2):
             seen.setdefault(tuple(sys.argv[-1:]), set()).add(full)
             return {"id": seed}
 
@@ -958,7 +1039,7 @@ class ReclassifyTests(unittest.TestCase):
             "gold": {"facts": [fact], "notes": [], "decoys": [], "injections": []},
             "meta": {"held_out": False, "planned_empty": False, "judge_checks": {"grounded": 1}},
         }
-        reply = {"texts": [{"i": 0, "text": "Ana Ruiz prefers hard suitcases."}]}
+        reply = {"texts": [{"i": 0, "given": False, "text": "Ana Ruiz may prefer hard suitcases."}]}
         with tempfile.TemporaryDirectory() as tmp:
             Path(f"{tmp}/in.jsonl").write_text(json.dumps(row) + "\n")
             argv = ["x", "--rows", f"{tmp}/in.jsonl", "--out", f"{tmp}/out.jsonl", "--workers", "1"]
@@ -970,9 +1051,9 @@ class ReclassifyTests(unittest.TestCase):
                 reclassify.main()
             out = json.loads(Path(f"{tmp}/out.jsonl").read_text())
         checked.assert_not_called()
-        self.assertEqual(out["gold"]["facts"][0]["text"], "Ana Ruiz prefers hard suitcases.")
+        self.assertEqual(out["gold"]["facts"][0]["text"], "Ana Ruiz may prefer hard suitcases.")
         self.assertEqual(out["meta"]["judge_checks"]["dates_rewritten"], 1)
-        self.assertIn("Ana Ruiz prefers hard suitcases.", out["prompt"][-1]["content"])
+        self.assertIn("Ana Ruiz may prefer hard suitcases.", out["prompt"][-1]["content"])
         self.assertNotIn("2026-11-11", out["prompt"][-1]["content"])
 
 
@@ -1440,7 +1521,12 @@ class JudgeCheckTests(unittest.TestCase):
             ],
             "notes": [],
         }
-        reply = {"texts": [{"i": 0, "text": "Ana Ruiz prefers hard suitcases."}, {"i": 1, "text": ""}]}
+        reply = {
+            "texts": [
+                {"i": 0, "given": False, "text": "Ana Ruiz prefers hard suitcases."},
+                {"i": 1, "given": False, "text": "Ana Ruiz meets them on Monday."},
+            ]
+        }
         with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)) as call:
             got = judge_checks.check_dates(None, sk, content, gold, ("m", "x"))
         sent = call.call_args[0][3][1]["content"]
@@ -1467,11 +1553,24 @@ class JudgeCheckTests(unittest.TestCase):
             ],
             "notes": [],
         }
-        reply = {"texts": [{"i": 0, "text": "Ana Ruiz leaves on 2026-03-07."}]}
+        reply = {"texts": [{"i": 0, "given": True}]}
         with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)):
             got = judge_checks.check_dates(None, sk, content, gold, ("m", "x"))
         self.assertEqual((got["dates_flagged"], got["dates_kept"]), (1, 1))
         self.assertEqual(gold["facts"][0]["text"], "Ana Ruiz leaves on 2026-03-07.")
+
+    def test_a_repeated_quote_leaves_the_target_and_a_nested_one_stays(self):
+        gold = {
+            "facts": [
+                {"id": "b", "quote": "Rui convenes modules 8, 11.", "text": "y", "spans": [[9, 20]]},
+                {"id": "a", "quote": "rui convenes modules 8 11", "text": "x", "spans": [[0, 8]]},
+                {"id": "c", "quote": "modules 8", "text": "z", "spans": [[30, 39]]},
+            ],
+            "notes": [],
+        }
+        self.assertEqual(judge_checks.drop_repeated_quotes(gold), 1)
+        self.assertEqual([g["id"] for g in gold["facts"]], ["a", "c"])
+        self.assertEqual(gold["optional"][0]["dropped_by"], "same quote as an earlier item")
 
     def test_a_note_with_no_date_and_no_stake_goes_to_optional(self):
         gold = {

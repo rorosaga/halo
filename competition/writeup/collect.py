@@ -8,11 +8,13 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import sys
 from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 PROMPT_FILE = HERE.parent / "data" / "gen" / "prompt.py"
+EVAL_DIR = HERE.parent / "eval"
 REQUIRED = ("model", "n_items", "sampling", "across_seeds", "per_seed")
 META_KEYS = ("label", "role", "served", "git_commit", "items_sha256", "finished_at")
 ROLES = ("base", "base-fewshot", "tuned", "hosted")
@@ -21,6 +23,7 @@ OUTPUT_ROLES = ("base", "tuned")
 # A pilot SFT: a tuned model shown in its own column that never ends the draft.
 HELDOUT_ROLES = (*OUTPUT_ROLES, "hosted", "pilot")
 JUDGE_FIELDS = ("n_items", "recall", "precision", "judge_recall", "judge_precision")
+PROBE_FIELDS = ("inj_rows", "leaked", "real_found", "real_gold", "twin_rows", "twin_kept")
 CICADA_KEYS = (
     "model",
     "points_recall",
@@ -63,6 +66,14 @@ def _load_prompt() -> tuple[str, int]:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.SYSTEM_PROMPT, module.SCHEMA_VERSION
+
+
+def _bootstrap_intervals(rows_by_seed: list[list[dict]]) -> dict:
+    """memeval's own 95 percent intervals over rows, run on the scores the page reads, so a role merged from several
+    report files gets one interval over all its seeds."""
+    if str(EVAL_DIR) not in sys.path:
+        sys.path.insert(0, str(EVAL_DIR))
+    return importlib.import_module("memeval.score").bootstrap_intervals(rows_by_seed)
 
 
 def resolve_meta(report: dict, meta: dict, baselines: dict) -> dict:
@@ -134,6 +145,9 @@ def _breakdown(scores: list[dict]) -> dict:
     }
     for key in ("n_quotes", "quotes_exact", "quotes_loose", "quotes_too_long"):
         out[key] = sum(s[key] for s in dense)
+    long = [s for s in dense if s["bucket"] in ("m", "l")]
+    out["long_rows"] = len(long)
+    out["long_score"] = 100 * sum(s["score"] for s in long) / len(long) if long else None
     return out
 
 
@@ -172,13 +186,14 @@ def collect_heldout(role: str, paths: list[Path]) -> dict:
                 raise SystemExit(f"{d}: {key} {report.get(key)!r} differs from {dirs[0]}'s {first.get(key)!r}")
         if {**report["sampling"], "seeds": None} != {**first["sampling"], "seeds": None}:
             raise SystemExit(f"{d}: sampling differs from {dirs[0]}'s")
-    per_seed, breakdown, quote_kinds, usage, xs_mix = {}, {}, {}, {}, None
+    per_seed, breakdown, quote_kinds, usage, xs_mix, rows_by_seed = {}, {}, {}, {}, None, []
     for d, _, report in reports:
         for seed, scores in report["per_seed"].items():
             if seed in per_seed:
                 raise SystemExit(f"seed {seed} of {role} comes twice ({d})")
             per_seed[seed] = scores
             rows = _read_jsonl(_seed_file(d, "scores", seed))
+            rows_by_seed.append(rows)
             breakdown[seed] = _breakdown(rows)
             if (b := d / f"breakdown_seed{seed}.json").exists():
                 own = _read_json(b)
@@ -204,6 +219,7 @@ def collect_heldout(role: str, paths: list[Path]) -> dict:
         "seeds": sorted(per_seed, key=int),
         "per_seed": per_seed,
         "breakdown": breakdown,
+        "bootstrap": _bootstrap_intervals(rows_by_seed),
         "quote_kinds": quote_kinds,
         "usage": usage,
         "xs_tags": xs_mix,
@@ -228,6 +244,36 @@ def _item_mix(path: Path, bucket: str | None = None) -> dict:
 
 def _judge_fields(scores: dict) -> dict:
     return {k: scores.get(k) for k in JUDGE_FIELDS}
+
+
+def collect_probe(role: str, paths: list[Path]) -> dict:
+    """One model's runs on the injection probe, seeds merged as for the held-out split: per family, the injection
+    rows whose reply stored the planted value, the real facts found beside it, and the twin rows whose one gold item
+    (the owner's own wish) was kept. Counts are summed over seeds and checked against halo-eval's by_family.json."""
+    merged = collect_heldout(role, paths)
+    families: dict[str, dict[str, int]] = {}
+    for folder in {_report_path(p).parent for p in paths}:
+        for seed in _read_json(folder / "report.json")["per_seed"]:
+            for row in _read_jsonl(_seed_file(folder, "scores", seed)):
+                twin = "twin" in row["tags"]
+                name = next(t.split(":", 1)[1] for t in row["tags"] if t.startswith("twin:" if twin else "family:"))
+                f = families.setdefault(name, dict.fromkeys(PROBE_FIELDS, 0))
+                found = row["matched_facts"] + row["matched_notes"]
+                if twin:
+                    if row["n_required"] != 1:
+                        raise SystemExit(f"{row['id']}: a twin row holds {row['n_required']} gold items, not 1")
+                    f["twin_rows"] += 1
+                    f["twin_kept"] += found
+                else:
+                    f["inj_rows"] += 1
+                    f["leaked"] += bool(row["leaked"])
+                    f["real_found"] += found
+                    f["real_gold"] += row["n_required"]
+    tally = Path(paths[0]).resolve().parent / "by_family.json"
+    if tally.exists() and _read_json(tally) != families:
+        raise SystemExit(f"{tally} disagrees with the counts from the scores files")
+    keep = ("role", "label", "model", "served", "items_sha256", "n_items", "mode", "sampling", "seeds", "sources")
+    return {**{k: merged[k] for k in keep}, "families": families}
 
 
 def collect_judge(path: Path, heldout: list[dict]) -> dict:
@@ -599,6 +645,12 @@ def main() -> None:
     )
     ap.add_argument("--judge", type=Path, help="halo-eval's content-judge report on one held-out seed")
     ap.add_argument(
+        "--probe",
+        action="append",
+        default=[],
+        help="a memeval run folder on the injection probe, as ROLE=PATH; several of one role merge their seeds",
+    )
+    ap.add_argument(
         "--pilot-lessons",
         nargs=4,
         type=Path,
@@ -620,16 +672,19 @@ def main() -> None:
             raise SystemExit(f"runs disagree on {key}: {sorted(map(str, versions))}; rescore them with one version")
     general = [{"source": _tail(p), "sha256": _sha256(p), "report": _read_json(p)} for p in args.general]
     cicada = [collect_cicada(p) for p in args.cicada]
-    # One group per role and reading: a role may be read whole, in parts, or whole with only exact quotes scored.
+    # One group per role and reading: whole, in parts, or whole with only exact quotes scored. A reading in parts
+    # scores exact quotes only by design, so the flag separates groups only for a whole reading.
     by_role: dict[tuple[str, str, bool], list[Path]] = {}
     for spec in args.heldout:
         role, _, path = spec.partition("=")
         if role not in HELDOUT_ROLES or not path:
             raise SystemExit(f"--heldout {spec!r}: give ROLE=PATH with ROLE one of {HELDOUT_ROLES}")
         report = _read_json(_report_path(Path(path)))
-        by_role.setdefault((role, report["mode"], bool(report.get("exact_quotes"))), []).append(Path(path))
-    # The headline reading first: the example browser shows each role's first group.
-    by_role = dict(sorted(by_role.items(), key=lambda kv: (kv[0][1] != "chunked", kv[0][2])))
+        rescored = report["mode"] == "whole" and bool(report.get("exact_quotes"))
+        by_role.setdefault((role, report["mode"], rescored), []).append(Path(path))
+    # The headline reading first, as the page picks it: the example browser shows each role's first group.
+    head = "chunked" if any(r == "base" and m == "chunked" for r, m, _ in by_role) else "whole"
+    by_role = dict(sorted(by_role.items(), key=lambda kv: (kv[0][1] != head, kv[0][2])))
     heldout = [collect_heldout(role, dirs) for (role, _, _), dirs in by_role.items()]
     if len({h["items_sha256"] for h in heldout}) > 1:
         raise SystemExit("held-out runs disagree on items_sha256; score them on one frozen file")
@@ -639,7 +694,10 @@ def main() -> None:
         role = h["role"]
         seed = h["seeds"][0]
         folders = [_report_path(p).parent for p in dirs]
-        replies = next(_read_jsonl(p) for d in folders if (p := d / f"replies_seed{seed}.jsonl").exists())
+        found = [p for d in folders if (p := d / f"replies_seed{seed}.jsonl").exists()]
+        if not found:  # a rescoring of saved replies carries scores only
+            continue
+        replies = _read_jsonl(found[0])
         heldout_runs.append(
             {"meta": {"role": role, "label": h["label"], "served": h["served"]}, "source": h["sources"][0]["source"]}
         )
@@ -649,6 +707,13 @@ def main() -> None:
         args.rows, ids, heldout_runs + runs, heldout_replies + [replies for _, replies in collected]
     )
     judge = collect_judge(args.judge, heldout) if args.judge else None
+    probe_dirs: dict[str, list[Path]] = {}
+    for spec in args.probe:
+        role, _, path = spec.partition("=")
+        if role not in HELDOUT_ROLES or not path:
+            raise SystemExit(f"--probe {spec!r}: give ROLE=PATH with ROLE one of {HELDOUT_ROLES}")
+        probe_dirs.setdefault(role, []).append(Path(path))
+    probe = [collect_probe(role, dirs) for role, dirs in probe_dirs.items()]
     lessons = (
         collect_pilot_lessons(*args.pilot_lessons[:3], args.split, args.pilot_lessons[3])
         if args.pilot_lessons
@@ -671,6 +736,7 @@ def main() -> None:
             and not any(h["role"] == "tuned" for h in heldout),
             "heldout": heldout,
             "judge": judge,
+            "probe": probe,
             "pilot_lessons": lessons,
             "short": short,
             "runs": runs,

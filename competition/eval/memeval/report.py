@@ -77,6 +77,12 @@ def format_report(report: dict) -> str:
         lines.append(
             f"  {metric:<14} {stats['mean'] * scale:6.1f} ± {stats['std'] * scale:4.1f}  (seeds: {stats['n']})"
         )
+    boot = report.get("bootstrap") or {}
+    if boot:
+        lines.append(f"  95% interval over {boot['n_items']} items ({boot['resamples']} resamples):")
+        for metric in ("score", "recall", "precision"):
+            scale = 1 if metric == "score" else 100
+            lines.append(f"    {metric:<12} {boot[metric]['low'] * scale:6.1f} to {boot[metric]['high'] * scale:5.1f}")
     seeds = report.get("per_seed", {})
     if seeds:
         first_seed, rep = next(iter(seeds.items()))

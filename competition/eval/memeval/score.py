@@ -13,6 +13,7 @@ invalid value counts as wrong there only), and so are the gold-free checks of ``
 """
 
 import json
+import random
 import re
 import statistics
 import unicodedata
@@ -371,6 +372,34 @@ def breakdown(rows: list[dict]) -> dict:
         "overall": aggregate(rows),
         **{name: {k: aggregate(v) for k, v in sorted(g.items())} for name, g in groups.items()},
     }
+
+
+def bootstrap_intervals(rows_by_seed: list[list[dict]], resamples: int = 2000) -> dict:
+    """95 percent percentile intervals over items for the seed-mean score, recall and precision of the headline
+    (dense items): every resample draws items with replacement, the same draw for every seed, from a fixed seed."""
+    by_seed = [{r["id"]: r for r in rows if not r.get("sparse")} for rows in rows_by_seed]
+    ids = sorted(set.intersection(*(set(s) for s in by_seed)))
+    if not ids:
+        return {}
+    draws = {"score": [], "recall": [], "precision": []}
+    rng = random.Random(0)
+    for _ in range(resamples):
+        pick = rng.choices(ids, k=len(ids))
+        score = recall = precision = 0.0
+        for rows in by_seed:
+            sample = [rows[i] for i in pick]
+            required = sum(r["n_required"] for r in sample)
+            predicted = sum(r["n_pred"] for r in sample)
+            score += 100 * statistics.fmean(r["score"] for r in sample)
+            recall += sum(r["matched_facts"] + r["matched_notes"] for r in sample) / required if required else 0.0
+            precision += sum(r["n_correct"] for r in sample) / predicted if predicted else 0.0
+        for name, total in (("score", score), ("recall", recall), ("precision", precision)):
+            draws[name].append(total / len(by_seed))
+    out = {"resamples": resamples, "n_items": len(ids)}
+    for name, values in draws.items():
+        values.sort()
+        out[name] = {"low": values[int(0.025 * resamples)], "high": values[int(0.975 * resamples) - 1]}
+    return out
 
 
 def across_seeds(per_seed: dict[int, dict]) -> dict:

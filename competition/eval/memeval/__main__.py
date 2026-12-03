@@ -24,7 +24,7 @@ from memeval.items import load_items
 from memeval.locomo import run_locomo
 from memeval.report import format_comparison, format_report
 from memeval.runner import build_judge, load_env_file, probe_prefill, resolve_reply_mode, run, score_replies
-from memeval.score import across_seeds, breakdown
+from memeval.score import across_seeds, bootstrap_intervals, breakdown
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -52,7 +52,10 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--max-tokens", type=int, default=4096)
     r.add_argument("--json-mode", action="store_true", help="send response_format=json_object")
     r.add_argument(
-        "--mode", choices=("whole", "chunked"), default="chunked", help="chunked: read long inputs in parts"
+        "--mode",
+        choices=("whole", "chunked", "stored"),
+        default="chunked",
+        help="chunked: read long inputs in parts; stored: send each exported row's own prompt, chunk rows included",
     )
     r.add_argument("--native", choices=("memreader", "hymemory"), default=None, help="another writer's own prompt")
     r.add_argument(
@@ -153,28 +156,29 @@ def main(argv=None) -> int:
     if args.cmd == "run":
         print(format_report(run(args)))
     elif args.cmd == "score":
-        items = load_items(args.items)
-        if args.env_file:
-            load_env_file(args.env_file)
-        judge = build_judge(args)
-        per_seed = {}
         seeds = []
         for path in args.replies:
             lines = Path(path).read_text(encoding="utf-8").splitlines()
             seeds.append([json.loads(line) for line in lines if line.strip()])
         mode = resolve_reply_mode([r for replies in seeds for r in replies])
+        items = load_items(args.items, chunks=mode == "stored")
+        if args.env_file:
+            load_env_file(args.env_file)
+        judge = build_judge(args)
+        per_seed, rows_by_seed = {}, []
         for i, replies in enumerate(seeds):
-            per_seed[replies[0].get("seed", i) if replies else i] = breakdown(
-                score_replies(
-                    items, replies, exact_quotes=args.exact_quotes, judge=judge, concurrency=args.concurrency
-                )
+            rows = score_replies(
+                items, replies, exact_quotes=args.exact_quotes, judge=judge, concurrency=args.concurrency
             )
+            rows_by_seed.append(rows)
+            per_seed[replies[0].get("seed", i) if replies else i] = breakdown(rows)
         report = {
             "items": args.items,
             "n_items": len(items),
             "mode": mode,
             "exact_quotes": args.exact_quotes or mode == "chunked",
             "across_seeds": across_seeds(per_seed),
+            "bootstrap": bootstrap_intervals(rows_by_seed),
             "per_seed": per_seed,
         }
         if args.out:

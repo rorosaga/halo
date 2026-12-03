@@ -17,7 +17,7 @@ from memeval.match import locate
 from memeval.native import native_reader
 from memeval.prompt import PROMPT_VERSION, build_few_shot_messages, build_messages
 from memeval.schema import parse_output
-from memeval.score import across_seeds, breakdown, score_item
+from memeval.score import across_seeds, bootstrap_intervals, breakdown, score_item
 
 
 def load_env_file(path: str) -> None:
@@ -95,15 +95,29 @@ def generate_replies(
     few_shot: list[dict] | None = None,
     chunked: bool = False,
     reader=None,
+    stored: bool = False,
 ) -> list[dict]:
     """Ask the model about every item not yet answered without error; append each reply to ``out_path``.
 
     ``chunked`` reads each input in parts and records the merged answer (``memeval.chunked``); ``reader`` replaces
     our prompt and merge with another model's own (``memeval.native``), always in parts, with its own sampling.
+    ``stored`` sends each item's stored ``prompt`` without its trailing assistant target, so a training chunk row is
+    asked exactly as SFT trains it.
     """
     chunked = chunked or reader is not None
+    if stored and (chunked or few_shot):
+        raise ValueError("--mode stored sends each row's own prompt: no chunked reading, --native or --few-shot")
 
     def messages(item):
+        if stored:
+            if not item.get("prompt"):
+                raise ValueError(f"{item['id']} has no stored prompt: --mode stored takes exported training rows")
+            prompt = item["prompt"][:-1] if item["prompt"][-1]["role"] == "assistant" else item["prompt"]
+            if prompt[-1]["role"] != "user":
+                raise ValueError(
+                    f"{item['id']}: its stored prompt ends with a {prompt[-1]['role']} turn, not the user's"
+                )
+            return prompt
         return build_few_shot_messages(item, few_shot) if few_shot else build_messages(item)
 
     def sha(item):
@@ -133,6 +147,7 @@ def generate_replies(
             "model": client.model,
             "prompt_version": PROMPT_VERSION,
             "prompt_sha": sha(by_id[key]),
+            **({"mode": "stored"} if stored else {}),
             **reply,
         }
         with out_path.open("a", encoding="utf-8") as fh:
@@ -153,10 +168,11 @@ def generate_replies(
 
 
 def resolve_reply_mode(replies: list[dict]) -> str:
-    """Return chunked when every reply was read in parts (it keeps them), whole when none was; raise on a mix."""
-    modes = {"chunked" if "parts" in r else "whole" for r in replies}
+    """Return chunked when every reply was read in parts (it keeps them), stored when every one was asked with its
+    row's stored prompt, whole when neither; raise on a mix."""
+    modes = {"chunked" if "parts" in r else r.get("mode", "whole") for r in replies}
     if len(modes) > 1:
-        raise ValueError("the replies mix whole and chunked readings: score each mode's replies on their own")
+        raise ValueError(f"the replies mix readings {sorted(modes)}: score each mode's replies on their own")
     return modes.pop() if modes else "whole"
 
 
@@ -267,7 +283,7 @@ def run(args) -> dict:
         if args.local or args.few_shot:
             raise SystemExit("--native runs through a server with its own prompt: no --local, no --few-shot")
         reader = native_reader(args.native)
-    items = load_items(args.items)[: args.limit or None]
+    items = load_items(args.items, chunks=args.mode == "stored")[: args.limit or None]
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     budget = Budget(args.price_in, args.price_out, args.max_usd)
@@ -276,7 +292,7 @@ def run(args) -> dict:
     if few_shot and {e["id"] for e in few_shot} & {it["id"] for it in items}:
         raise SystemExit("--few-shot examples overlap the scored items")
 
-    per_seed, usage = {}, {}
+    per_seed, usage, rows_by_seed = {}, {}, []
     for seed in args.seeds:
         replies = generate_replies(
             items,
@@ -293,9 +309,11 @@ def run(args) -> dict:
             few_shot=few_shot,
             chunked=args.mode == "chunked",
             reader=reader,
+            stored=args.mode == "stored",
         )
         rows = score_replies(items, replies, exact_quotes=args.exact_quotes, judge=judge, concurrency=args.concurrency)
         (out_dir / f"scores_seed{seed}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        rows_by_seed.append(rows)
         per_seed[seed] = breakdown(rows)
         usage[seed] = usage_summary(replies, budget)
     report = {
@@ -327,6 +345,7 @@ def run(args) -> dict:
             "few_shot": args.few_shot,
         },
         "across_seeds": across_seeds(per_seed),
+        "bootstrap": bootstrap_intervals(rows_by_seed),
         "per_seed": per_seed,
         "usage": usage,
         "budget_exhausted": budget.exhausted,

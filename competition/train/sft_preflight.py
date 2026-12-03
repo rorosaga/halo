@@ -1,11 +1,14 @@
 """Check an exported SFT split and estimate the B200 run, before upload.
 
 Usage (from the repo root): python3 competition/train/sft_preflight.py EXPORT_DIR [--split train]
+    [--chat_template chat_template.jinja]   (with `uv run --no-project --with "transformers~=5.24.0" --with jinja2`)
 Reads EXPORT_DIR/<split>.sft.jsonl (what Halo trains on) and EXPORT_DIR/<split>.jsonl (token counts from gen.export).
-Checks: every row is [system, user, assistant]; every target is schema 3 in the frozen key order; every row fits
-the SFT config's max_length. Then prints rows, tokens, optimizer steps, wall time and dollars at three rates. With no
+Checks: every row is [system, user, assistant]; its system prompt is the one memeval serves, and a whole row's
+prompt is exactly memeval's for that row; every target is schema 3 in the frozen key order; every row fits the SFT
+config's max_length. With --chat_template, each row is rendered by transformers' chat-template renderer: the served prompt must be
+a prefix of the trained text, and the template's dated default system prompt must appear in neither. Then prints rows, tokens, optimizer steps, wall time and dollars at three rates. With no
 test_size in the config the eval rows are --eval_rows validation rows (sft_dataset.py), priced at their mean length.
-Stdlib only. Exits 1 on any failed check.
+Stdlib and memeval only (transformers for --chat_template). Exits 1 on any failed check.
 """
 
 import argparse
@@ -14,6 +17,10 @@ import math
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eval"))
+from memeval.items import load_items  # noqa: E402
+from memeval.prompt import SYSTEM_PROMPT, build_messages  # noqa: E402
 
 CONFIG = Path(__file__).resolve().parent / "configs/sft-ministral3-8b-lora.yaml"
 FACT_KEYS = ["quote", "text", "speaker", "kind", "fade"]
@@ -24,6 +31,7 @@ B200_PER_HOUR = 7.49
 # on halo-data's first 449 rows (about 10,500)
 RATES = {"slow": 6100, "64k pilot": 8321, "real-data pilot": 10500}
 LOAD_S = 117 + 25  # pilot: halo command minus training time, plus the container start the bill adds
+DEFAULT_SYSTEM_MARK = "The current date is"  # only in the template's own default system prompt
 
 
 def _say(*parts):
@@ -39,11 +47,50 @@ def _config_value(text, key, cast, default=None):
     return cast(m.group(1))
 
 
+def _renderer(path: str):
+    """The chat template rendered by transformers' own renderer, the one apply_chat_template calls."""
+    # transformers is needed only with --chat_template
+    from transformers.utils.chat_template_utils import render_jinja_template  # noqa: PLC0415
+
+    template = Path(path).read_text(encoding="utf-8")
+
+    def render(messages: list[dict], generation: bool) -> str:
+        rendered = render_jinja_template(
+            [messages], chat_template=template, add_generation_prompt=generation, bos_token="<s>", eos_token="</s>"
+        )
+        return (rendered[0] if isinstance(rendered, tuple) else rendered)[0]
+
+    return render
+
+
+def _served_checks(rows: list[dict], export_rows: Path, template: str | None) -> list[str]:
+    """The trained prompt against the one memeval sends: system prompt, whole-row messages, rendered text."""
+    errors = []
+    if {r["prompt"][0]["content"] for r in rows} != {SYSTEM_PROMPT}:
+        errors.append("the system prompt is not memeval's SYSTEM_PROMPT")
+    served = {item["id"]: build_messages(item) for item in load_items(export_rows)}
+    errors += [
+        f"{r['id']}: prompt differs from memeval's"
+        for r in rows
+        if r["id"] in served and r["prompt"][:-1] != served[r["id"]]
+    ]
+    if template:
+        render = _renderer(template)
+        for r in rows:
+            trained, asked = render(r["prompt"], False), render(r["prompt"][:-1], True)
+            if not trained.startswith(asked):
+                errors.append(f"{r['id']}: the served render is not a prefix of the trained one")
+            if DEFAULT_SYSTEM_MARK in trained:
+                errors.append(f"{r['id']}: the template's default system prompt is rendered")
+    return errors
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("export_dir")
     ap.add_argument("--split", default="train")
     ap.add_argument("--eval_rows", type=int, default=40)
+    ap.add_argument("--chat_template", help="the model's chat_template.jinja: render every row as served and trained")
     ap.add_argument(
         "--max_whole_tokens", type=int, help="leave out whole rows longer than this, as sft_dataset.py does"
     )
@@ -84,9 +131,8 @@ def main():
                 errors.append(f"{r['id']}: no token count in {args.split}.jsonl")
             elif tokens[r["id"]][0] + TEMPLATE_SLACK > max_length:
                 errors.append(f"{r['id']}: {tokens[r['id']][0]} tokens, over max_length {max_length}")
-    systems = {r["prompt"][0]["content"] for r in rows}
-    if len(systems) != 1:
-        errors.append(f"{len(systems)} different system prompts")
+    if not errors:
+        errors += _served_checks(rows, d / f"{args.split}.jsonl", args.chat_template)
     for e in errors[:20]:
         _say("FAIL", e)
     n = len(rows)

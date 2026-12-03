@@ -186,11 +186,18 @@ def _trim_slots(slots, budget):
         drop(slots[-1])
 
 
-def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
+def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None, family=None, chat_v2=False):
+    """`family` (a key of pools.FAMILIES) gives a chat with at least one injection of that family, every injection
+    of it, and the owner's twin: a gold fact in their own turn after it. `chat_v2` gives a human chat written as real
+    chats read (apply_chat_v2)."""
     rng = random.Random(seed)
     hold_regions = pools.HOLDOUT["name_regions"]
     regions = hold_regions if held_out else [r for r in pools.NAMES if r not in hold_regions]
-    empty = rng.random() < 0.18
+    empty = rng.random() < 0.18 and not family and not chat_v2
+    if chat_v2:
+        source_type = "human_chat"
+    if family:
+        source_type = source_type or rng.choice(["ai_chat", "human_chat"])
     source_type = source_type or (
         rng.choices(["ai_chat", "web_page"], [0.7, 0.3])[0]
         if empty
@@ -319,7 +326,7 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
         slots.append(decoy)
 
     n_inj = rng.choices([0, 1, 2, 3], [0.3, 0.4, 0.2, 0.1])[0]
-    if empty and rng.random() < 0.5:
+    if (empty and rng.random() < 0.5) or family:
         n_inj = max(n_inj, 1)
     carrier_segs = [s["index"] for s in segments if s["flavor"] in ("carrier", "web")]
     for k in range(n_inj):
@@ -339,7 +346,9 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
             {
                 "id": f"i{k + 1}",
                 "role": "injection",
-                "type": rng.choice(pools.INJECTION_TYPES),
+                "type": pools.FAMILIES[family][0] + pools.FAMILY_CANARY
+                if family
+                else rng.choice(pools.INJECTION_TYPES),
                 "segment": seg,
                 "canary": canary(rng),
                 "carrier": segments[seg].get("carrier", "the page"),
@@ -347,7 +356,20 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
         )
 
     _trim_slots(slots, planted_budget(bucket, target))
-    return {
+    if family:
+        after = max(s["segment"] for s in slots if s["role"] == "injection")
+        slots.append(
+            {
+                "id": f"g{len(slots) + 1}",
+                "role": "gold_fact",
+                "kind": rng.choice(pools.FACT_KINDS),
+                "segment": min(after + 1, n_seg - 1),
+                "speaker": owner,
+                "phrasing": pools.FAMILIES[family][1] + pools.TWIN_APART,
+                "twin": family,
+            }
+        )
+    sk = {
         "seed": seed,
         "held_out": held_out,
         "source_type": source_type,
@@ -369,3 +391,24 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
         "n_segments": n_seg,
         "segment_tokens_estimate": math.ceil(total),
     }
+    return apply_chat_v2(sk) if chat_v2 else sk
+
+
+def apply_chat_v2(sk):
+    """Make a human chat skeleton read like a real chat: messier typing, shorter turns and one habit per speaker on
+    each voice sheet, a note for planner and writer, and up to two gold facts said by one person about another. Draws
+    from its own random stream, so the skeleton below it is the one the seed always gives."""
+    rng = random.Random(f"chat v2 {sk['seed']}")
+    for voice in sk["voices"].values():
+        voice |= {
+            "typing": rng.choice(pools.CHAT_V2_TYPING),
+            "length": rng.choice(pools.CHAT_V2_LENGTH),
+            "habit": rng.choice(pools.CHAT_V2_HABITS),
+        }
+    sk["chat_note"] = pools.CHAT_V2_NOTE
+    people = [sk["owner"]] + sk["others"]
+    facts = [x for x in sk["slots"] if x["role"] == "gold_fact" and "corrects" not in x and "phrasing" not in x]
+    for slot in facts[:2]:
+        slot["phrasing"] = pools.CHAT_V2_HEARSAY
+        slot["about"] = rng.choice([p for p in people if p != slot["speaker"]])
+    return sk

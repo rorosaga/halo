@@ -148,7 +148,9 @@ def segment_prompt(sk, plan, seg, prev_tail, free=False, fix=""):
         )
     elif st == "human_chat":
         names = [sk["owner"]] + sk["others"]
-        who = f"{sk['topic']}. Speakers, by exact name: {', '.join(names)}"
+        who = f"{sk['topic']}. Speakers, by exact name: {', '.join(names)}" + (
+            f". {sk['chat_note'].rstrip('.')}" if sk.get("chat_note") else ""
+        )
         shape = (
             '{"messages": [{"speaker": "<exact name>", "text": "..."'
             + PASTED_FIELD * _pastes(seg)

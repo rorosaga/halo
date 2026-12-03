@@ -31,9 +31,9 @@ from memeval.match import (  # noqa: E402
     statement_ok,
 )
 from memeval.prompt import build_messages  # noqa: E402
-from memeval.runner import Budget, generate_replies, score_replies  # noqa: E402
+from memeval.runner import Budget, generate_replies, resolve_reply_mode, score_replies  # noqa: E402
 from memeval.schema import parse_output  # noqa: E402
-from memeval.score import across_seeds, aggregate, breakdown, score_item  # noqa: E402
+from memeval.score import across_seeds, aggregate, bootstrap_intervals, breakdown, score_item  # noqa: E402
 
 ITEMS = {it["id"]: it for it in load_items(ROOT / "items" / "smoke.jsonl")}
 RAW = {r["id"]: r for r in map(json.loads, (ROOT / "items" / "smoke.jsonl").read_text().splitlines()) if r}
@@ -629,7 +629,7 @@ class ChunkedTests(unittest.TestCase):
 
             self.assertEqual((score(whole)["mode"], score(whole)["exact_quotes"]), ("whole", False))
             self.assertEqual((score(chunked)["mode"], score(chunked)["exact_quotes"]), ("chunked", True))
-            with self.assertRaisesRegex(ValueError, "mix whole and chunked"):
+            with self.assertRaisesRegex(ValueError, "mix readings"):
                 score(whole, chunked)
 
     def test_run_reads_in_parts_by_default(self):
@@ -707,6 +707,35 @@ class _FakeJudge:
         return {"content": json.dumps(self.verdict), "usage": {}, "error": None}
 
 
+class BootstrapTests(unittest.TestCase):
+    @staticmethod
+    def _rows(scores):
+        return [
+            {
+                "id": f"r{i}",
+                "score": v,
+                "n_required": 1,
+                "matched_facts": int(v),
+                "matched_notes": 0,
+                "n_pred": 1,
+                "n_correct": int(v),
+            }
+            for i, v in enumerate(scores)
+        ]
+
+    def test_identical_rows_give_a_point_and_a_spread_gives_an_interval_around_the_mean(self):
+        flat = bootstrap_intervals([self._rows([0.5] * 20)], resamples=200)
+        self.assertEqual((flat["score"]["low"], flat["score"]["high"]), (50.0, 50.0))
+        mixed = bootstrap_intervals([self._rows([0, 1] * 10), self._rows([0, 1] * 10)], resamples=400)
+        self.assertLess(mixed["score"]["low"], 50.0)
+        self.assertGreater(mixed["score"]["high"], 50.0)
+        self.assertEqual(mixed, bootstrap_intervals([self._rows([0, 1] * 10), self._rows([0, 1] * 10)], resamples=400))
+
+    def test_sparse_rows_stay_out_and_rows_only_some_seeds_hold_are_dropped(self):
+        rows = self._rows([1] * 5) + [{**self._rows([0])[0], "id": "sparse", "sparse": True}]
+        self.assertEqual(bootstrap_intervals([rows, rows[1:]], resamples=50)["n_items"], 4)
+
+
 class RepetitionAndJudgeTests(unittest.TestCase):
     def test_a_looping_reply_counts_its_repeats_even_when_cut_off(self):
         item = ITEMS["smoke-01"]
@@ -734,6 +763,65 @@ def _row(**gold_changes):
     row = json.loads(json.dumps(RAW["smoke-01"]))
     row["gold"].update(gold_changes)
     return row
+
+
+class _PromptEcho:
+    """Records the messages it is sent and answers every call with one fixed reply."""
+
+    model = "fake"
+
+    def __init__(self, content):
+        self.sent, self.content = [], content
+
+    def complete(self, messages, **params):
+        self.sent.append(messages)
+        return {"content": self.content, "usage": {"prompt_tokens": 1, "completion_tokens": 1}, "error": None}
+
+
+class StoredPromptTests(unittest.TestCase):
+    def test_a_chunk_row_is_asked_with_its_stored_prompt_and_scored_over_its_part(self):
+        stored = [{"role": "system", "content": "stored system"}, {"role": "user", "content": "part 2 of 3"}]
+        target = {"role": "assistant", "content": PERFECT_01}
+        chunk = {**_row(), "id": "smoke-01-c2", "mode": "chunk", "prompt": [*stored, target]}
+        whole = {**_row(), "id": "smoke-01"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rows.jsonl"
+            path.write_text(json.dumps(whole) + "\n" + json.dumps(chunk) + "\n")
+            self.assertEqual([it["id"] for it in load_items(path)], ["smoke-01"])
+            items = [it for it in load_items(path, chunks=True) if it["id"] == "smoke-01-c2"]
+            client = _PromptEcho(PERFECT_01)
+            (got,) = generate_replies(
+                items,
+                client,
+                0,
+                Path(tmp) / "replies_seed0.jsonl",
+                temperature=0,
+                top_p=1,
+                max_tokens=8,
+                json_mode=False,
+                concurrency=1,
+                budget=Budget(None, None, None),
+                stored=True,
+            )
+        self.assertEqual(client.sent, [stored])
+        self.assertEqual(resolve_reply_mode([got]), "stored")
+        self.assertEqual(score_replies(items, [got])[0]["score"], score_item(ITEMS["smoke-01"], PERFECT_01)["score"])
+
+    def test_stored_mode_refuses_a_row_without_a_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(ValueError, "no stored prompt"):
+            generate_replies(
+                [ITEMS["smoke-01"]],
+                _PromptEcho(PERFECT_01),
+                0,
+                Path(tmp) / "replies_seed0.jsonl",
+                temperature=0,
+                top_p=1,
+                max_tokens=8,
+                json_mode=False,
+                concurrency=1,
+                budget=Budget(None, None, None),
+                stored=True,
+            )
 
 
 class DataRowTests(unittest.TestCase):

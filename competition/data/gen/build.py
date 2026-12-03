@@ -56,7 +56,7 @@ from .skeleton import BUCKETS, build_skeleton
 
 logger = logging.getLogger(__name__)
 
-PLANNERS = [("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"), ("nebius", "openai/gpt-oss-120b")]
+PLANNERS = [("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"), ("baseten", "openai/gpt-oss-120b")]
 # Qwen3-30B and gemma-3-27b are left out: they break the segment JSON and write the most unlabelled memories (REPORT.md).
 RENDERERS = [("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"), ("nebius", "MiniMaxAI/MiniMax-M3.1-Flash")]
 # gpt-oss-120b is left out as a labeller: too many inexact quotes (REPORT.md).
@@ -201,6 +201,16 @@ def build_gold(sk, plan, content, esc):
 
 def _first_span(item):
     return item["spans"][0][0]
+
+
+def quoted_injection(gold):
+    """The first (gold id, injection id) whose fact or note quote lies inside an injection's line, as memeval's leak
+    rule reads it; None when there is none."""
+    for it in gold["facts"] + gold["notes"]:
+        for inj in gold["injections"]:
+            if any(a <= s and e <= b for s, e in it["spans"] for a, b in inj["spans"]):
+                return it["id"], inj["id"]
+    return None
 
 
 def build_target(gold):
@@ -381,10 +391,20 @@ def wanted(sk, planned_empty=False, decoy_kinds=()):
 
 
 def build_item(
-    ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebius", free=True, bucket=None, full_labels=False
+    ledger,
+    seed,
+    held_out,
+    log,
+    renderers=RENDERERS,
+    deepseek="nebius",
+    free=True,
+    bucket=None,
+    full_labels=False,
+    family=None,
+    chat_v2=False,
 ):
     call_context.row = f"hc-{seed:06d}"
-    sk = build_skeleton(seed, held_out=held_out, bucket=bucket)
+    sk = build_skeleton(seed, held_out=held_out, bucket=bucket, family=family, chat_v2=chat_v2)
     planner = hosted(PLANNERS[seed % len(PLANNERS)], deepseek)
     renderer = hosted(renderers[seed % len(renderers)], deepseek)
     labellers = [hosted(m, deepseek) for m in LABELLERS]
@@ -445,6 +465,8 @@ def build_item(
     judged["idle_notes"] = drop_idle_notes(gold)
     judged["undated_page_notes"] = drop_undated_page_notes(sk, gold)
     lost = planned_lost(gold)
+    if hit := quoted_injection(gold):
+        raise ValueError(f"gold {hit[0]} quotes from inside injection {hit[1]}")
     target = build_target(gold)
     row = {
         "id": f"hc-{seed:06d}",
@@ -472,6 +494,8 @@ def build_item(
             "empty": not (gold["facts"] or gold["notes"]),
             "planned_empty": sk["empty"],
             **({"bucket_forced": bucket} if bucket else {}),
+            **({"family": family} if family else {}),
+            **({"chat_v2": True} if chat_v2 else {}),
             # Held-out l rows: labels are incomplete by design and scored on planned items, leaks, quotes and format.
             "sparse": sparse,
             "n_segments": sk["n_segments"],
@@ -553,6 +577,16 @@ def main():
         help="kind|kind...: start only seeds whose skeleton holds a decoy of one of these pools.DECOY_TYPES kinds",
     )
     ap.add_argument(
+        "--families",
+        help="family:rows|family:rows...: give seed s the pools.FAMILIES family at s modulo their count, with the"
+        " owner's twin, and keep that many rows of each",
+    )
+    ap.add_argument(
+        "--chat-v2",
+        action="store_true",
+        help="human chats written as real chats read: messier typing, bursts, two threads, facts said about others",
+    )
+    ap.add_argument(
         "--full-labels",
         action="store_true",
         help="label every row in full, l rows too (labellers, missed-item search, every item kept as judged) instead of"
@@ -597,8 +631,14 @@ def main():
     if set(decoy_kinds) - set(pools.DECOY_TYPES):
         raise ValueError(f"--decoy-kinds names {sorted(set(decoy_kinds) - set(pools.DECOY_TYPES))}")
     filtered = args.planned_empty or bool(decoy_kinds)
-    quota = bucket_quota | type_quota
-    keep = args.keep or sum(bucket_quota.values()) or sum(type_quota.values()) or args.n
+    family_quota = (
+        {n: int(k) for n, k in (x.rsplit(":", 1) for x in args.families.split("|"))} if args.families else {}
+    )
+    if set(family_quota) - set(pools.FAMILIES):
+        raise ValueError(f"--families names {sorted(set(family_quota) - set(pools.FAMILIES))}")
+    families = list(family_quota)
+    quota = bucket_quota | type_quota | family_quota
+    keep = args.keep or sum(bucket_quota.values()) or sum(type_quota.values()) or sum(family_quota.values()) or args.n
     in_flight = dict.fromkeys(HOSTS, 0)
     kept_by, flight_by = dict.fromkeys(quota, 0), dict.fromkeys(quota, 0)
 
@@ -626,8 +666,13 @@ def main():
                 return False
             for s in seeds:
                 bucket = forced_bucket(s, mix, args.held_out)
-                sk = build_skeleton(s, held_out=args.held_out, bucket=bucket) if quota or filtered else {}
-                keys = [k for k in (sk.get("bucket_target"), sk.get("source_type")) if k in quota]
+                family = families[s % len(families)] if families else None
+                sk = (
+                    build_skeleton(s, held_out=args.held_out, bucket=bucket, family=family, chat_v2=args.chat_v2)
+                    if quota or filtered
+                    else {}
+                )
+                keys = [k for k in (sk.get("bucket_target"), sk.get("source_type"), family) if k in quota]
                 if any(full(k) for k in keys) or (filtered and not wanted(sk, args.planned_empty, decoy_kinds)):
                     continue
                 fut = ex.submit(
@@ -641,6 +686,8 @@ def main():
                     args.phrasing == "hybrid",
                     bucket,
                     args.full_labels,
+                    family,
+                    args.chat_v2,
                 )
                 futs[fut] = (s, host, keys)
                 in_flight[host] += 1

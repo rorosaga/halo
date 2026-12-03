@@ -21,14 +21,15 @@ PROVIDERS = {
 # How each provider takes its key; the rest use a bearer token.
 AUTH_SCHEME = {"baseten": "Api-Key "}
 # Where a call goes when its host refuses it for rate (429), spent credit (402) or no pinned backend (503): the same
-# DeepSeek-V4.1-Flash on the first host of this order it has not tried, cheapest first and Nebius last. Baseten allows
-# 15 requests and 100k tokens a minute.
+# model on the first host of its order it has not tried, cheapest first and Nebius last. Baseten allows 15 requests
+# and 100k tokens a minute.
 OVERFLOW_ORDER = (
     ("openrouter", "deepseek/deepseek-v4.1-flash-1017"),
     ("mistral", "deepseek-v4-1-flash-1017"),
     ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
     ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
 )
+GPT_OSS_ORDER = (("baseten", "openai/gpt-oss-120b"), ("nebius", "openai/gpt-oss-120b"))
 OVERFLOW_CODES = (402, 429, 503)
 # The row a thread is building, recorded on each ledger line so cost can be split by row.
 call_context = threading.local()
@@ -49,6 +50,7 @@ PRICES = {
     ("openai", "gpt-4.1-mini"): (0.40, 1.60, 0.10),
     ("openai", "gpt-5-mini"): (0.25, 2.00, 0.025),
     ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"): (0.30, 1.20, 0.007),
+    ("baseten", "openai/gpt-oss-120b"): (0.10, 0.50, 0.10),
 }
 # Tax a provider takes from the balance on top of usage: Nebius charges 21 percent VAT.
 TAX = {"nebius": 1.21}
@@ -194,8 +196,9 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
             ValueError,
         ) as e:
             code = getattr(e, "code", None)
-            nxt = next((h for h in OVERFLOW_ORDER if h not in tried), None)
-            if code in OVERFLOW_CODES and (provider, model) in OVERFLOW_ORDER and nxt:  # a move takes no retry
+            order = next((o for o in (OVERFLOW_ORDER, GPT_OSS_ORDER) if (provider, model) in o), ())
+            nxt = next((h for h in order if h not in tried), None)
+            if code in OVERFLOW_CODES and nxt:  # a move takes no retry
                 logger.info("overflow: %s answered %s; moving to %s", provider, code, nxt[0])
                 provider, model = nxt
                 tried.add(nxt)

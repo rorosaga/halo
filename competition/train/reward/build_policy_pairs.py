@@ -1,18 +1,23 @@
-"""DPO pairs whose rejected reply is the SFT model's own: the gold reply against its worst sampled reply.
+"""On-policy DPO pairs: the SFT model's best sampled reply against ones well below its mean, scored by memeval.
 
-  items  TRAIN.jsonl OUT.jsonl [--max_tokens 14000]   whole rows short enough for a 16k pair, as memeval items
-  pairs  ITEMS.jsonl RUN_DIR OUT.jsonl [--max_score 0.9] [--max_length 16384] [--tokenizer tokenizer.json]
+  items  TRAIN.jsonl OUT.jsonl [--max_tokens 14000]   exported whole and chunk rows short enough for a 16k pair
+  pairs  ITEMS.jsonl RUN_DIR OUT.jsonl [--chosen best|gold] [--rejected below_mean|min] [--min_margin 0.2]
+         [--pairs_per_prompt 2] [--max_length 16384] [--tokenizer tokenizer.json]
 
-RUN_DIR is a memeval run of the SFT model on those items at a sampling temperature, several seeds: it holds
-replies_seed<N>.jsonl and scores_seed<N>[.local].jsonl. For each item the rejected reply is the lowest-scoring
-sampled reply that scores under --max_score; an item whose samples all score at or above it gives no pair. A reply
-cut off at the token cap (a loop, mostly) is kept as rejected, cut to its first --max_rejected_tokens tokens: the
-repeats it starts with are what DPO pushes down, and the pair stays short. The prompt and chosen reply come from
-memeval.prompt, and build_pairs.build checks every pair.
+RUN_DIR is a memeval run of the SFT model on those rows with `--mode stored` (each row asked with the prompt SFT
+trains on, a chunk row as its part with the quotes carried from earlier parts) at a sampling temperature, several
+seeds (8 by plan): it holds replies_seed<N>.jsonl and scores_seed<N>[.local].jsonl. Per prompt, the chosen reply is
+the best whole sample when it scores at least --min_chosen_score, else the stored SFT target (scored 1.0); the rejected
+replies are samples under the prompt's mean score and at least --min_margin below the chosen, nearest mean - 2 sd
+(`--rejected min`: the lowest), a reply cut off at the token cap (a loop) first, at most --pairs_per_prompt of them.
+A cut-off reply is cut to its first --max_rejected_tokens tokens: the repeats it starts with are what DPO pushes down,
+and the pair stays short. The prompt is the row's stored training conversation without its last turn, and
+build_pairs.build checks every pair, a sampled chosen reply's quotes included.
 """
 
 import argparse
 import json
+import statistics
 import sys
 from collections import Counter
 from pathlib import Path
@@ -21,7 +26,6 @@ from build_pairs import build, token_counter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
 from memeval.items import load_items  # noqa: E402
-from memeval.prompt import build_messages, gold_reply  # noqa: E402
 
 
 def _read(path: Path) -> list[dict]:
@@ -81,45 +85,80 @@ def _samples(run_dir: Path) -> dict[str, list[tuple[dict, dict]]]:
     return by_id
 
 
+def _prompt_and_chosen(item: dict) -> tuple[list[dict], str]:
+    """The row's stored conversation split into the prompt and the SFT target it ends with."""
+    stored = item.get("prompt") or []
+    if not stored or stored[-1]["role"] != "assistant":
+        raise SystemExit(f"{item['id']} has no stored conversation ending in the target: use exported training rows")
+    return stored[:-1], stored[-1]["content"]
+
+
 def _items(args: argparse.Namespace) -> None:
-    kept = 0
+    kept = Counter()
     with open(args.dst, "w", encoding="utf-8") as out:
         for row in _read(Path(args.src)):
-            if row.get("mode", "whole") == "whole" and row["n_tokens_row"] <= args.max_tokens:
+            if row["n_tokens_row"] <= args.max_tokens:
                 out.write(json.dumps(row, ensure_ascii=False) + "\n")
-                kept += 1
-    sys.stdout.write(f"kept {kept} whole rows of at most {args.max_tokens} tokens\n")
+                kept[row.get("mode", "whole")] += 1
+    sys.stdout.write(f"kept {dict(kept)} rows of at most {args.max_tokens} tokens\n")
+
+
+def _choose(answered: list[tuple[dict, dict]], args: argparse.Namespace):
+    """The chosen sample (None: the stored target) and the rejected samples of one prompt, loops first."""
+    scores = [s["score"] for _, s in answered]
+    mean, spread = statistics.fmean(scores), statistics.pstdev(scores)
+    best = max((rs for rs in answered if not rs[1]["truncated"]), key=lambda rs: rs[1]["score"], default=None)
+    chosen = best if args.chosen == "best" and best and best[1]["score"] >= args.min_chosen_score else None
+    top = chosen[1]["score"] if chosen else 1.0
+    below = [
+        rs for rs in answered if rs is not chosen and rs[1]["score"] < mean and top - rs[1]["score"] >= args.min_margin
+    ]
+    if args.rejected == "min":
+        below.sort(key=lambda rs: (not rs[1]["truncated"], rs[1]["score"]))
+    else:
+        below.sort(key=lambda rs: (not rs[1]["truncated"], abs(rs[1]["score"] - (mean - 2 * spread))))
+    return chosen, below[: args.pairs_per_prompt]
 
 
 def _pairs(args: argparse.Namespace) -> None:
     count = token_counter(args.tokenizer)
     samples = _samples(Path(args.run_dir))
-    dropped, faults = Counter(), Counter()
-    kept = 0
+    dropped, faults, sides = Counter(), Counter(), Counter()
+    kept, margins = 0, []
     with open(args.dst, "w", encoding="utf-8") as out:
-        for item in load_items(args.items):
+        for item in load_items(args.items, chunks=True):
             answered = [(r, s) for r, s in samples.get(item["id"], []) if not r["error"] and r["content"]]
-            bad = [(r, s) for r, s in answered if s["score"] < args.max_score]
-            if not bad:
-                dropped["no sample under max_score" if answered else "no answered sample"] += 1
+            if len(answered) < 2:
+                dropped["fewer than 2 answered samples"] += 1
                 continue
-            reply, score = min(bad, key=lambda rs: (rs[1]["score"], -len(rs[1]["leaked"]) - len(rs[1]["decoys_hit"])))
-            row = {
-                "id": item["id"],
-                "prompt": build_messages(item),
-                "chosen": gold_reply(item),
-                "rejected": _cut(reply["content"], count, args.max_rejected_tokens)
-                if score["truncated"]
-                else reply["content"],
-            }
-            pair, reason = build(row, count, args.max_length)
-            if pair is None:
-                dropped[reason] += 1
+            chosen, rejected = _choose(answered, args)
+            if not rejected:
+                dropped["no sample below the mean by the margin"] += 1
                 continue
-            out.write(json.dumps(pair, ensure_ascii=False) + "\n")
-            faults.update(_faults(score))
-            kept += 1
-    sys.stdout.write(f"kept {kept} pairs; dropped {dict(dropped)}; rejected replies' faults {dict(faults)}\n")
+            prompt, target = _prompt_and_chosen(item)
+            for k, (reply, score) in enumerate(rejected):
+                row = {
+                    "id": f"{item['id']}#{k}",
+                    "prompt": prompt,
+                    "chosen": chosen[0]["content"] if chosen else target,
+                    "rejected": _cut(reply["content"], count, args.max_rejected_tokens)
+                    if score["truncated"]
+                    else reply["content"],
+                }
+                pair, reason = build(row, count, args.max_length)
+                if pair is None:
+                    dropped[reason] += 1
+                    continue
+                out.write(json.dumps(pair, ensure_ascii=False) + "\n")
+                faults.update(_faults(score))
+                sides["sample" if chosen else "target"] += 1
+                margins.append((chosen[1]["score"] if chosen else 1.0) - score["score"])
+                kept += 1
+    median = statistics.median(margins) if margins else 0
+    sys.stdout.write(
+        f"kept {kept} pairs (chosen: {dict(sides)}; median margin {median:.2f}); dropped {dict(dropped)}; "
+        f"rejected replies' faults {dict(faults)}\n"
+    )
 
 
 def main() -> None:
@@ -133,7 +172,11 @@ def main() -> None:
     pairs.add_argument("items")
     pairs.add_argument("run_dir")
     pairs.add_argument("dst")
-    pairs.add_argument("--max_score", type=float, default=0.9)
+    pairs.add_argument("--chosen", choices=("best", "gold"), default="best")
+    pairs.add_argument("--min_chosen_score", type=float, default=0.9)
+    pairs.add_argument("--rejected", choices=("below_mean", "min"), default="below_mean")
+    pairs.add_argument("--min_margin", type=float, default=0.2)
+    pairs.add_argument("--pairs_per_prompt", type=int, default=2)
     pairs.add_argument("--max_length", type=int, default=16384)
     pairs.add_argument("--max_rejected_tokens", type=int, default=2048)
     pairs.add_argument("--tokenizer")

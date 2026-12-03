@@ -24,6 +24,7 @@ from pathlib import Path
 
 from .build import DEEPSEEK, bucket_of, build_target
 from .chunking import build_chunk_messages, split_chunks
+from .judge_checks import drop_repeated_quotes
 from .prompt import SCHEMA_VERSION, build_messages
 
 logger = logging.getLogger(__name__)
@@ -149,6 +150,7 @@ def main():
                         " its gold has no fade or stake. Run python -m gen.reclassify on the file first."
                     )
                 row["mode"] = "whole"
+                repeats = 0 if row["meta"]["held_out"] else drop_repeated_quotes(row["gold"])
                 row["prompt"] = build_messages(row["source_type"], row["date"], row["owner"], row["content"]) + [
                     _assistant(row["gold"])
                 ]
@@ -163,12 +165,14 @@ def main():
                         "items_split_by_chunking": 0,
                         "over_sft_cap": 0,
                         "empty_targets": 0,
+                        "repeated_quotes_dropped": 0,
                         "buckets": {},
                         "writers": {},
                     },
                 )
                 s["writers"][row["meta"]["writer"]] = s["writers"].get(row["meta"]["writer"], 0) + 1
                 s["items_split_by_chunking"] += lost
+                s["repeated_quotes_dropped"] += repeats
                 for r in [row, *chunks]:
                     r["n_tokens_est"] = count(r["content"])
                     r["n_tokens_row"] = sum(count(m["content"]) for m in r["prompt"])

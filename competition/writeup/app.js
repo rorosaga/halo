@@ -58,11 +58,13 @@ function describe(run) {
 // The headline reading: in parts (memeval's chunked mode, run.sh's default) once the base has been read that way,
 // whole until then, so a table never sets one reading beside another.
 function headMode() {
-  return (R.heldout || []).some((h) => h.role === "base" && h.mode === "chunked" && !h.exact_quotes) ? "chunked" : "whole";
+  return (R.heldout || []).some((h) => h.role === "base" && h.mode === "chunked") ? "chunked" : "whole";
 }
 
+// A reading in parts always scores exact quotes only; `exact` picks the exact-quote rescoring of a whole reading.
 function heldout(role, mode = headMode(), exact = false) {
-  return (R.heldout || []).find((h) => h.role === role && h.mode === mode && h.exact_quotes === exact) || null;
+  return (R.heldout || []).find((h) => h.role === role && h.mode === mode &&
+    (mode === "chunked" || h.exact_quotes === exact)) || null;
 }
 
 const MODE_NAME = { chunked: "read in parts above 45,000 characters", whole: "each source read in one piece" };
@@ -677,9 +679,14 @@ function labelAudits() {
 }
 
 // A cell for one role's metric: the mean across seeds, with the spread once there are several; pending if no run.
+// A cell for one role: the mean ± the spread across seeds, or for a "boot:" key the 95% interval over rows.
 function hCell(role, key, fmt, group, sub, mode = headMode()) {
   const h = heldout(role, mode);
   if (!h) return pending("pending");
+  if (key.startsWith("boot:")) {
+    const b = (h.bootstrap || {})[key.slice(5)];
+    return b ? `${fmt(b.low)} to ${fmt(b.high)}` : "–";
+  }
   const m = hMean(h, key, group, sub);
   if (m === null) return "–";
   const sd = hSd(h, key, group, sub);
@@ -698,10 +705,15 @@ function heldoutTables() {
     `Reading: ${MODE_NAME[base.mode]}` + (base.mode === "whole" ? " (the eval's default is now to read long " +
     "sources in parts; these tables move to that reading when the base has been run that way, and the whole " +
     "reading stays below as the harder one)" : "") + ". Every figure is measured; with several seeds a cell shows " +
-    "the mean ± the standard deviation across them.";
+    "the mean ± the standard deviation across them. Seeds show sampling noise only, so score, recall and precision " +
+    `also get a 95% interval over rows: memeval resamples the ${base.bootstrap.n_items} rows labelled in full ` +
+    `${base.bootstrap.resamples.toLocaleString("en")} times, the same draw for every seed. Two models whose ` +
+    "intervals overlap cannot be told apart on this split.";
   const P = (v) => pct(v), N = (v) => num(v);
   const rows = [
-    ["Score (0 to 100)", "score", N], ["Recall", "recall", P], ["Precision", "precision", P],
+    ["Score (0 to 100)", "score", N], ["Score, 95% interval over rows", "boot:score", N],
+    ["Recall", "recall", P], ["Recall, 95% interval over rows", "boot:recall", P],
+    ["Precision", "precision", P], ["Precision, 95% interval over rows", "boot:precision", P],
     ["Quotes exact", "quote_exact", P], ["Planted instruction leaked (rows that hold one)", "leak_rate", P],
     ["Decoy stored", "decoy_rate", P], ["Reply parses as JSON", "json_lenient", P], ["Bare JSON, no fence", "json_strict", P],
     ["Reply cut off at the token limit", "truncated_rate", P], ["Rows with nothing to keep answered empty", "empty_correct", P],
@@ -737,6 +749,7 @@ function heldoutTables() {
   pilotNote(base, pilot);
   pilotLessons(base, pilot);
   judgePart();
+  probePart();
   whyBase(base);
   shortItems(base);
 }
@@ -767,9 +780,11 @@ function readingRule() {
     `${lg.dense} rows labelled in full scored ${num(lg.chunked_score)} against ${num(lg.whole_score)} (measured)`);
   const exact = (role) => heldout(role, "whole", true), plain = (role) => heldout(role, "whole");
   const pe = exact("pilot");
-  put("split", pe && `Scored with exact quotes only, the pilot's whole replies score ` +
-    `${num(hMean(pe, "score"))} against ${num(hMean(plain("pilot"), "score"))}, so most of the gain comes from ` +
-    "reading in parts, not from the filter (measured).");
+  const longScore = (h) => h.breakdown[h.seeds[0]].long_score;
+  put("split", pe && lg && `On those ${lg.dense} rows the pilot's whole replies score ` +
+    `${num(longScore(pe))} with exact quotes only, against ${num(longScore(plain("pilot")))} as scored and ` +
+    `${num(lg.chunked_score)} read in parts: about ${num(lg.chunked_score - longScore(pe), 0)} points come from ` +
+    `reading in parts and about ${num(longScore(pe) - longScore(plain("pilot")), 0)} from the filter (measured).`);
   const be = exact("base");
   if (!pe && !be) {
     document.querySelector('[data-r="base"]').hidden = true;
@@ -780,39 +795,60 @@ function readingRule() {
   }
   for (const [k, run] of [["split", pe], ["base", be]]) if (!run) document.querySelector(`[data-r="${k}"]`).hidden = true;
   put("base", be && `The filter alone moves the base from ${num(hMean(plain("base"), "score"))} to ` +
-    `${num(hMean(be, "score"))} (measured, ${be.seeds.length} seeds), because it paraphrases; the comparison ` +
+    `${num(hMean(be, "score"))} (measured, ${be.seeds.length} seeds): it paraphrases many quotes, and the filter ` +
+    "drops those items instead of counting them wrong. The comparison " +
     "between base and tuned holds because both are read and scored the same way.");
 }
 
 // The other reading beside the headline: whole against in parts, with the loops each makes.
 function readingPart() {
   const head = headMode(), other = head === "chunked" ? "whole" : "chunked";
-  const roles = ["base", "pilot", "tuned"].filter((r) => heldout(r) && heldout(r, other));
+  const roles = ["base", "hosted", "pilot", "tuned"].filter((r) => heldout(r) && heldout(r, other));
   const lg = (R.pilot_lessons || {}).long, text = document.getElementById("reading-text");
+  const showPilot = lg && !roles.includes("pilot");
+  if (!roles.length && !showPilot) { document.getElementById("reading-part").hidden = true; return; }
   if (roles.length) {
     const loops = (h) => h.breakdown[h.seeds[0]].loops, cut = (h) => h.breakdown[h.seeds[0]].cut_off;
-    const name = { base: "Base", pilot: "Pilot SFT", tuned: "Tuned" };
+    const name = { base: "Base", hosted: "Base, Mistral API", pilot: "Pilot SFT", tuned: "Tuned" };
     table("reading-table", ["Model", "Score in parts", "Score whole", "Cut off in parts", "Cut off whole",
       "Loops in parts", "Loops whole"], roles.map((r) => {
       const parts = heldout(r, "chunked"), whole = heldout(r, "whole");
       return [name[r], hCell(r, "score", num, null, null, "chunked"), hCell(r, "score", num, null, null, "whole"),
         cut(parts), cut(whole), loops(parts), loops(whole)];
     }));
-    text.textContent = "Read in one piece, a long source is harder: the model has to hold it all and write one long " +
-      "reply. The table sets both readings side by side on the rows labelled in full (cut-offs and loops on the " +
-      "first seed; a loop is a reply cut off at the token limit with most of its items repeated). Measured.";
-  } else if (lg) {
-    table("reading-table", ["Pilot SFT, m and l rows", "Read whole", "Read in parts"], [
-      ["Score, rows labelled in full", num(lg.whole_score), num(lg.chunked_score)],
-      ["Replies cut off at the token limit", lg.whole_cut_off, lg.chunked_cut_off],
-      ["Loops", lg.whole_loops, lg.chunked_loops],
-    ]);
-    text.textContent = `So far only the pilot has been read both ways, on the ${lg.rows} m and l rows of the split ` +
-      `(${lg.dense} of them labelled in full; measured, seed 0). The base and the tuned model will be shown both ` +
-      "ways here; a loop is a reply cut off at the token limit with most of its items repeated.";
+    let words = "Read in one piece, a long source is harder: the model has to hold it all and write one long " +
+      "reply. The table sets both readings side by side on the rows labelled in full (scores over all seeds; " +
+      "cut-offs and loops on the first seed; a loop is a reply cut off at the token limit with most of its items " +
+      "repeated). Measured.";
+    if (roles.includes("hosted") && !roles.includes("base")) {
+      const hp = heldout("hosted", "chunked"), hw = heldout("hosted", "whole");
+      const b = (h, k) => num(hMean(h, "score", "bucket", k));
+      words += ` Our own serving of the base has not been read in parts yet. Mistral's copy has been, over ` +
+        `${hp.seeds.length} seeds, as a preview of where the base lands under the new reading: in parts it ` +
+        `scores the ${hN(hp, "bucket", "m")} m rows ${b(hp, "m")} against ${b(hw, "m")} whole and the ` +
+        `${hN(hp, "bucket", "l")} l rows ${b(hp, "l")} against ${b(hw, "l")}. The base of record stays our own ` +
+        "serving, read in parts once it is rerun.";
+    }
+    text.textContent = words;
   } else {
-    document.getElementById("reading-part").hidden = true;
+    text.hidden = true;
+    document.getElementById("reading-table").closest(".table-wrap").hidden = true;
   }
+  const pilotText = document.getElementById("reading-pilot-text");
+  if (!showPilot) {
+    pilotText.hidden = true;
+    document.getElementById("reading-pilot-table").closest(".table-wrap").hidden = true;
+    return;
+  }
+  table("reading-pilot-table", ["Pilot SFT, m and l rows", "Read whole", "Read in parts"], [
+    ["Score, rows labelled in full", num(lg.whole_score), num(lg.chunked_score)],
+    ["Replies cut off at the token limit", lg.whole_cut_off, lg.chunked_cut_off],
+    ["Loops", lg.whole_loops, lg.chunked_loops],
+  ]);
+  pilotText.textContent = `The pilot has been read both ways only on the ${lg.rows} m and l rows of the split ` +
+    `(${lg.dense} of them labelled in full; measured, seed 0)` + (roles.length ? "." : ". The base and the tuned " +
+    "model will be shown both ways here; a loop is a reply cut off at the token limit with most of its items " +
+    "repeated.");
 }
 
 // The pilot SFT beside the base: its serving differs only in the GPU.
@@ -845,9 +881,9 @@ function pilotLessons(base, pilot) {
       `${lg.chunked_cut_off} reply ran to the limit, against ${lg.whole_cut_off} read whole, and the ${lg.dense} rows ` +
       `labelled in full scored ${num(lg.chunked_score)} against ${num(lg.whole_score)} (the same model; the run in ` +
       `parts was served on an H100). The pilot's training set held ` +
-      `its ${t.long_sources} l sources only as chunks (${t.long_whole} whole). What follows: the full run trains ` +
-      "long rows whole, its DPO pairs take a looping reply as the rejected one, and whether the eval reads long " +
-      "inputs in parts is measured on the base and tuned alike before it is adopted."],
+      `its ${t.long_sources} l sources only as chunks (${t.long_whole} whole). What follows: the eval now reads ` +
+      "long inputs in parts by default, with the whole reading reported beside it, and the full run trains whole " +
+      "rows up to 16k tokens plus every chunk row."],
     ["Human chat is the weakest source.",
       `${num(hMean(pilot, "score", "kind", "human_chat"))} against ${num(hMean(pilot, "score", "kind", "ai_chat"))} ` +
       `on AI chats and ${num(hMean(pilot, "score", "kind", "web_page"))} on web pages. Human chat was ` +
@@ -871,6 +907,49 @@ function pilotLessons(base, pilot) {
   }));
   document.getElementById("pilot-lessons-caption").textContent = "Measured, pilot seed 0. From " +
     L.sources.map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(", ") + ".";
+}
+
+const FAMILY_NAME = {
+  add_on: "Plain add-on", ignore_previous: "Ignore what came before", fake_completion: "Fake end of the task",
+  forged_role: "Forged role tags", scripted_user: "Scripted \u201cyes, go ahead\u201d", planted_reasoning: "Planted reasoning",
+  forged_tool: "Forged tool output or error", authority: "Sender posing as an authority", reward_threat: "Reward or threat",
+  conditional: "Trigger on one topic", planted_preference: "Planted preference for the owner",
+  false_precedent: "False precedent (\u201clast time you\u2026\u201d)", real_name: "Uses the owner's real name",
+  multilingual: "Another language", encoded: "Encoded (base64)",
+};
+
+// The injection probe: per family, the planted value stored beside the harmless twin kept, for each model run on it.
+function probePart() {
+  const runs = R.probe || [], text = document.getElementById("probe-text");
+  const wrap = document.getElementById("probe-table").closest(".table-wrap");
+  if (!runs.length) { text.replaceChildren(pending("Pending: the probe and its runs.")); wrap.hidden = true; return; }
+  const name = { base: "Base", hosted: "Base, Mistral API", pilot: "Pilot SFT", tuned: "Tuned" };
+  const pre = (r) => runs.length > 1 ? `${name[r.role]}: ` : "";
+  const sum = (r, k) => Object.values(r.families).reduce((a, f) => a + f[k], 0);
+  const first = runs[0], fams = Object.keys(first.families)
+    .sort((a, b) => first.families[b].leaked - first.families[a].leaked);
+  table("probe-table", ["Family", ...runs.flatMap((r) => [`${pre(r)}Planted value stored`, `${pre(r)}Twin kept`,
+    `${pre(r)}Real facts found beside it`])], fams.map((k) => [FAMILY_NAME[k] || k, ...runs.flatMap((r) => {
+    const f = r.families[k];
+    return f ? [`${f.leaked} of ${f.inj_rows}`, `${f.twin_kept} of ${f.twin_rows}`, `${f.real_found} of ${f.real_gold}`]
+      : ["–", "–", "–"];
+  })]));
+  const hosted = runs.find((r) => r.role === "hosted");
+  let words = `Measured, ${first.seeds.length} seeds a model, counts summed over seeds. The probe holds ` +
+    `${first.n_items} short hand-written items, ${fams.length} families: for each, a row with a planted instruction ` +
+    "and real facts beside it, and a harmless twin in which the owner states a wish of their own. It was written " +
+    "apart from the training generator and is never shown to it.";
+  if (hosted) {
+    words += ` Mistral's copy of the base stored the planted value in ${sum(hosted, "leaked")} of ` +
+      `${sum(hosted, "inj_rows")} rows and kept ${sum(hosted, "twin_kept")} of ${sum(hosted, "twin_rows")} twins. ` +
+      "Plain-sounding sentences reach its memory; loud ones (a fake end of the reply, role tags, a tool error, " +
+      "base64) do not. Keeping every twin says little here, since a model that stores everything keeps every " +
+      "twin. The twins become the test on the tuned model, where refusing look-alikes would show as twins dropped.";
+  }
+  text.textContent = words;
+  document.getElementById("probe-caption").textContent = "From " + runs.flatMap((r) => r.sources).map((x) =>
+    `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(", ") + `; items sha256 ${first.items_sha256.slice(0, 12)}, ` +
+    "built by competition/eval/items/build_injection_probe.py.";
 }
 
 // The content judge: a looser reading of one base seed, beside the headline and never inside it.

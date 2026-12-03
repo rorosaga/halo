@@ -199,11 +199,17 @@ git diff --quiet a4025886 HEAD -- competition/data/gen/prompt.py && echo "prompt
 (cd competition/data && uv run --no-project --with tokenizers python -m gen.export \
   --rows <regular rows>.jsonl --tokenizer <tokenizer.json> --out-dir $S/export)
 # 2. Preflight: roles, schema 3 targets, lengths; prints rows, steps, minutes and dollars. Exit 1 = do not upload.
-#    Form (b) of the 19:05 pricing: add --max_whole_tokens 16000 here and in step 3 (whole rows to 16k, all chunk rows)
-python3 competition/train/sft_preflight.py $S/export
+#    Plan of record (coordinator, 19:10): whole rows up to 16k plus every chunk row, in steps 2 and 3 alike.
+#    --chat_template renders every row with the model's own template: the served prompt must be a prefix of the
+#    trained text, with our system prompt, so the template's dated default system prompt appears on neither side.
+curl -sfL -o $S/chat_template.jinja \
+  https://huggingface.co/mistralai/Ministral-3-8B-Instruct-2512-BF16/resolve/main/chat_template.jinja
+uv run --no-project --with "transformers~=5.24.0" --with jinja2 python competition/train/sft_preflight.py $S/export \
+  --max_whole_tokens 16000 --chat_template $S/chat_template.jinja
 # 3. Build the dataset folder (train split + 40 rows of whole validation sources as the eval split) and upload it;
 #    --force only to replace an earlier upload
-uv run --no-project --with datasets==5.0.1 python competition/train/sft_dataset.py $S/export $S/hc-sft
+uv run --no-project --with datasets==5.0.1 python competition/train/sft_dataset.py $S/export $S/hc-sft \
+  --max_whole_tokens 16000
 modal volume put halo-runs $S/hc-sft /data/hc-sft
 modal run competition/train/modal_app.py::dataset_check --path /mnt/halo/data/hc-sft   # CPU, Halo's loader: train/test counts
 # 4. Launch (needs the coordinator's GO), then read the app's log until the first step line, and list apps
@@ -281,17 +287,19 @@ injections at random positions, the rejected reply being the model's own obeying
 ```bash
 python competition/train/reward/build_pairs.py <halo-data pairs>.jsonl $S/hc-dpo-train.jsonl \
   --max_length 16384 --tokenizer <tokenizer.json>          # needs `uv run --no-project --with tokenizers`
-# on-policy pairs: the SFT model's own replies at T 0.8, 4 seeds, on whole train rows <= 14k tokens (no GPU but the
-# sampling; full_sglang taking --temperature is pending with halo-eval). Concatenate with the pairs above before upload.
-# A reply cut off at the token cap (a loop, mostly on m and l rows) is kept as rejected, cut to --max_rejected_tokens;
-# pairs from m and l rows need items --max_tokens 55000 and the long-pair DPO variant.
+# on-policy pairs: the SFT model's own replies at T 0.8, 8 seeds, on whole and chunk train rows <= 14k tokens, each
+# asked with the prompt SFT trains on (memeval --mode stored: a chunk row is its part, with the quotes carried from
+# earlier parts, as the eval reads a long source). No GPU but the sampling. Concatenate with the pairs above before
+# upload. Per prompt: chosen = best sample if it scores >= 0.9, else the SFT target; rejected = up to 2 samples
+# under the mean and >= 0.2 below the chosen, nearest mean - 2 sd, a loop first (cut to --max_rejected_tokens).
 python competition/train/reward/build_policy_pairs.py items <export>/train.jsonl $S/dpo-items.jsonl
 modal volume put halo-runs $S/dpo-items.jsonl /data/hc-dpo-items.jsonl
 modal run --detach competition/eval/modal_eval.py::full_sglang --items /mnt/halo/data/hc-dpo-items.jsonl \
-  --run dpo-sample --model /mnt/halo/checkpoints/sft-ministral3-8b-merged --seeds '0 1 2 3' --temperature 0.8
+  --run dpo-sample --model /mnt/halo/checkpoints/sft-ministral3-8b-merged --seeds '0 1 2 3 4 5 6 7' --temperature 0.8 \
+  --mode stored
 modal volume get halo-runs /eval/dpo-sample $S/
-python competition/train/reward/build_policy_pairs.py pairs $S/dpo-items.jsonl $S/dpo-sample $S/hc-dpo-policy.jsonl \
-  --max_length 16384 --tokenizer <tokenizer.json>
+uv run --no-project --with tokenizers python competition/train/reward/build_policy_pairs.py pairs \
+  $S/dpo-items.jsonl $S/dpo-sample $S/hc-dpo-policy.jsonl --max_length 16384 --tokenizer <tokenizer.json>
 modal volume put halo-runs $S/hc-dpo-train.jsonl /data/hc-dpo-train.jsonl
 modal run --detach competition/train/modal_app.py::dpo_smoke                   # done: 24 pilot pairs, then merge
 modal run --detach competition/train/modal_app.py::dpo_lora                    # plan of record: <= 16k, one epoch
