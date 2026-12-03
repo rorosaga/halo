@@ -1,0 +1,109 @@
+"""memeval: score a memory extractor through any OpenAI-compatible endpoint, or a model loaded in-process.
+
+From the repository root, with PYTHONPATH=competition/eval:
+  python -m memeval run      --items competition/eval/items/smoke.jsonl --base-url http://localhost:8000/v1 \\
+                             --model policy --seeds 0 1 2 --out /tmp/memeval/policy
+  python -m memeval run      --items ITEMS --model mistralai/Ministral-3-8B-Instruct-2512-BF16 --local --out OUT
+  python -m memeval score    --items ITEMS --replies OUT/replies_seed0.jsonl
+  python -m memeval validate competition/eval/items/smoke.jsonl
+  python -m memeval generate --split fresh --seed 7 --n 120 --out /tmp/memeval/fresh_seed7.jsonl
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from memeval.generate import write_items
+from memeval.items import load_items
+from memeval.report import format_comparison, format_report
+from memeval.runner import run, score_replies
+from memeval.score import across_seeds, breakdown
+
+
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="memeval", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    r = sub.add_parser("run", help="query a model, then score it")
+    r.add_argument("--items", required=True)
+    r.add_argument("--base-url", default=None, help="OpenAI-compatible base, e.g. http://localhost:8000/v1")
+    r.add_argument("--local", action="store_true", help="load --model in-process with transformers (one GPU)")
+    r.add_argument("--batch-tokens", type=int, default=131072, help="--local: padded tokens per generation batch")
+    r.add_argument("--model", required=True)
+    r.add_argument("--api-key-env", default=None, help="name of the env var holding the key (never the key itself)")
+    r.add_argument("--env-file", default=None, help="KEY=VALUE file to read keys from")
+    r.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
+    r.add_argument("--temperature", type=float, default=0.0)
+    r.add_argument("--top-p", type=float, default=1.0)
+    r.add_argument("--max-tokens", type=int, default=4096)
+    r.add_argument("--json-mode", action="store_true", help="send response_format=json_object")
+    r.add_argument("--few-shot", default=None, help="rows whose input and gold reply go in as earlier turns")
+    r.add_argument("--label", default=None, help="short display name in reports (default: the model's last path part)")
+    r.add_argument("--role", default=None, choices=("base", "base-fewshot", "tuned", "hosted"))
+    r.add_argument("--served", default=None, help="how the model ran, e.g. 'own GPU, SGLang 0.5.22, H100'")
+    r.add_argument("--extra-body", default=None, help="JSON merged into each request, e.g. provider routing")
+    r.add_argument("--concurrency", type=int, default=8)
+    r.add_argument("--timeout", type=float, default=600.0)
+    r.add_argument("--limit", type=int, default=0)
+    r.add_argument("--price-in", type=float, default=None, help="USD per 1M prompt tokens, for the spend estimate")
+    r.add_argument("--price-out", type=float, default=None, help="USD per 1M completion tokens")
+    r.add_argument("--max-usd", type=float, default=None, help="stop sending requests past this estimated spend")
+    r.add_argument("--out", required=True)
+
+    s = sub.add_parser("score", help="score saved replies")
+    s.add_argument("--items", required=True)
+    s.add_argument("--replies", required=True, nargs="+", help="one replies_seed*.jsonl per seed")
+    s.add_argument("--out", default=None)
+
+    v = sub.add_parser("validate", help="check that items are well formed")
+    v.add_argument("paths", nargs="+")
+
+    c = sub.add_parser("compare", help="one table across several report.json files")
+    c.add_argument("reports", nargs="+")
+
+    g = sub.add_parser("generate", help="write fresh items from the seeded template generator")
+    g.add_argument("--split", choices=("eval", "fresh", "train"), default="fresh")
+    g.add_argument("--seed", type=int, required=True)
+    g.add_argument("--n", type=int, default=120)
+    g.add_argument("--buckets", nargs="+", default=(), choices=("xs", "s", "m", "l"), help="keep only these lengths")
+    g.add_argument("--out", required=True)
+    return p
+
+
+def main(argv=None) -> int:
+    args = _parser().parse_args(argv)
+    if args.cmd == "run":
+        print(format_report(run(args)))
+    elif args.cmd == "score":
+        items = load_items(args.items)
+        per_seed = {}
+        for i, path in enumerate(args.replies):
+            lines = Path(path).read_text(encoding="utf-8").splitlines()
+            replies = [json.loads(line) for line in lines if line.strip()]
+            per_seed[replies[0].get("seed", i) if replies else i] = breakdown(score_replies(items, replies))
+        report = {
+            "items": args.items,
+            "n_items": len(items),
+            "across_seeds": across_seeds(per_seed),
+            "per_seed": per_seed,
+        }
+        if args.out:
+            Path(args.out).write_text(json.dumps(report, indent=2))
+        print(format_report(report))
+    elif args.cmd == "validate":
+        for path in args.paths:
+            items = load_items(path)
+            print(f"{path}: {len(items)} items OK")
+    elif args.cmd == "compare":
+        print(format_comparison([json.loads(Path(p).read_text()) for p in args.reports]))
+    elif args.cmd == "generate":
+        n = write_items(args.out, split=args.split, seed=args.seed, n=args.n, buckets=tuple(args.buckets))
+        print(f"wrote {n} items to {args.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

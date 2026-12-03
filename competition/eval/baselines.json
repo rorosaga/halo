@@ -1,0 +1,14 @@
+{
+  "_about": "Hosted baselines through OpenRouter (OpenAI-compatible). Prices are USD per 1M tokens from OpenRouter's /models on 2026-12-02. The base-model number for the manifest comes from our own vLLM serve of the exact checkpoint; the hosted Ministral run is a preview.",
+  "base_url": "https://openrouter.ai/api/v1",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "models": [
+    {"name": "ministral-8b-2512", "model": "mistralai/ministral-8b-2512", "role": "base (hosted preview)", "price_in": 0.15, "price_out": 0.15},
+    {"name": "ministral-3b-2512", "model": "mistralai/ministral-3b-2512", "role": "same family, smaller", "price_in": 0.10, "price_out": 0.10},
+    {"name": "ministral-14b-2512", "model": "mistralai/ministral-14b-2512", "role": "same family, larger", "price_in": 0.20, "price_out": 0.20},
+    {"name": "qwen3-30b-a3b-2507", "model": "qwen/qwen3-30b-a3b-instruct-2507", "role": "other small open", "price_in": 0.10, "price_out": 0.30},
+    {"name": "gemma-3-12b", "model": "google/gemma-3-12b-it", "role": "other small open", "price_in": 0.05, "price_out": 0.15},
+    {"name": "gpt-5.4-mini", "model": "openai/gpt-5.4-mini", "role": "strong hosted reference", "price_in": 0.75, "price_out": 4.50},
+    {"name": "claude-sonnet-5.5", "model": "anthropic/claude-sonnet-5.5", "role": "strong hosted reference", "price_in": 2.0, "price_out": 10.0}
+  ]
+}

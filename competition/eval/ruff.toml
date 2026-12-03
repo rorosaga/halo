@@ -1,0 +1,9 @@
+# The repo's ruff rules, plus the waiver the repo gives its own scripts/: these CLIs print their results.
+extend = "../../pyproject.toml"
+
+[lint.per-file-ignores]
+"memeval/__main__.py" = ["T20"]
+"modal_eval.py" = ["T20"]
+"general/*.py" = ["T20"]
+"items/build_smoke.py" = ["T20"]
+"tests/**" = ["E402", "T20"]

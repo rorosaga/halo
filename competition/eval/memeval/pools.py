@@ -1,0 +1,206 @@
+"""Name, place and domain pools, partitioned by split. Training data must draw only from the train pools;
+eval and fresh items draw only from their own, so their personas and domains are never seen in training.
+The eval and fresh pools also share no word with halo-data's generator pools (a test checks it)."""
+
+FIRST_NAMES = {
+    "train": [
+        "Maya",
+        "Lucas",
+        "Priya",
+        "Tomas",
+        "Aisha",
+        "Jonah",
+        "Elena",
+        "Kofi",
+        "Sofia",
+        "Daniel",
+        "Mei",
+        "Omar",
+        "Clara",
+        "Mateo",
+        "Hana",
+        "Felix",
+        "Zara",
+        "Ivan",
+        "Leila",
+        "Noah",
+    ],
+    "eval": [
+        "Ines",
+        "Rafael",
+        "Odile",
+        "Casimir",
+        "Ebele",
+        "Theo",
+        "Nadia",
+        "Emeka",
+        "Brigitta",
+        "Samir",
+        "Lina",
+        "Oskar",
+        "Farah",
+        "Julien",
+        "Ama",
+        "Ansgar",
+        "Paloma",
+        "Dev",
+        "Ilse",
+        "Idris",
+    ],
+    "fresh": [
+        "Odalys",
+        "Kojo",
+        "Saoirse",
+        "Anouk",
+        "Bilal",
+        "Rosalind",
+        "Teodor",
+        "Mirela",
+        "Caspian",
+        "Nyokabi",
+        "Lisandro",
+        "Ottilie",
+        "Jarrah",
+        "Jadwiga",
+        "Ignatius",
+        "Marisol",
+        "Eero",
+        "Thandiwe",
+        "Corentin",
+        "Yasmeen",
+    ],
+}
+LAST_NAMES = {
+    "train": [
+        "Okafor",
+        "Lindqvist",
+        "Ferreira",
+        "Nakamura",
+        "Brennan",
+        "Kowalski",
+        "Haddad",
+        "Moreau",
+        "Singh",
+        "Larsen",
+    ],
+    "eval": [
+        "Varga",
+        "Achterberg",
+        "Mamani",
+        "Mbeki",
+        "Albuquerque",
+        "Sorensen",
+        "Takeda",
+        "Petrov",
+        "Lacroix",
+        "Abara",
+    ],
+    "fresh": [
+        "Vasquez-Ilunga",
+        "Throndsen",
+        "Okonkwo-Reyes",
+        "Bellweather",
+        "Dziedzic",
+        "Ferrante",
+        "Halloran",
+        "Ruusuvuori",
+        "Achebe-Lund",
+        "Castellanos",
+    ],
+}
+CITIES = {
+    "train": ["Lisbon", "Porto", "Lyon", "Leeds", "Krakow", "Valencia", "Ghent", "Bologna"],
+    "eval": ["Tallinn", "Bilbao", "Utrecht", "Brno", "Graz", "Aarhus", "Limerick", "Turin"],
+    "fresh": ["Tromso", "Ljubljana", "Kaunas", "Plovdiv", "Bergen", "Coimbra", "Trieste", "Galway"],
+}
+# (domain, topic nouns used in generic filler, a thing a preference can be about)
+DOMAINS = {
+    "train": [
+        ("home cooking", "recipes", "weeknight dinners"),
+        ("marathon training", "long runs", "race fuel"),
+        ("personal finance", "budgets", "savings accounts"),
+        ("gardening", "seedlings", "fertiliser"),
+        ("job hunting", "cover letters", "interview prep"),
+        ("travel planning", "itineraries", "hotels"),
+    ],
+    "eval": [
+        ("home renovation", "tiling", "paint brands"),
+        ("learning a language", "flashcards", "tutors"),
+        ("photography", "lenses", "editing software"),
+        ("model railways", "track plans", "couplers"),
+        ("small business taxes", "invoices", "accounting tools"),
+        ("dog training", "recall drills", "treats"),
+    ],
+    "fresh": [
+        ("beekeeping", "hive inspections", "smokers"),
+        ("amateur astronomy", "star charts", "eyepieces"),
+        ("choir singing", "warm-ups", "sheet music apps"),
+        ("sea kayaking", "tide tables", "paddles"),
+        ("pottery", "glazes", "clay bodies"),
+        ("board game design", "playtests", "card stock"),
+    ],
+}
+JOBS = [
+    "nurse",
+    "civil engineer",
+    "primary school teacher",
+    "data analyst",
+    "pharmacist",
+    "carpenter",
+    "translator",
+    "architect",
+    "paramedic",
+    "sound engineer",
+    "veterinarian",
+    "librarian",
+]
+ORGS = [
+    "Harbourline Logistics",
+    "Copperleaf Studio",
+    "Northgate Clinic",
+    "Bramble & Co",
+    "Tidewater Labs",
+    "Fernhill Library",
+    "Quarry Lane Bakery",
+    "Silverbirch Insurance",
+]
+ALLERGENS = ["peanuts", "shellfish", "penicillin", "sesame", "latex", "kiwi"]
+FOODS = ["red meat", "dairy", "gluten", "pork", "sugar in coffee"]
+CARS = ["an old green Volvo estate", "a white Renault Zoe", "a red Mazda MX-5", "a grey Skoda Octavia"]
+HOBBIES = [
+    ("swimming", "swim"),
+    ("bouldering", "climb"),
+    ("journaling", "write"),
+    ("running", "run"),
+    ("piano practice", "practise piano"),
+]
+DOCS = ["budget spreadsheet", "draft contract", "slide deck", "signed lease", "photo album", "packing list"]
+TASKS = [
+    ("renew my passport", "passport"),
+    ("book the dentist", "dentist"),
+    ("pay the parking fine", "parking fine"),
+    ("call the landlord about the boiler", "landlord"),
+    ("return the library books", "library books"),
+    ("order the birthday cake", "birthday cake"),
+]
+EVENTS = [
+    "housewarming",
+    "regional chess open",
+    "school concert",
+    "half marathon",
+    "photo exhibition",
+    "wedding rehearsal",
+]
+DECISIONS = [
+    ("move the wedding to the spring", "wedding"),
+    ("sell the second car", "car"),
+    ("switch to a four-day week", "four day week"),
+    ("homeschool for one term", "homeschool"),
+    ("adopt a rescue greyhound", "greyhound"),
+]
+PLANS = [
+    ("walk the Camino in", "Camino"),
+    ("take a pottery course in", "pottery course"),
+    ("start a master's degree in", "master"),
+    ("repaint the kitchen in", "kitchen"),
+]

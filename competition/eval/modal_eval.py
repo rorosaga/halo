@@ -1,0 +1,112 @@
+"""Modal jobs that score a model with competition/eval/run.sh, on the public SGLang image or on the Halo image.
+
+Run from the repository root:
+  modal run competition/eval/modal_eval.py::smoke              both routes, base model, 14 short and 6 long items
+  modal run competition/eval/modal_eval.py::full --items PATH  the SGLang route, 3 seeds (PATH on the halo-runs Volume)
+Replies and reports land on the halo-runs Volume under /mnt/halo/eval/<run>/.
+"""
+
+import json
+import os
+import subprocess
+import time
+from pathlib import Path
+
+import modal
+
+HALO_TAG = "1.3.0"
+BASE_MODEL = "mistralai/Ministral-3-8B-Instruct-2512-BF16"
+COMPETITION = Path(__file__).resolve().parents[1]
+EVAL = "/opt/hc/competition/eval"
+
+
+def _image(ref: str) -> modal.Image:
+    """``ref`` with the eval and the training prompt it loads, laid out as in the checkout."""
+    return (
+        modal.Image.from_registry(ref)
+        .entrypoint([])
+        .env({"HF_HOME": "/mnt/halo/hf", "TMPDIR": "/mnt/halo/tmp", "HALO_SCRATCH": "/mnt/halo/eval"})
+        .add_local_dir(COMPETITION / "eval", EVAL, ignore=["**/__pycache__", "**/.ruff_cache"])
+        .add_local_file(COMPETITION / "data" / "gen" / "prompt.py", "/opt/hc/competition/data/gen/prompt.py")
+    )
+
+
+sglang_image = _image(f"public.ecr.aws/whitecircle/halo:sglang-0.5.22-{HALO_TAG}")
+halo_image = _image(f"public.ecr.aws/whitecircle/halo:hopper-{HALO_TAG}")
+volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
+app = modal.App("halo-hc-eval")
+
+
+def _score(model: str, items: str, run: str, backend: str, seeds: str) -> dict:
+    """Run run.sh once; return its headline per seed mean, the wall time and where the report is."""
+    for sub in ("hf", "tmp", "eval"):
+        Path("/mnt/halo", sub).mkdir(parents=True, exist_ok=True)
+    out = f"/mnt/halo/eval/{run}"
+    env = {**os.environ, "MEMEVAL_BACKEND": backend, "SEEDS": seeds}
+    start = time.monotonic()
+    proc = subprocess.run(["bash", f"{EVAL}/run.sh", model, items, out], env=env, check=False)
+    wall = round(time.monotonic() - start)
+    volume.commit()
+    if proc.returncode:
+        return {"run": run, "backend": backend, "exit": proc.returncode, "wall_s": wall}
+    report = json.loads(Path(out, "report.json").read_text())
+    means = {k: round(v["mean"], 4) for k, v in report["across_seeds"].items()}
+    return {"run": run, "backend": backend, "wall_s": wall, "means": means, "usage": report["usage"]}
+
+
+def _smoke_items(run: str) -> str:
+    """The 14 smoke items plus 6 generated items of 16k tokens or more, in one file of ``run``'s own."""
+    Path("/mnt/halo/eval").mkdir(parents=True, exist_ok=True)
+    path, long_path = f"/mnt/halo/eval/{run}-items.jsonl", f"/mnt/halo/eval/{run}-long.jsonl"
+    env = {**os.environ, "PYTHONPATH": EVAL}
+    subprocess.run(
+        [
+            "python3",
+            "-m",
+            "memeval",
+            "generate",
+            "--split",
+            "fresh",
+            "--seed",
+            "202",
+            "--n",
+            "6",
+            "--buckets",
+            "m",
+            "l",
+            "--out",
+            long_path,
+        ],
+        env=env,
+        check=True,
+    )
+    short = Path(f"{EVAL}/items/smoke_plus_fresh.jsonl").read_text()
+    Path(path).write_text(short + Path(long_path).read_text())
+    return path
+
+
+@app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=60 * 60)
+def smoke_sglang(model: str = BASE_MODEL) -> dict:
+    return _score(model, _smoke_items("smoke-sglang"), "smoke-sglang", "sglang", "0")
+
+
+@app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=60 * 60)
+def smoke_transformers(model: str = BASE_MODEL) -> dict:
+    return _score(model, _smoke_items("smoke-transformers"), "smoke-transformers", "transformers", "0")
+
+
+@app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600)
+def full_sglang(items: str, run: str, model: str = BASE_MODEL) -> dict:
+    return _score(model, items, run, "sglang", "0 1 2")
+
+
+@app.local_entrypoint()
+def smoke(model: str = BASE_MODEL) -> None:
+    calls = [smoke_sglang.spawn(model), smoke_transformers.spawn(model)]
+    for result in (call.get() for call in calls):
+        print(json.dumps(result, indent=2))
+
+
+@app.local_entrypoint()
+def full(items: str, run: str = "base-sglang", model: str = BASE_MODEL) -> None:
+    print(json.dumps(full_sglang.remote(items, run, model), indent=2))
