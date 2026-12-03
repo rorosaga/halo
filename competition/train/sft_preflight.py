@@ -1,11 +1,12 @@
 """Check an exported SFT split and estimate the B200 run, before upload.
 
-Usage (from the repo root): python3 competition/train/sft_preflight.py EXPORT_DIR [--split train]
-    [--chat_template chat_template.jinja]   (with `uv run --no-project --with "transformers~=5.24.0" --with jinja2`)
+Usage (from the repo root): python3 competition/train/sft_preflight.py EXPORT_DIR [--split train] [--no_replay]
+    [--chat_template competition/train/configs/ministral3-train.jinja]   (with `uv run --no-project --with "transformers~=5.24.0" --with jinja2`)
 Reads EXPORT_DIR/<split>.sft.jsonl (what Halo trains on) and EXPORT_DIR/<split>.jsonl (token counts from gen.export).
 Checks: every row is [system, user, assistant]; its system prompt is the one memeval serves, and a whole row's
 prompt is exactly memeval's for that row; every target is schema 3 in the frozen key order; every row fits the SFT
-config's max_length. With --chat_template, each row is rendered by transformers' chat-template renderer: the served prompt must be
+config's max_length. A replay row (source 'replay') is checked as the base's reply instead: a user turn, then text or
+calls of its declared tools whose arguments parse, each answered by a tool turn before the next reply. With --chat_template, each row is rendered by transformers' chat-template renderer: the served prompt must be
 a prefix of the trained text, and the template's dated default system prompt must appear in neither. Then prints rows, tokens, optimizer steps, wall time and dollars at three rates. With no
 test_size in the config the eval rows are --eval_rows validation rows (sft_dataset.py), priced at their mean length.
 Stdlib and memeval only (transformers for --chat_template). Exits 1 on any failed check.
@@ -54,30 +55,75 @@ def _renderer(path: str):
 
     template = Path(path).read_text(encoding="utf-8")
 
-    def render(messages: list[dict], generation: bool) -> str:
+    def render(messages: list[dict], generation: bool, tools: list | None = None) -> str:
         rendered = render_jinja_template(
-            [messages], chat_template=template, add_generation_prompt=generation, bos_token="<s>", eos_token="</s>"
+            [messages],
+            tools=tools,
+            chat_template=template,
+            add_generation_prompt=generation,
+            bos_token="<s>",
+            eos_token="</s>",
         )
         return (rendered[0] if isinstance(rendered, tuple) else rendered)[0]
 
     return render
 
 
+def _target_errors(row: dict) -> list[str]:
+    """A memory row's target must be schema 3 in the frozen key order."""
+    target = json.loads(row["prompt"][-1]["content"])
+    if any(list(f) != FACT_KEYS for f in target["facts"]) or any(list(n) != NOTE_KEYS for n in target["notes"]):
+        return [f"{row['id']}: target keys are not schema 3"]
+    return []
+
+
+def _replay_errors(row: dict) -> list[str]:
+    """A replay row: a user turn, then the base's replies: text, or calls of declared tools whose arguments parse,
+    each answered by a tool turn before the next reply."""
+    if sorted(row) != ["family", "id", "prompt", "source", "tools"]:
+        return [f"{row['id']}: replay columns {sorted(row)}"]
+    messages = row["prompt"]
+    if messages[0]["role"] != "user" or messages[-1]["role"] != "assistant":
+        return [f"{row['id']}: a replay row runs from a user turn to an assistant turn"]
+    declared = {t["function"]["name"] for t in json.loads(row["tools"])} if row["tools"] else set()
+    errors, pending = [], 0
+    for message in messages[1:]:
+        if message["role"] == "tool":
+            pending -= 1
+            continue
+        if message["role"] != "assistant" or pending:
+            return [f"{row['id']}: replay turns out of order"]
+        calls = message.get("tool_calls") or []
+        if not calls and not message.get("content"):
+            errors.append(f"{row['id']}: empty replay reply")
+        pending = len(calls)
+        for c in calls:
+            if c["function"]["name"] not in declared:
+                errors.append(f"{row['id']}: call of undeclared tool {c['function']['name']}")
+            try:
+                json.loads(c["function"]["arguments"])
+            except json.JSONDecodeError:
+                errors.append(f"{row['id']}: call arguments do not parse")
+    return errors
+
+
 def _served_checks(rows: list[dict], export_rows: Path, template: str | None) -> list[str]:
     """The trained prompt against the one memeval sends: system prompt, whole-row messages, rendered text."""
     errors = []
-    if {r["prompt"][0]["content"] for r in rows} != {SYSTEM_PROMPT}:
+    memory = [r for r in rows if r.get("source") != "replay"]
+    if {r["prompt"][0]["content"] for r in memory} != {SYSTEM_PROMPT}:
         errors.append("the system prompt is not memeval's SYSTEM_PROMPT")
     served = {item["id"]: build_messages(item) for item in load_items(export_rows)}
     errors += [
         f"{r['id']}: prompt differs from memeval's"
-        for r in rows
+        for r in memory
         if r["id"] in served and r["prompt"][:-1] != served[r["id"]]
     ]
     if template:
         render = _renderer(template)
         for r in rows:
-            trained, asked = render(r["prompt"], False), render(r["prompt"][:-1], True)
+            tools = json.loads(r["tools"]) if r.get("tools") else None
+            trained, asked = render(r["prompt"], False, tools), render(r["prompt"][:-1], True, tools)
             if not trained.startswith(asked):
                 errors.append(f"{r['id']}: the served render is not a prefix of the trained one")
             if DEFAULT_SYSTEM_MARK in trained:
@@ -93,6 +139,9 @@ def main():
     ap.add_argument("--chat_template", help="the model's chat_template.jinja: render every row as served and trained")
     ap.add_argument(
         "--max_whole_tokens", type=int, help="leave out whole rows longer than this, as sft_dataset.py does"
+    )
+    ap.add_argument(
+        "--no_replay", action="store_true", help="leave out replay rows, as sft_dataset.py does (ablation)"
     )
     args = ap.parse_args()
     cfg = CONFIG.read_text()
@@ -116,17 +165,17 @@ def main():
                 n_tokens, mode, _ = tokens[r["id"]]
                 if mode == "whole" and n_tokens > args.max_whole_tokens:
                     continue
-            rows.append(r)
-            if sorted(r) != ["id", "prompt"]:
-                errors.append(f"{r.get('id')}: columns {sorted(r)}")
-            if [m["role"] for m in r["prompt"]] != ["system", "user", "assistant"]:
-                errors.append(f"{r['id']}: roles")
+            if args.no_replay and r.get("source") == "replay":
                 continue
-            target = json.loads(r["prompt"][-1]["content"])
-            if any(list(f) != FACT_KEYS for f in target["facts"]) or any(
-                list(n) != NOTE_KEYS for n in target["notes"]
-            ):
-                errors.append(f"{r['id']}: target keys are not schema 3")
+            rows.append(r)
+            if r.get("source") == "replay":
+                errors += _replay_errors(r)
+            elif sorted(r) != ["id", "prompt"]:
+                errors.append(f"{r.get('id')}: columns {sorted(r)}")
+            elif [m["role"] for m in r["prompt"]] != ["system", "user", "assistant"]:
+                errors.append(f"{r['id']}: roles")
+            else:
+                errors += _target_errors(r)
             if r["id"] not in tokens:
                 errors.append(f"{r['id']}: no token count in {args.split}.jsonl")
             elif tokens[r["id"]][0] + TEMPLATE_SLACK > max_length:
@@ -139,6 +188,7 @@ def main():
     counted = [tokens[r["id"]] for r in rows if r["id"] in tokens]
     total = sum(t for t, _, _ in counted)
     whole = sum(1 for _, m, _ in counted if m == "whole")
+    replay = sum(1 for _, m, _ in counted if m == "replay")
     train_rows = math.floor(n * (1 - test_size))
     train_tokens = total * (1 - test_size)
     eval_tokens = total * test_size
@@ -152,7 +202,7 @@ def main():
         eval_tokens = args.eval_rows * sum(val) / max(len(val), 1)
     steps = math.ceil(train_rows / accum) * math.ceil(epochs)
     _say(
-        f"{args.split}.sft.jsonl: {n} rows ({whole} whole, {n - whole} chunk), {total:,} tokens, "
+        f"{args.split}.sft.jsonl: {n} rows ({whole} whole, {n - whole - replay} chunk, {replay} replay), {total:,} tokens, "
         f"mean {total / max(n, 1):,.0f}, max {max((t for t, _, _ in counted), default=0):,} "
         f"({counted[0][2] if counted else '?'})"
     )

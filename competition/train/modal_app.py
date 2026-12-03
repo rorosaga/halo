@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import modal
+from export_check import BASE_TOKENIZER_FILES
 
 HALO_TAG = "1.3.0"
 HERE = Path(__file__).resolve().parent
@@ -22,6 +23,8 @@ WORK = HERE  # competition/train: configs/ and reward/ ride along with every job
 REPO = HERE.parent.parent  # the repo root locally; in the container this module sits at /root, so never index parents
 EVAL_REPO = "/opt/hc/repo"  # memeval and the training prompt it imports, at their repo paths (run.sh checks them)
 EVAL_ITEMS = f"{EVAL_REPO}/competition/eval/items/smoke_plus_fresh.jsonl"
+BASE_MODEL = "mistralai/Ministral-3-8B-Instruct-2512-BF16"
+BASE_TOKENIZER_DIR = "/mnt/halo/hf/base-tokenizer"
 DPO_LOSS_TYPES = {"sigmoid": "sigmoid", "sft": "[sigmoid, sft]"}
 
 ENV = {
@@ -43,6 +46,7 @@ def halo_image(arch: str) -> modal.Image:
         .env(ENV)
         .add_local_dir(WORK / "configs", "/opt/hc/configs")
         .add_local_dir(WORK / "reward", "/opt/hc/reward")
+        .add_local_python_source("export_check")
     )
 
 
@@ -172,8 +176,6 @@ def memeval_models(models: str, run: str, items: str = EVAL_ITEMS) -> int:
     return rc
 
 
-# Merge the LoRA adapter into the composite (base read from adapter_config.json), for sampling, evals and export.
-# CPU only: the 8.9B model in bf16 needs about 18 GB, so 64 GiB of RAM leaves room.
 # Halo's own dataset loader on a dataset folder, as the SFT config names it (a one-entry list), on CPU: prints the
 # train and test row counts the run would see, so a folder that does not load fails here and not on a B200.
 LOAD_CHECK = """
@@ -189,12 +191,27 @@ def dataset_check(path: str) -> int:
     return subprocess.run(["python", "-c", LOAD_CHECK, path], check=False).returncode
 
 
+# Merge the LoRA adapter into the composite (base read from adapter_config.json), for sampling, evals and export.
+# CPU only: the 8.9B model in bf16 needs about 18 GB, so 64 GiB of RAM leaves room. The merge re-saves the tokenizer
+# without the base's tekken.json or its special-token marks, so a server reads no tool calls and adds the template's
+# default system prompt; training never changes the tokenizer, so the base repo's own files go over the merged ones.
 @app.function(image=hopper, cpu=8, memory=65536, volumes={"/mnt/halo": volume}, timeout=60 * 60)
 def merge_adapter(adapter_dir: str, output_dir: str) -> int:
-    return _run(
+    rc = _run(
         ["halo", "run", "merge-peft-adapters", "--adapter_dir", adapter_dir, "--output_dir", output_dir],
         "merge-adapter",
     )
+    if rc:
+        return rc
+    rc = _run(
+        ["hf", "download", BASE_MODEL, *BASE_TOKENIZER_FILES, "--local-dir", BASE_TOKENIZER_DIR], "base-tokenizer"
+    )
+    if rc:
+        return rc
+    for name in BASE_TOKENIZER_FILES:
+        shutil.copy(Path(BASE_TOKENIZER_DIR) / name, Path(output_dir) / name)
+    volume.commit()
+    return _run(["python", "-m", "export_check", output_dir, BASE_TOKENIZER_DIR], "export-check")
 
 
 # Create the White Circle policies once and print the rewards block to paste into configs/whitecircle-rewards.yaml.

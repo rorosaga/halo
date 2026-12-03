@@ -10,6 +10,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 
+import compare_general as cg  # noqa: E402
 import ifeval_lite as ife  # noqa: E402
 import prep_halo_sets as prep  # noqa: E402
 import toolcall_check as tc  # noqa: E402
@@ -263,6 +264,62 @@ class PrepTest(unittest.TestCase):
         )
         with self.assertRaises(ValueError):
             prep.mmlu_pro_row({**row, "answer": "B"})
+
+
+def _write_model(root: Path, right: int, cut: int, n: int = 60) -> None:
+    """A general-check folder with ``right`` items correct and ``cut`` replies cut off in every part."""
+    root.mkdir(parents=True)
+    ids = [f"i{k}" for k in range(n)]
+    (root / "ifeval_scores.jsonl").write_text(
+        "".join(json.dumps({"id": i, "prompt_strict": k < right}) + "\n" for k, i in enumerate(ids))
+    )
+    (root / "ifeval_replies.jsonl").write_text(
+        "".join(
+            json.dumps({"id": i, "finish_reason": "length" if k < cut else "stop"}) + "\n" for k, i in enumerate(ids)
+        )
+    )
+    (root / "toolcall_scores.jsonl").write_text(
+        "".join(json.dumps({"id": i, "correct": k < right}) + "\n" for k, i in enumerate(ids))
+    )
+    for name in cg.HALO_PARTS:
+        rows = [
+            {"id": i, "samples": [{"success": k < right, "stats": {"length_capped": k < cut}}]}
+            for k, i in enumerate(ids)
+        ]
+        (root / f"{name}.json").write_text(json.dumps(rows))
+
+
+class CompareTest(unittest.TestCase):
+    def _compare(self, tuned_right: int, tuned_cut: int) -> dict:
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_model(Path(tmp) / "model0", right=30, cut=2)
+            _write_model(Path(tmp) / "model1", right=tuned_right, cut=tuned_cut)
+            return cg.compare(Path(tmp))
+
+    def test_same_model_passes(self):
+        result = self._compare(30, 2)
+        self.assertTrue(result["passes"])
+        self.assertEqual({r["verdict"] for r in result["parts"].values()}, {"no clear change"})
+
+    def test_a_clear_drop_in_one_part_fails(self):
+        result = self._compare(5, 2)
+        self.assertFalse(result["passes"])
+        self.assertEqual(result["parts"]["tool use a (function calls)"]["verdict"], "CLEAR DROP")
+
+    def test_higher_scores_with_many_more_cut_offs_fail(self):
+        result = self._compare(45, 30)
+        self.assertTrue(all(r["verdict"] == "clear gain" for r in result["parts"].values()))
+        self.assertEqual(result["cutoffs"]["IFEval replies"]["verdict"], "CLEARLY MORE")
+        self.assertFalse(result["passes"])
+
+    def test_models_with_no_shared_items_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _write_model(Path(tmp) / "model0", right=30, cut=2)
+            _write_model(Path(tmp) / "model1", right=30, cut=2)
+            rows = (Path(tmp) / "model1" / "toolcall_scores.jsonl").read_text().replace('"id": "i', '"id": "other-')
+            (Path(tmp) / "model1" / "toolcall_scores.jsonl").write_text(rows)
+            with self.assertRaises(ValueError):
+                cg.compare(Path(tmp))
 
 
 if __name__ == "__main__":

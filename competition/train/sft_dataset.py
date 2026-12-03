@@ -3,11 +3,14 @@
 The test split holds every row of each validation source it takes (a source's chunk rows `<id>-c<N>` travel with
 it), drawn in a seeded order until it has at least --eval_rows rows, so no eval row shares a source, or a persona,
 with a training row. Halo reads the folder's own test split when the config sets no test_size. --max_whole_tokens
-drops whole train rows longer than that and keeps their chunk rows (the eval reads long sources in parts).
+drops whole train rows longer than that and keeps their chunk rows (the eval reads long sources in parts). --replay
+adds replay/sample_base.py's rows (the base's own answers) to train, for an export made without them; --no_replay
+drops the export's replay rows (the ablation). Every row names its `source` (memory or replay), a replay row its prompt
+`family`, and every row carries the `tools` column. stats.json counts train rows and export tokens by group.
 
 Usage (needs `datasets`, the image's version):
   uv run --no-project --with datasets==5.0.1 python competition/train/sft_dataset.py EXPORT_DIR OUT_DIR [--eval_rows 40]
-      [--max_whole_tokens 16000]
+      [--max_whole_tokens 16000] [--replay ROWS.jsonl | --no_replay]
 """
 
 import argparse
@@ -26,6 +29,22 @@ def _read(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
+def _write_stats(out_dir: Path, train: list[dict], meta: dict[str, dict], max_whole_tokens: int | None) -> None:
+    """stats.json beside the splits: the train rows and their export token counts by group (memory whole or chunk,
+    replay by family), so a count of what trains needs no cut typed again. Tokens are null for rows the export lacks."""
+    groups: dict[str, dict] = {}
+    for row in train:
+        key = f"replay {row['family']}" if row["source"] == "replay" else f"memory {meta[row['id']]['mode']}"
+        group = groups.setdefault(key, {"rows": 0, "n_tokens_row": 0})
+        group["rows"] += 1
+        tokens = meta.get(row["id"], {}).get("n_tokens_row")
+        group["n_tokens_row"] = (
+            None if tokens is None or group["n_tokens_row"] is None else group["n_tokens_row"] + tokens
+        )
+    stats = {"max_whole_tokens": max_whole_tokens, "train_rows": len(train), "groups": dict(sorted(groups.items()))}
+    (out_dir / "stats.json").write_text(json.dumps(stats, indent=1) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("export_dir")
@@ -33,16 +52,17 @@ def main() -> None:
     parser.add_argument("--eval_rows", type=int, default=40)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--max_whole_tokens", type=int)
+    parser.add_argument("--replay")
+    parser.add_argument("--no_replay", action="store_true")
     args = parser.parse_args()
     export = Path(args.export_dir)
     train = _read(export / "train.sft.jsonl")
+    meta = {r["id"]: r for r in _read(export / "train.jsonl")}
     if args.max_whole_tokens:
-        long_whole = {
-            r["id"]
-            for r in _read(export / "train.jsonl")
-            if r["mode"] == "whole" and r["n_tokens_row"] > args.max_whole_tokens
-        }
+        long_whole = {i for i, r in meta.items() if r["mode"] == "whole" and r["n_tokens_row"] > args.max_whole_tokens}
         train = [r for r in train if r["id"] not in long_whole]
+    if args.no_replay:
+        train = [r for r in train if r.get("source") != "replay"]
     sources: dict[str, list[dict]] = {}
     for row in _read(export / "validation.sft.jsonl"):
         sources.setdefault(CHUNK_SUFFIX.sub("", row["id"]), []).append(row)
@@ -59,10 +79,24 @@ def main() -> None:
     train_sources = {CHUNK_SUFFIX.sub("", r["id"]) for r in train}
     if train_sources & set(taken):
         sys.exit(f"sources in both splits: {sorted(train_sources & set(taken))[:5]}")
+    if args.replay and any(r.get("source") == "replay" for r in train):
+        sys.exit("the export already carries replay rows (gen.export --replay): drop --replay, or they train twice")
+    replay = [
+        {"id": r["id"], "source": r["source"], "family": r["family"], "prompt": r["prompt"], "tools": r["tools"]}
+        for r in (_read(Path(args.replay)) if args.replay else [])
+    ]
+    memory = {"source": "memory", "family": None, "tools": None}
+    train = [{**memory, **r} for r in train] + replay
+    test = [{**memory, **r} for r in test]
     tokens = {r["id"]: r["n_tokens_row"] for r in _read(export / "validation.jsonl")}
-    DatasetDict({"train": Dataset.from_list(train), "test": Dataset.from_list(test)}).save_to_disk(args.out_dir)
+    # One schema for both splits: Halo refuses a conversation column typed differently across them, and only the
+    # train split's replay rows carry tool calls.
+    train_split = Dataset.from_list(train)
+    test_split = Dataset.from_list(test, features=train_split.features)
+    DatasetDict({"train": train_split, "test": test_split}).save_to_disk(args.out_dir)
+    _write_stats(Path(args.out_dir), train, meta, args.max_whole_tokens)
     sys.stdout.write(
-        f"train {len(train)} rows; test {len(test)} rows from {len(taken)} validation sources, "
+        f"train {len(train)} rows ({sum(r['source'] == 'replay' for r in train)} replay); test {len(test)} rows from {len(taken)} validation sources, "
         f"{sum(tokens[r['id']] for r in test):,} tokens -> {args.out_dir}\n"
     )
 

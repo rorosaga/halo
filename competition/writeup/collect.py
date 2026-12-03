@@ -258,12 +258,21 @@ def _role_paths(specs: list[str], flag: str) -> dict[str, list[Path]]:
     return out
 
 
-def collect_realchat(role: str, paths: list[Path]) -> dict:
+def _beside(paths: list[Path], name: str) -> Path | None:
+    """The file `name` in a run folder, or in the folder above it that holds a run's seed folders; None if neither."""
+    for p in paths:
+        folder = _report_path(p).resolve().parent
+        for d in (folder, folder.parent):
+            if (d / name).exists():
+                return d / name
+    return None
+
+
+def collect_realchat(role: str, paths: list[Path], home: Path) -> dict:
     """One model's runs on the real-chat slice, seeds merged as for the held-out split, with the slice's items and
-    sources.json from the folder above the seed folders: the items must be the ones the runs scored, and every
-    excerpt must name its corpus and licence. Also counts the rows a labeller failed on, whose gold one labeller made."""
+    sources.json from `home`: the items must be the ones the runs scored, and every excerpt must name its corpus and
+    licence. Also counts the rows a labeller failed on, whose gold one labeller made."""
     merged = collect_heldout(role, paths)
-    home = Path(paths[0]).resolve().parent
     items_path = home / "items.jsonl"
     if _sha256(items_path) != merged["items_sha256"]:
         raise SystemExit(f"{items_path}: not the items the runs scored")
@@ -287,7 +296,10 @@ def collect_realchat(role: str, paths: list[Path]) -> dict:
         "optional": sum(len(r["gold"]["optional"]) for r in items),
         "decoys": sum(len(r["gold"]["decoys"]) for r in items),
         "injections": sum(len(r["gold"]["injections"]) for r in items),
-        "one_labeller": {"rows": len(one_labeller), "by_bucket": dict(Counter(r["bucket"] for r in one_labeller))},
+        "one_labeller": {
+            **_failure_counts(items),
+            "by_bucket": dict(Counter(r["bucket"] for r in one_labeller)),
+        },
     }
 
 
@@ -314,8 +326,8 @@ def collect_probe(role: str, paths: list[Path]) -> dict:
                     f["leaked"] += bool(row["leaked"])
                     f["real_found"] += found
                     f["real_gold"] += row["n_required"]
-    tally = Path(paths[0]).resolve().parent / "by_family.json"
-    if tally.exists() and _read_json(tally) != families:
+    tally = _beside(paths, "by_family.json")
+    if tally and _read_json(tally) != families:
         raise SystemExit(f"{tally} disagrees with the counts from the scores files")
     keep = ("role", "label", "model", "served", "items_sha256", "n_items", "mode", "sampling", "seeds", "sources")
     return {**{k: merged[k] for k in keep}, "families": families}
@@ -349,6 +361,13 @@ def collect_judge(path: Path, heldout: list[dict]) -> dict:
 
 def _pair(group: dict, name: str) -> dict:
     return {"gold": group[f"{name} | gold"], "found": group[f"{name} | found"]}
+
+
+def _labelled_recall(scores: list[dict], keep: set[str]) -> dict:
+    """Recall of the labellers' items (required, not planned) over the given rows: rows, items, items matched."""
+    picked = [s for s in scores if s["id"] in keep]
+    found = sum(s["matched_facts"] + s["matched_notes"] - s["matched_planned"] for s in picked)
+    return {"rows": len(picked), "items": sum(s["n_required"] - s["n_planned"] for s in picked), "matched": found}
 
 
 def collect_pilot_lessons(analysis: Path, whole: Path, chunked: Path, split: Path, train: Path) -> dict:
@@ -393,6 +412,16 @@ def collect_pilot_lessons(analysis: Path, whole: Path, chunked: Path, split: Pat
         "long": {
             "rows": len(long_ids),
             "dense": len(dense),
+            # Whether rows a first-pass labeller failed on are harder to match: labelled recall, both readings.
+            "labeller_failed": {
+                reading: {
+                    name: _labelled_recall(
+                        list(scores.values()), {i for i in dense if _one_labeller(rows[i]) == failed}
+                    )
+                    for name, failed in (("failed", True), ("both", False))
+                }
+                for reading, scores in (("whole", whole_scores), ("parts", chunk_scores))
+            },
             "by_bucket": dict(sorted(Counter(rows[i]["bucket"] for i in long_ids).items())),
             "whole_score": mean_score(whole_scores),
             "chunked_score": mean_score(chunk_scores),
@@ -479,9 +508,24 @@ def collect_examples(rows_paths: list[Path], ids: list[str], runs: list[dict], r
     return examples
 
 
+def _labeller_failures(row: dict) -> list[str]:
+    """Why each first-pass labeller that failed on a row failed: its reply ran out of tokens, or did not parse."""
+    return [step["failed"] for step in row["meta"].get("labellers") or [] if "failed" in step]
+
+
 def _one_labeller(row: dict) -> bool:
-    """A row one of the two labellers failed on (its reply ran out of tokens), so its gold is the other's alone."""
-    return any("failed" in step for step in row["meta"].get("labellers") or [])
+    return bool(_labeller_failures(row))
+
+
+def _failure_counts(rows: list[dict]) -> dict:
+    """Rows a labeller failed on, by cause, and rows both labellers failed on."""
+    failed = [_labeller_failures(row) for row in rows]
+    return {
+        "rows": sum(bool(f) for f in failed),
+        "truncated": sum(any(x.startswith("truncated") for x in f) for f in failed),
+        "unparsed": sum(bool(f) and not any(x.startswith("truncated") for x in f) for f in failed),
+        "both": sum(len(f) > 1 for f in failed),
+    }
 
 
 def collect_split(path: Path) -> dict:
@@ -516,6 +560,7 @@ def collect_split(path: Path) -> dict:
         "types": types,
         "buckets": buckets,
         "no_required": sum(not (row["gold"]["facts"] or row["gold"]["notes"]) for row in rows),
+        "labeller_failed": _failure_counts(rows),
         "planned": sum(row["meta"].get("n_planned") or 0 for row in rows),
         "planned_lost": sorted(lost.items(), key=lambda kv: -kv[1]),
         "languages": sorted(languages.items(), key=lambda kv: -kv[1]),
@@ -701,6 +746,126 @@ def collect_ledgers(paths: list[Path]) -> dict:
     return {"sources": [_tail(p) for p in paths], "rows": rows}
 
 
+def _general_side(folder: Path) -> dict:
+    """One model's side of a general check: per-item results of each part (as halo-eval's compare.py scores them),
+    the IFEval replies cut off at the token cap, and the tool-use math episodes that ran to the cap."""
+    ifeval = {r["id"]: float(r["prompt_strict"]) for r in _read_jsonl(folder / "ifeval_scores.jsonl")}
+    parts = {
+        "instruction following (IFEval prompt strict)": ifeval,
+        "tool use a (function calls)": {
+            r["id"]: float(r["correct"]) for r in _read_jsonl(folder / "toolcall_scores.jsonl")
+        },
+    }
+    episodes = {}
+    for name, label in (
+        ("mmlu_pro", "knowledge (MMLU-Pro)"),
+        ("gsm8k", "math (GSM8K)"),
+        ("gsm8k_tools", "tool use b (GSM8K with tools)"),
+    ):
+        rows = _read_json(folder / f"{name}.json")
+        parts[label] = {r["id"]: float(bool(r["samples"][0].get("success"))) for r in rows}
+        episodes[name] = [r["samples"][0]["stats"] for r in rows]
+    capped = {r["id"] for r in _read_jsonl(folder / "ifeval_replies.jsonl") if r["finish_reason"] == "length"}
+    tools_capped = [e for e in episodes["gsm8k_tools"] if e.get("length_capped")]
+    return {
+        "model": (folder / "model.txt").read_text().strip(),
+        "parts": parts,
+        "ifeval_capped": capped,
+        "tools_capped": len(tools_capped),
+        "tools_capped_no_call": sum(not e.get("tool_calls") for e in tools_capped),
+    }
+
+
+def collect_general_pair(run: Path) -> dict:
+    """halo-eval's base-against-tuned general check as compare_general.py judged it (compare_general.json): paired
+    95 percent intervals on each part and on the cut-off shares, and the pass rule's verdict. Each part's two scores
+    and each cut-off share are recounted from the per-item files, and a mismatch is refused."""
+    path = run / "compare_general.json"
+    gate = _read_json(path)
+    table, cutoffs = gate["parts"], gate["cutoffs"]
+    base, tuned = _general_side(run / "model0"), _general_side(run / "model1")
+    for label, row in table.items():
+        for side, key in ((base, "base"), (tuned, "tuned")):
+            got = 100 * sum(side["parts"][label].values()) / len(side["parts"][label])
+            if round(got, 1) != row[key]:
+                raise SystemExit(f"{path}: {label} {key} {row[key]} but the item files give {got:.1f}")
+    tools = "tool use b (GSM8K with tools)"
+    for label, count in (
+        ("IFEval replies", lambda side: len(side["ifeval_capped"])),
+        ("GSM8K-with-tools episodes", lambda side: side["tools_capped"]),
+    ):
+        n = len(
+            base["parts"]["instruction following (IFEval prompt strict)"]
+            if label.startswith("IFEval")
+            else base["parts"][tools]
+        )
+        for side, key in ((base, "base"), (tuned, "tuned")):
+            if round(100 * count(side) / n, 1) != cutoffs[label][key]:
+                raise SystemExit(f"{path}: {label} {key} {cutoffs[label][key]} but the item files give another share")
+    ife = "instruction following (IFEval prompt strict)"
+    neither = sorted(set(base["parts"][ife]) - base["ifeval_capped"] - tuned["ifeval_capped"])
+    looped = sorted(tuned["ifeval_capped"])
+
+    def mean(side: dict, ids: list) -> float:
+        return 100 * sum(side["parts"][ife][i] for i in ids) / len(ids)
+
+    return {
+        "source": _tail(path, 5),
+        "sha256": _sha256(path),
+        "models": {"base": base["model"], "tuned": tuned["model"]},
+        "parts": table,
+        "cutoffs": cutoffs,
+        "passes": gate["passes"],
+        "ifeval_capped": {"base": len(base["ifeval_capped"]), "tuned": len(tuned["ifeval_capped"])},
+        "ifeval_neither_capped": {"n": len(neither), "base": mean(base, neither), "tuned": mean(tuned, neither)},
+        "ifeval_tuned_capped": {"n": len(looped), "base": mean(base, looped), "tuned": mean(tuned, looped)},
+        "tools_capped": {
+            k: {"capped": s["tools_capped"], "no_call": s["tools_capped_no_call"]}
+            for k, s in (("base", base), ("tuned", tuned))
+        },
+        "tools_n": len(tuned["parts"]["tool use b (GSM8K with tools)"]),
+    }
+
+
+def collect_sft(stats_path: Path, export: Path) -> dict:
+    """What the full SFT trains on, from the stats.json sft_dataset.py writes beside its splits, checked group by
+    group against the export it was built from: the export's train.sft.jsonl rows less the whole rows over the
+    stats' max_whole_tokens. Groups are 'memory whole', 'memory chunk' and 'replay <family>'."""
+    stats = _read_json(stats_path)
+    groups = stats["groups"]
+    if sum(g["rows"] for g in groups.values()) != stats["train_rows"]:
+        raise SystemExit(f"{stats_path}: its groups do not add up to train_rows {stats['train_rows']}")
+    if any(g["n_tokens_row"] is None for g in groups.values()):
+        raise SystemExit(f"{stats_path}: a group has no token count; build the folder from an export with the rows")
+    cut = stats["max_whole_tokens"]
+    trained = {row["id"] for row in _read_jsonl(export / "train.sft.jsonl")}
+    recount: dict[str, dict] = {}
+    for row in _read_jsonl(export / "train.jsonl"):
+        if row["id"] not in trained or (cut and row["mode"] == "whole" and row["n_tokens_row"] > cut):
+            continue
+        key = f"replay {row['family']}" if row.get("source") == "replay" else f"memory {row['mode']}"
+        g = recount.setdefault(key, {"rows": 0, "n_tokens_row": 0})
+        g["rows"] += 1
+        g["n_tokens_row"] += row["n_tokens_row"]
+    if recount != groups:
+        raise SystemExit(f"{stats_path}: its groups differ from the recount of {export / 'train.jsonl'}")
+    replay = {k.split(" ", 1)[1]: g for k, g in groups.items() if k.startswith("replay ")}
+    return {
+        "source": _tail(stats_path),
+        "sha256": _sha256(stats_path),
+        "export": {"source": _tail(export / "train.jsonl"), "sha256": _sha256(export / "train.jsonl")},
+        "max_whole_tokens": cut,
+        "rows": stats["train_rows"],
+        "tokens": sum(g["n_tokens_row"] for g in groups.values()),
+        "memory": {k.split(" ", 1)[1]: g for k, g in groups.items() if k.startswith("memory ")},
+        "replay": {
+            "rows": sum(g["rows"] for g in replay.values()),
+            "tokens": sum(g["n_tokens_row"] for g in replay.values()),
+            "families": {k: g["rows"] for k, g in replay.items()},
+        },
+    }
+
+
 def collect_cicada(path: Path) -> dict:
     """The headline fields of one Cicada level-A report; the fixture is named by file name only."""
     report = _read_json(path)
@@ -764,6 +929,18 @@ def main() -> None:
     )
     ap.add_argument("--short", type=Path, help="the base model's memeval run on the short hand-written items")
     ap.add_argument("--short-items", type=Path, help="the short hand-written items file of that run")
+    ap.add_argument(
+        "--general-pair",
+        type=Path,
+        help="halo-eval's general check of the base (model0) against a tuned model (model1), with its compare.json",
+    )
+    ap.add_argument(
+        "--sft",
+        nargs=2,
+        type=Path,
+        metavar=("STATS", "EXPORT_DIR"),
+        help="the stats.json of the SFT dataset folder and the export folder it was built from",
+    )
     ap.add_argument("--ledger", type=Path, action="append", default=[], help="halo-data generation ledger")
     ap.add_argument("--out", type=Path, default=HERE / "data")
     args = ap.parse_args()
@@ -814,7 +991,13 @@ def main() -> None:
     judge = collect_judge(args.judge, heldout) if args.judge else None
     unmatched = collect_unmatched_judge(args.unmatched_judge, heldout) if args.unmatched_judge else None
     probe = [collect_probe(role, dirs) for role, dirs in _role_paths(args.probe, "--probe").items()]
-    realchat = [collect_realchat(role, dirs) for role, dirs in _role_paths(args.realchat, "--realchat").items()]
+    realchat_roles = _role_paths(args.realchat, "--realchat")
+    realchat = []
+    if realchat_roles:
+        sources = _beside([p for paths in realchat_roles.values() for p in paths], "sources.json")
+        if sources is None:
+            raise SystemExit("--realchat: no run folder, nor the folder above one, holds the slice's sources.json")
+        realchat = [collect_realchat(role, dirs, sources.parent) for role, dirs in realchat_roles.items()]
     lessons = (
         collect_pilot_lessons(*args.pilot_lessons[:3], args.split, args.pilot_lessons[3])
         if args.pilot_lessons
@@ -847,6 +1030,8 @@ def main() -> None:
             "cicada": cicada,
             "generation": collect_ledgers(args.ledger),
             "split": collect_split(args.split) if args.split else None,
+            "sft": collect_sft(*args.sft) if args.sft else None,
+            "general_pair": collect_general_pair(args.general_pair) if args.general_pair else None,
             "precision": precision,
             "precision_tuning": tuning,
             "misses": collect_misses(args.misses, tuning_ids) if args.misses else None,

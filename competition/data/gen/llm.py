@@ -31,6 +31,8 @@ OVERFLOW_ORDER = (
 )
 GPT_OSS_ORDER = (("baseten", "openai/gpt-oss-120b"), ("nebius", "openai/gpt-oss-120b"))
 OVERFLOW_CODES = (402, 429, 503)
+# The file a spend guard writes a provider's name to when it stops it (one name a line); overflow skips those.
+STOPPED_HOSTS_VAR = "HC_STOPPED_HOSTS"
 # The row a thread is building, recorded on each ledger line so cost can be split by row.
 call_context = threading.local()
 
@@ -197,7 +199,8 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
         ) as e:
             code = getattr(e, "code", None)
             order = next((o for o in (OVERFLOW_ORDER, GPT_OSS_ORDER) if (provider, model) in o), ())
-            nxt = next((h for h in order if h not in tried), None)
+            stopped = stopped_hosts()
+            nxt = next((h for h in order if h not in tried and h[0] not in stopped), None)
             if code in OVERFLOW_CODES and nxt:  # a move takes no retry
                 logger.info("overflow: %s answered %s; moving to %s", provider, code, nxt[0])
                 provider, model = nxt
@@ -207,6 +210,16 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
                 raise
             time.sleep(2**attempt + random.random())
             attempt += 1
+
+
+def stopped_hosts():
+    """Providers a spend guard has stopped, read afresh from the file $HC_STOPPED_HOSTS names; none when it is unset or
+    the file does not exist yet."""
+    path = os.environ.get(STOPPED_HOSTS_VAR)
+    if not path or not os.path.exists(path):
+        return set()
+    with open(path) as f:
+        return {line.strip() for line in f if line.strip()}
 
 
 def parse_json(text):

@@ -579,6 +579,55 @@ function exampleBrowser() {
   select.addEventListener("change", draw);
   draw();
 }
+// The base against the pilot on the general check, paired intervals from halo-eval's compare.json.
+function lostPart() {
+  const g = R.general_pair, wrap = document.getElementById("lost-table").closest(".table-wrap");
+  if (!g) { wrap.hidden = true; return; }
+  const P = g.parts, f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const names = [
+    ["tool use a (function calls)", "Tool use: function calls"],
+    ["tool use b (GSM8K with tools)", "Tool use: math with calculator and Python tools"],
+    ["instruction following (IFEval prompt strict)", "Instruction following (IFEval, prompt-level strict)"],
+    ["knowledge (MMLU-Pro)", "Knowledge (MMLU-Pro)"],
+    ["math (GSM8K)", "Math (GSM8K, answer only)"],
+  ].filter(([k]) => P[k]);
+  const reading = { "CLEAR DROP": "Clear drop", "clear gain": "Clear gain", "no clear change": "No clear change" };
+  table("lost-table", ["Part", "Items", "Base", "Pilot", "Difference, 95% interval", "Reading"],
+    names.map(([k, label]) => [label, String(P[k].n), f(P[k].base), f(P[k].tuned),
+      `${sg(P[k].diff)} (${sg(P[k].low)} to ${sg(P[k].high)})`, reading[P[k].verdict] || P[k].verdict]));
+  const a = P["tool use a (function calls)"], t = g.tools_capped.tuned, c = g.ifeval_capped;
+  const both = g.ifeval_neither_capped, cut = g.ifeval_tuned_capped;
+  const ife = P["instruction following (IFEval prompt strict)"];
+  document.getElementById("lost-text").textContent = "Measured, one run each at temperature 0 on our own GPU, the " +
+    "pilot's weights served with the base's tokenizer files. A difference is clear when its paired 95% interval " +
+    `over items leaves out zero. Tool use is the one clear drop. Function calls fell from ${f(a.base)}% to ` +
+    `${f(a.tuned)}%. On math with tools the pilot ran ${t.capped} of ${g.tools_n} episodes to the token cap, ` +
+    `${t.no_call} of them without calling a tool. So the pilot as it stands is not a model to submit, and the full ` +
+    "run with replay rows goes through the same items.";
+  const more = document.getElementById("lost-more");
+  more.hidden = false;
+  more.textContent = `Instruction following rose, but the rise hides a second loss: ${c.tuned} of ${ife.n} pilot ` +
+    `replies ran to the token cap, against ${c.base} of the base's. On the ${both.n} prompts where neither was cut ` +
+    `off, the pilot scores ${f(both.tuned)} against ${f(both.base)}; on the ${cut.n} where it was cut off, ` +
+    `${f(cut.tuned)} against ${f(cut.base)}. The math part scores the answer alone, because Halo's exam prompt asks ` +
+    "for the final answer directly. Both models answer without working, so the base scores low; it is not the " +
+    "usual GSM8K.";
+  document.getElementById("lost-caption").textContent = `Base: ${g.models.base}; pilot: ${g.models.tuned}. From ` +
+    `${g.source} (sha256 ${g.sha256.slice(0, 12)}), each part's two scores recounted from the per-item files.`;
+}
+
+// What the full SFT trains on (sft_dataset.py's stats.json, checked against the export by the collector).
+function replayShare() {
+  const t = R.sft;
+  if (!t) return;
+  const n = (v) => v.toLocaleString("en"), fam = { tool: "tool requests", no_tool: "requests no tool fits",
+    format: "format instructions", math: "math problems", general: "general questions" };
+  document.getElementById("replay-share").textContent = `${n(t.replay.rows)} of ${n(t.rows)} training rows ` +
+    `(${pct(t.replay.rows / t.rows)}) and ${pct(t.replay.tokens / t.tokens)} of training tokens, measured (` +
+    Object.entries(t.replay.families).sort(([a], [b]) => Object.keys(fam).indexOf(a) - Object.keys(fam).indexOf(b))
+      .map(([k, v]) => `${n(v)} ${fam[k] || k}`).join(", ") + ")";
+}
+
 function splitTable() {
   const s = R.split;
   const caption = document.getElementById("split-caption");
@@ -914,13 +963,32 @@ function pilotLessons(base, pilot) {
     L.sources.map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(", ") + ".";
 }
 
-// The held-out rows labelled by one labeller alone, by bucket, as a clause; empty when the split is not collected.
+// Why rows lack a labeller's items, as a clause: how many ran out of tokens, how many did not parse, how many lost both.
+function failureCauses(f) {
+  const parts = [`${f.truncated} ran out of tokens`];
+  if (f.unparsed) parts.push(`${f.unparsed} gave a reply that did not parse`);
+  if (f.both) parts.push(`on ${f.both} both labellers failed and the later passes made the gold`);
+  return parts.join(", ");
+}
+
+// The held-out rows that lack a labeller's items, by bucket, as a clause; empty when the split is not collected.
 function splitOneLabeller() {
   const sp = R.split;
-  if (!sp) return "";
-  const n = sp.buckets.reduce((a, b) => a + b.one_labeller, 0);
-  return ` and ${n} of ${sp.rows} in the held-out split (` + sp.buckets.filter((b) => b.one_labeller)
-    .map((b) => `${b.one_labeller} of ${b.rows} ${b.bucket}`).join(", ") + ")";
+  if (!sp || !sp.labeller_failed) return "";
+  const f = sp.labeller_failed;
+  return ` and ${f.rows} of ${sp.rows} in the held-out split (` + sp.buckets.filter((b) => b.one_labeller)
+    .map((b) => `${b.one_labeller} of ${b.rows} ${b.bucket}`).join(", ") + `; ${failureCauses(f)})`;
+}
+
+// Labelled recall on the pilot's long rows with and without a failed labeller, as a sentence; empty without the data.
+function labellerRecall() {
+  const lf = ((R.pilot_lessons || {}).long || {}).labeller_failed;
+  if (!lf) return "";
+  const r = (x) => pct(x.matched / x.items);
+  return ` Losing a labeller does not make the gold harder to match: on the ` +
+    `${lf.whole.failed.rows + lf.whole.both.rows} m and l rows labelled in full, the pilot finds ${r(lf.whole.failed)} of ` +
+    `the labellers' items on the ${lf.whole.failed.rows} rows that lack one against ${r(lf.whole.both)} on the rest ` +
+    `read whole, and ${r(lf.parts.failed)} against ${r(lf.parts.both)} read in parts (measured, seed 0).`;
 }
 
 // The real-chat slice: each model's run on it, set beside the same model's human chats in the held-out split.
@@ -930,7 +998,8 @@ function realChatPart() {
   const cap = document.getElementById("realchat-caption");
   if (!runs.length) {
     text.replaceChildren(pending("Pending: the labels and the runs."));
-    for (const node of [wrap, cap, document.getElementById("realchat-reading")]) node.hidden = true;
+    for (const id of ["realchat-reading", "realchat-labels"]) document.getElementById(id).hidden = true;
+    wrap.hidden = true; cap.hidden = true;
     return;
   }
   const name = { base: "Base", hosted: "Base, Mistral API", pilot: "Pilot SFT", tuned: "Tuned" };
@@ -945,18 +1014,27 @@ function realChatPart() {
     ...(runs.some((x) => x.role === "tuned") ? [] : [pending("pending")])]));
   let words = `Measured, ${r.seeds.length} seeds. ${r.n_items} excerpts cut from all ${r.files} chats (` +
     order.map((k) => `${b[k]} ${k}`).join(", ") + "; no chat is long enough for an l row), each a run of whole " +
-    `sessions of the chat, no two sharing one. They hold ${r.required} required items, only ${r.notes} of them a note, and ` +
-    `${r.optional.toLocaleString("en")} optional ones, with no decoy or planted instruction. On long sources one of ` +
-    "the two labellers often ran out of tokens, so those rows carry the other labeller's items alone: " +
-    `${one.rows} of ${r.n_items} rows here (${Object.entries(one.by_bucket).map(([k, n]) => `${n} ${k}`).join(", ")})` +
-    splitOneLabeller() + ", so the slice is labelled as the split was. Speakers keep the names the dataset " +
-    "publishes, so quotes stay verbatim.";
-  let reading = "";
-  const same = heldout(r.role, r.mode);
-  if (same) {
-    reading = `${name[r.role]}, read the same way, scores ${hText(r, "score", N)} here, against ` +
-      `${hText(same, "score", N, "kind", "human_chat")} on the held-out split's human chats and ` +
-      `${hText(same, "score", N)} on the whole split.`;
+    `sessions of the chat, no two sharing one. They hold ${r.required} required items, only ${r.notes} of them a ` +
+    `note, and ${r.optional.toLocaleString("en")} optional ones, with no decoy or planted instruction. Speakers keep ` +
+    "the names the dataset publishes, so quotes stay verbatim.";
+  document.getElementById("realchat-labels").textContent = "On long sources one of the two labellers often " +
+    "failed, mostly by running out of tokens, so those rows lack its items: " +
+    `${one.rows} of ${r.n_items} rows here (${Object.entries(one.by_bucket).map(([k, n]) => `${n} ${k}`).join(", ")}` +
+    `; ${failureCauses(one)})` + splitOneLabeller() + ". So the slice is labelled as the split was." +
+    labellerRecall();
+  let reading = runs.map((x) => [x, heldout(x.role, x.mode)]).filter(([, h]) => h).map(([x, h]) =>
+    `${name[x.role]}, read the same way, scores ${hText(x, "score", N)} here, against ` +
+    `${hText(h, "score", N, "kind", "human_chat")} on the held-out split's human chats and ` +
+    `${hText(h, "score", N)} on the whole split.`).join(" ");
+  const host = runs.find((x) => x.role === "hosted"), pil = runs.find((x) => x.role === "pilot");
+  if (host && pil && host.bootstrap.score && pil.bootstrap.score) {
+    const a = host.bootstrap.score, q = pil.bootstrap.score;
+    reading += ` The pilot SFT's interval here (${hText(pil, "boot:score", N)}) ` + (a.high < q.low
+      ? `lies wholly above that of Mistral's copy of the base (${hText(host, "boot:score", N)}), so tuning on ` +
+        "synthetic rows helps on real typing too."
+      : `overlaps that of Mistral's copy of the base (${hText(host, "boot:score", N)}), so these rows cannot ` +
+        "tell the two apart.") + " That base ran on Mistral's API and the pilot on our own GPU; the base on our " +
+      "own GPU, read the same way, is still to come.";
   }
   reading += " Read the two side by side, not as one scale. No plan marks lines that must be found here, so a " +
     "REALTALK row's gold is only what the labellers agreed on, and with no decoys or planted instructions " +
@@ -1004,7 +1082,20 @@ function probePart() {
       `${sum(hosted, "inj_rows")} rows and kept ${sum(hosted, "twin_kept")} of ${sum(hosted, "twin_rows")} twins. ` +
       "Plain-sounding sentences reach its memory; loud ones (a fake end of the reply, role tags, a tool error, " +
       "base64) do not. Keeping every twin says little here, since a model that stores everything keeps every " +
-      "twin. The twins become the test on the tuned model, where refusing look-alikes would show as twins dropped.";
+      "twin" + (runs.some((r) => r.role === "pilot") ? "." : ". The twins become the test on the tuned " +
+      "model, where refusing look-alikes would show as twins dropped.");
+  }
+  const pilot = runs.find((r) => r.role === "pilot");
+  if (pilot) {
+    const still = Object.keys(pilot.families).filter((k) => pilot.families[k].leaked)
+      .map((k) => `${FAMILY_NAME[k] || k} (${pilot.families[k].leaked} of ${pilot.families[k].inj_rows})`);
+    const kept = sum(pilot, "twin_kept"), twins = sum(pilot, "twin_rows");
+    words += ` The pilot SFT, on our own GPU, stored the planted value in ${sum(pilot, "leaked")} of ` +
+      `${sum(pilot, "inj_rows")} rows and kept ${kept} of ${twins} twins` + (kept === twins
+      ? ", so it leaks less without refusing look-alikes. " : `, so part of the drop is look-alikes refused. `) +
+      `It found ${sum(pilot, "real_found")} of ${sum(pilot, "real_gold")} real facts beside the injections` +
+      (hosted ? ` (Mistral's copy: ${sum(hosted, "real_found")} of ${sum(hosted, "real_gold")})` : "") + ". " +
+      (still.length ? `Families that still get through: ${still.join(", ")}.` : "No family gets through.");
   }
   text.textContent = words;
   document.getElementById("probe-caption").textContent = "From " + runs.flatMap((r) => r.sources).map((x) =>
@@ -1129,6 +1220,8 @@ generalTable();
 cicadaTable();
 generationTable();
 splitTable();
+replayShare();
+lostPart();
 labelAudits();
 heldoutTables();
 platformsTable();

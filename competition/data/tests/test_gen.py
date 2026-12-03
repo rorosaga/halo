@@ -319,6 +319,47 @@ class ExportCutTests(unittest.TestCase):
             ):
                 export.main()
 
+    def test_replay_rows_join_train_as_they_are_with_their_tokens_counted(self):
+        tools = json.dumps([{"type": "function", "function": {"name": "get_weather", "parameters": {}}}])
+        call = [{"id": "c1", "type": "function", "function": {"name": "get_weather", "arguments": "{}"}}]
+        replay = [
+            {
+                "id": "rp-1",
+                "source": "replay",
+                "family": "tool",
+                "prompt": [
+                    {"role": "user", "content": "Weather in Oslo?"},
+                    {"role": "assistant", "content": None, "tool_calls": call},
+                ],
+                "tools": tools,
+            },
+            {
+                "id": "rp-2",
+                "source": "replay",
+                "family": "math",
+                "prompt": [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "4"}],
+                "tools": None,
+            },
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            rows, rp = Path(tmp) / "rows.jsonl", Path(tmp) / "replay.jsonl"
+            row = self._row("hc-one", "User: hello there.")
+            with mock.patch.object(export, "split_of", return_value="train"):
+                rows.write_text(json.dumps(row) + "\n")
+                rp.write_text("".join(json.dumps(r) + "\n" for r in replay))
+                argv = ["export", "--rows", str(rows), "--out-dir", tmp, "--replay", str(rp)]
+                with mock.patch.object(sys, "argv", argv):
+                    export.main()
+            full = {json.loads(x)["id"]: json.loads(x) for x in Path(tmp, "train.jsonl").read_text().splitlines()}
+            sft = {json.loads(x)["id"]: json.loads(x) for x in Path(tmp, "train.sft.jsonl").read_text().splitlines()}
+        self.assertEqual(set(full), {"hc-one", "rp-1", "rp-2"})
+        self.assertEqual(sft["rp-1"], replay[0])
+        self.assertEqual((full["rp-1"]["mode"], full["rp-1"]["split"]), ("replay", "train"))
+        self.assertEqual(
+            full["rp-1"]["n_tokens_row"], sum(round(n / 3.5) for n in (16, len(json.dumps(call)), len(tools)))
+        )
+        self.assertEqual(full["rp-2"]["n_tokens_row"], round(4 / 3.5) + round(1 / 3.5))
+
     def test_each_row_names_its_writer_once_per_model_whatever_the_host(self):
         writers = ["deepseek/deepseek-v4.1-flash-1017", "deepseek-v4-1-flash-1017", "gpt-4.1-mini"]
         rows = []
@@ -384,6 +425,29 @@ class OverflowTests(unittest.TestCase):
             [(next(h for h in llm.PROVIDERS if h in u), m) for u, m in calls],
             [("baseten", "openai/gpt-oss-120b"), ("nebius", "openai/gpt-oss-120b")],
         )
+
+    def test_overflow_skips_a_provider_its_spend_guard_has_stopped(self):
+        reply = json.dumps({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}})
+        calls = []
+
+        def urlopen(req, timeout):
+            calls.append(next(h for h in llm.PROVIDERS if h in req.full_url))
+            if "mistral" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 402, "Payment Required", {}, io.BytesIO())
+            return io.BytesIO(reply.encode())
+
+        keys = {"BASETEN_API_KEY": "k", "MISTRAL_API_KEY": "k", "NEBIUS_API_KEY": "k", "OPENROUTER_API_KEY": "k"}
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(f"{tmp}/stopped.txt").write_text("openrouter\nbaseten\n")
+            with (
+                mock.patch.object(llm.urllib.request, "urlopen", urlopen),
+                mock.patch.dict(os.environ, keys | {llm.STOPPED_HOSTS_VAR: f"{tmp}/stopped.txt"}),
+            ):
+                llm.chat(llm.Ledger(1.0, f"{tmp}/l.jsonl"), *llm.OVERFLOW_ORDER[1], [], max_tokens=5, retries=0)
+                self.assertEqual(calls, ["mistral", "nebius"])
+                Path(f"{tmp}/stopped.txt").write_text("openrouter\nbaseten\nnebius\n")
+                with self.assertRaises(urllib.error.HTTPError):
+                    llm.chat(llm.Ledger(1.0, f"{tmp}/l.jsonl"), *llm.OVERFLOW_ORDER[1], [], max_tokens=5, retries=0)
 
     def test_a_call_baseten_refuses_for_rate_goes_to_openrouter_then_mistral_before_nebius(self):
         reply = json.dumps(

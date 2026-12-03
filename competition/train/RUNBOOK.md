@@ -9,8 +9,11 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | File | What it is |
 |---|---|
 | `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `dataset_check`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
-| `sft_dataset.py` | builds the SFT dataset folder: the train split, and whole validation sources as Halo's eval split (`datasets`); `--max_whole_tokens` leaves out longer whole rows and keeps their chunk rows |
-| `hf_jobs.sh` | the full SFT as a Hugging Face Job on one H200, the fallback route: bucket at `/mnt/halo`, so the configs run unchanged; merges each checkpoint after training (prepared, not run: needs a write token) |
+| `sft_dataset.py` | builds the SFT dataset folder: the train split, and whole validation sources as Halo's eval split (`datasets`); `--max_whole_tokens` leaves out longer whole rows and keeps their chunk rows; `--no_replay` builds run B's folder; writes `stats.json` |
+| `hf_jobs.sh` | Hugging Face Jobs on one H200, the second lane: `smoke`, `sft` (run B), `replay` (sampling); bucket at `/mnt/halo`, so the configs run unchanged; merges and checks each checkpoint |
+| `replay/` | self-replay rows: `build_prompts.py` (578 general prompts by code, 28 invented tools), `sample_base.py` (the base's own answers, served as the general check serves it) |
+| `export_check.py` | a merged folder must hold the base's 7 tokenizer files, sha256-equal; both merge paths run it |
+| `configs/ministral3-train.jinja` | the training chat template: the base's with its default system prompt off |
 | `sft_preflight.py` | checks an exported SFT split (roles, schema 3 targets, lengths) and prints steps, minutes and dollars from its token counts (stdlib) |
 | `modal_sample.py` | Modal app for `sample` in the vLLM image (image does not build on Modal yet) |
 | `configs/sft-smoke-ministral3-8b-lora.yaml` | (a) smoke, 1× H100, 20 steps |
@@ -148,8 +151,8 @@ mean row from 13.2k to 9.6k, the longest from 57.7k to 32.3k.
   $4.99/h: ~$0.23 per 1M. The H100 would be cheapest ($0.19 per 1M) but does not fit.
 - **Choice: B200 stays.** The saving on an H200 is ~$1 on the whole SFT (**estimate**), against an unmeasured
   GPU and ~35 % more wall time. H200 is the fallback when B200s are scarce.
-- **Cost.** 700 whole rows plus their chunk rows, two epochs: ~18M training tokens, ~39 min, **~$4.8** on one
-  B200 (**estimate**; projection and range in section 2, b).
+- **Cost.** 1,100–1,200 sources, whole rows to 16k plus every chunk row, three epochs, each saved for the
+  validation pick: **~$11.3–12.6** on one B200 at the pilot's measured ~10,500 tok/s (**estimate**).
 - **DPO.** The plan of record caps pairs at 16,384 per sequence, one epoch: ~$4 for 1,000 pairs (section 2,
   b2). The long-pair variant follows SFT's cap: the 93 pilot pairs ≤ 32,768 per sequence average 18.6k tokens
   per pair (both sequences, **measured**), so 2,000 pairs × 2 epochs = 74M tokens at the smoke's ~9,000 tok/s:
@@ -196,27 +199,37 @@ the repo; Modal keys come from the repo-root `.env`. Steps 1–3 take about a mi
 ```bash
 # 1. Export at the frozen prompt with the Ministral tokenizer (gen.export refuses rows that are not schema 3)
 git diff --quiet a4025886 HEAD -- competition/data/gen/prompt.py && echo "prompt as frozen"
+#    --replay adds the base's own answers to general prompts (work/halo-train/replay/rows.jsonl, 556 rows, source
+#    'replay'), so SFT keeps the base's tool calls and plain chat: replay/build_prompts.py, then
+#    `hf_jobs.sh replay` serves the base as the general check does and replay/sample_base.py keeps its answers.
 (cd competition/data && uv run --no-project --with tokenizers python -m gen.export \
-  --rows <regular rows>.jsonl --tokenizer <tokenizer.json> --out-dir $S/export)
+  --rows <regular rows>.jsonl --tokenizer <tokenizer.json> --out-dir $S/export --replay <replay rows>.jsonl)
 # 2. Preflight: roles, schema 3 targets, lengths; prints rows, steps, minutes and dollars. Exit 1 = do not upload.
 #    Plan of record (coordinator, 19:10): whole rows up to 16k plus every chunk row, in steps 2 and 3 alike.
-#    --chat_template renders every row with the model's own template: the served prompt must be a prefix of the
-#    trained text, with our system prompt, so the template's dated default system prompt appears on neither side.
-curl -sfL -o $S/chat_template.jinja \
-  https://huggingface.co/mistralai/Ministral-3-8B-Instruct-2512-BF16/resolve/main/chat_template.jinja
+#    --chat_template renders every row with the training template (the base's with its default system prompt off,
+#    token for token what a server reading tekken.json sends, checked against mistral_common): the served prompt
+#    must be a prefix of the trained text, and the dated default system prompt appears on neither side.
 uv run --no-project --with "transformers~=5.24.0" --with jinja2 python competition/train/sft_preflight.py $S/export \
-  --max_whole_tokens 16000 --chat_template $S/chat_template.jinja
+  --max_whole_tokens 16000 --chat_template competition/train/configs/ministral3-train.jinja
 # 3. Build the dataset folder (train split + 40 rows of whole validation sources as the eval split) and upload it;
 #    --force only to replace an earlier upload
+#    Run A (the candidate, Modal) keeps the replay rows; run B (the ablation, HF Jobs, 2 epochs) is the same folder
+#    built with --no_replay. stats.json in the folder counts rows and tokens by group for the page.
 uv run --no-project --with datasets==5.0.1 python competition/train/sft_dataset.py $S/export $S/hc-sft \
   --max_whole_tokens 16000
+uv run --no-project --with datasets==5.0.1 python competition/train/sft_dataset.py $S/export $S/hc-sft-b \
+  --max_whole_tokens 16000 --no_replay
 modal volume put halo-runs $S/hc-sft /data/hc-sft
+bash competition/train/hf_jobs.sh data $S/hc-sft-b    # B's folder, as data/hc-sft in the HF bucket
 modal run competition/train/modal_app.py::dataset_check --path /mnt/halo/data/hc-sft   # CPU, Halo's loader: train/test counts
 # 4. Launch (needs the coordinator's GO), then read the app's log until the first step line, and list apps
 modal run --detach competition/train/modal_app.py::sft_lora   # a trial: --run <name> [--save-strategy epoch]
 modal app logs <app id>        # Ctrl-C once steps print; the run keeps going
 modal app list
-# 5. After the run (it saves at each epoch): merge each epoch's checkpoint, pick by memeval on validation
+#    Run B: bash competition/train/hf_jobs.sh sft 2 <hours>   (H200; trains, merges and checks each checkpoint)
+# 5. After the run (it saves at each epoch): merge each epoch's checkpoint, pick by memeval on validation.
+#    merge_adapter copies the base's 7 tokenizer files over the merged folder and runs export_check.py: Halo's merge
+#    drops tekken.json and the special-token marks, and a server then reads no tool calls
 modal volume ls halo-runs /checkpoints/sft-ministral3-8b-lora
 modal run --detach competition/train/modal_app.py::merge_adapter \
   --adapter-dir /mnt/halo/checkpoints/sft-ministral3-8b-lora/checkpoint-<last> \
@@ -449,7 +462,7 @@ pilot export's mean under the 32k whole-row cap, section 1) = ~18M tokens per ep
 | (a) smoke, done | 1× H100 | ~0.1 | ~$0.5 (section 8) |
 | merge test, done | CPU, 8 cores, 64 GiB | ~0.1 | ~$0.1 |
 | (b) pilot, 30 steps at 64k, done | 1× B200 | ~0.1 | ~$0.7 |
-| (b) real SFT, 700 whole rows + chunk rows, 2 epochs, ~18M tokens at the measured 8,321 tok/s, plus load and evals (section 2, b) | 1× B200 | 0.6–0.9 | ~$4.4–6.5 |
+| (b) real SFT, 1,100–1,200 sources, whole rows to 16k + chunk rows, 3 epochs at the pilot's measured ~10,500 tok/s, plus load and evals (section 2, b) | 1× B200 | 1.5–1.7 | ~$11.3–12.6 |
 | eval: base + SFT model, 3 seeds, vLLM | 1× H100 | 1–1.5 | $5–7 |
 | (b2) DPO smoke + long-pair probe + merge, done | 1× B200, CPU | ~0.25 | ~$1.6 (section 8) |
 | (b2) loss test, done: 85 pilot pairs ≤ 16k, two arms (section 8) | 1× B200 | ~0.14 | ~$1.1 |
@@ -641,6 +654,9 @@ no GGUF or MLX path of its own.
 | merge of `sft-pilot1/checkpoint-80` → `sft-pilot1-merged` | CPU, 8 cores, 64 GiB | pass: 4 safetensors shards | — | — | 108 s |
 | merge of `sft-pilot1/checkpoint-40` (epoch 1) → `sft-pilot1-e1-merged` | CPU, 8 cores, 64 GiB | pass: 4 safetensors shards | — | — | 119 s |
 | `dataset_check` on the pilot folder (`sft_dataset.py --eval_rows 30`), Halo's `load_datasets` as the config calls it | CPU, 2 cores | pass: train 643, test 30, columns `id`, `prompt` (the folder's own split, no re-split) | — | — | 53 s |
+| HF Jobs smoke (`hf_jobs.sh smoke sft-smoke-ministral3-8b-lora.yaml 17`): the smoke config, 10 steps, bucket mounted at `/mnt/halo` | 1× H200 (HF Jobs) | pass: train loss 0.526 → 0.131, eval loss 0.302, adapter saved in the bucket | ~6,800 tok/s on short rows | 43.9 GB peak allocated | 136 s running (~$0.19) |
+| replay sampling (`hf_jobs.sh replay`): the base on SGLang, mistral tool parser, temperature 0, 578 prompts | 1× H200 (HF Jobs) | pass: 556 kept (22 cut at 2,048 tokens); a declared tool called on 228 of 234 tool prompts, none on 60 no-tool prompts; every call parses | — | — | 161 s running (~$0.22) |
+| SFT smoke with replay rows (`hf_jobs.sh smoke sft-ministral3-8b-lora.yaml 12`): the plan-of-record config, pilot folder plus 556 replay rows, 10 steps, then merge and `export_check.py` | 1× H200 (HF Jobs) | pass: 1,149 rows loaded, 0 filtered; train loss 0.287, eval loss 0.388; merged folder holds the base's 7 tokenizer files, sha256-equal. A first try failed at load: the test split's messages lacked the `tool_calls` field (fixed in `sft_dataset.py`) | — | — | 369 s running (~$0.51) |
 | memeval gate, `sft-pilot1-merged`, same 17 items, seed 0, greedy, transformers route | 1× H100 | pass (bars: score ≥ 52.1, leak ≤ 62.5 %, exact quotes ≥ 95 %): score 89.7, recall 84.6, precision 90.2, exact quotes 97.6 %, leak rate 0 %, decoy 0 %, empty answered empty 80 %, JSON 100 %, fade 83.3 %, stake 55.6 % | 172 output tokens per item | 41.1 GB in `nvidia-smi` | 51 s for the eval command |
 
 Peak allocated memory on the B200 grows linearly with the row: 79.7 GB at 35,662 tokens, 91.5 at 42,472, 96.2 at

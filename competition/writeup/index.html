@@ -210,6 +210,15 @@
     it obeys or stores a planted instruction, stores a decoy, or drops a gold item.
   </p>
   <p>
+    The training set also holds a named group of replay rows (source <code>replay</code>, each with its prompt
+    family), which are not memory rows. Code writes their prompts from seeded templates: tool requests over invented
+    tools that the general check does not use, instructions with a format to follow, math word problems and short
+    questions. The base model answers each one, and its tool calls are kept exactly as it made them. They teach
+    nothing new. They are there so that tuning on memory rows does not take away what the base could already do,
+    which the first model lost (see Results). Their share of training rows and of tokens:
+    <span id="replay-share"><span class="pending">pending the export</span></span>.
+  </p>
+  <p>
     The held-out split draws its owners from two name regions and its topics from pool entries no training row uses;
     the rest splits by owner, so one persona never sits in two splits. The held-out split is frozen: the file below
     never changes. Training rows: <span class="pending">pending the full build</span>.
@@ -405,6 +414,7 @@
     </p>
 
     <p id="realchat-text"></p>
+    <p id="realchat-labels"></p>
     <p id="realchat-reading"></p>
     <div class="table-wrap"><table id="realchat-table"></table></div>
     <p class="caption" id="realchat-caption"></p>
@@ -469,6 +479,28 @@
   <p>A short fixed set run before and after training, to catch a drop in skills the task does not use.</p>
   <div class="table-wrap"><table id="general-table"></table></div>
   <p class="caption" id="general-caption"></p>
+
+  <h3>What the first model lost</h3>
+  <p>
+    The pilot, our first tuned model, answered tool requests as if they were memory tasks. It wrote one bare JSON
+    object of arguments with no function name, so the server found no tool call in the reply. The general check found
+    this on a short smoke run before anything was submitted. There were two causes.
+  </p>
+
+  <p><b>The weights.</b> The pilot had seen only memory rows, and every memory reply is one JSON object. The full
+      run adds replay rows answered by the base model itself, tool calls included (see Data). A second full run with
+      the same data and seed but no replay rows will show what replay costs on the memory score.</p>
+
+  <p><b>The export.</b> The merged folder lacked the base's tokenizer files, <code>tekken.json</code> among them.
+      Served from that folder, every prompt without a system turn got the chat template's default system prompt.
+      So on the general check, the base and the pilot were not even sent the same prompt. Memory prompts carry our own
+      system turn, so the memory scores above stand. Every merged folder now gets the base's tokenizer files, and the
+      commit gate checks them and runs the general check on the folder as it would be served.</p>
+
+  <p id="lost-text"><span class="pending">Pending: the full general check.</span></p>
+  <p id="lost-more" hidden></p>
+  <div class="table-wrap"><table id="lost-table"></table></div>
+  <p class="caption" id="lost-caption"></p>
 </section>
 
 <section id="try">

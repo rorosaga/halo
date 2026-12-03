@@ -12,6 +12,8 @@ Without them it falls back to characters / 3.5 (measured English range is 3.52-3
 
 Splits: rows built with --held-out (unseen name regions and unseen topics) form `heldout`; the rest split by a hash
 of the owner's persona into train 85% / validation 5% / test 10%, so one persona never spans two splits.
+`--replay ROWS.jsonl` adds the base model's own answers (competition/train/replay/sample_base.py) to train as they are,
+each with `source`, `family` and `tools`, counted and cut like the memory rows (`mode` "replay").
 """
 
 import argparse
@@ -53,6 +55,13 @@ def writer_of(row):
     """The model that wrote the row's text, one name per model whatever host served it."""
     name = row["meta"].get("renderer", "unknown")
     return "deepseek-v4.1-flash" if name in {m for _, m in DEEPSEEK.values()} else name.rsplit("/", 1)[-1]
+
+
+def replay_tokens(row, count):
+    """Tokens of a replay row: its messages' text and tool calls, and the tool schemas it carries."""
+    parts = [m.get("content") or "" for m in row["prompt"]]
+    parts += [json.dumps(m["tool_calls"], ensure_ascii=False) for m in row["prompt"] if m.get("tool_calls")]
+    return sum(count(p) for p in parts + [row.get("tools") or ""])
 
 
 def _assistant(gold):
@@ -131,6 +140,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rows", nargs="+", required=True)
     ap.add_argument("--tokenizer")
+    ap.add_argument("--replay", help="replay rows to add to train as they are (source, family, prompt, tools)")
     ap.add_argument("--out-dir", required=True)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -194,6 +204,29 @@ def main():
                     s["over_sft_cap"] += not sft_ok
                     s["empty_targets"] += not (r["gold"]["facts"] or r["gold"]["notes"])
                     s["buckets"][r["bucket"]] = s["buckets"].get(r["bucket"], 0) + 1
+        if args.replay:
+            if "train" not in files:
+                raise ValueError("--replay needs memory rows in train to sit beside")
+            s = stats["train"].setdefault("replay", {"rows": 0, "over_sft_cap": 0, "families": {}})
+            with open(args.replay) as f:
+                for line in f:
+                    if not line.strip():
+                        continue
+                    src = json.loads(line)
+                    slim = {k: src[k] for k in ("id", "source", "family", "prompt", "tools")}
+                    r = slim | {
+                        "split": "train",
+                        "mode": "replay",
+                        "n_tokens_row": replay_tokens(src, count),
+                        "token_count_method": how,
+                    }
+                    files["train"][0].write(json.dumps(r, ensure_ascii=False) + "\n")
+                    sft_ok = r["n_tokens_row"] <= MAX_SFT_TOKENS
+                    if sft_ok:
+                        files["train"][1].write(json.dumps(slim, ensure_ascii=False) + "\n")
+                    s["rows"] += 1
+                    s["over_sft_cap"] += not sft_ok
+                    s["families"][r["family"]] = s["families"].get(r["family"], 0) + 1
     logger.info(json.dumps({"token_count_method": how, "splits": stats}, indent=1))
 
 

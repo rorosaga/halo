@@ -1,5 +1,5 @@
 # Real SFT: LoRA on Ministral 3 8B, one B200 (180 GB), on halo-data's train split (whole rows up to 36k tokens plus
-# chunk rows). ~1,000 rows at 16 per step is ~62 steps per epoch, ~124 in all (RUNBOOK section 3).
+# chunk rows). ~1,000 rows at 16 per step is ~62 steps per epoch, ~186 in all (RUNBOOK section 3).
 # The dataset is the folder sft_dataset.py writes: train = the train split, test = whole validation sources, so the
 # eval loss reads sources and personas the run never trains on. No test_size: Halo keeps the folder's own split.
 # Launch (inside the image): halo launch sft /opt/hc/configs/sft-ministral3-8b-lora.yaml -n 1
@@ -12,6 +12,7 @@ use_liger_kernel: false
 dataset:
 - /mnt/halo/data/hc-sft
 conversation_field: prompt              # halo-data rows carry the whole conversation here
+tools_field: tools                      # replay rows' tool schemas (JSON text); null on memory rows
 
 # --- LoRA ---
 use_peft: true
@@ -22,7 +23,7 @@ lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|
 
 # --- Training ---
 seed: 42
-num_train_epochs: 2.0
+num_train_epochs: 3.0                 # each epoch saved; validation picks among the three
 per_device_train_batch_size: 1        # rows are long: one per step, the effective batch comes from accumulation
 per_device_eval_batch_size: 1
 gradient_accumulation_steps: 16
@@ -55,5 +56,9 @@ report_to: none
 enable_efficiency_metrics: true      # logs tokens/s and peak allocated memory per step
 dataloader_num_workers: 2
 
-# --- Chat template ---
+# --- Chat template. The base's own with its default system prompt off: replay rows carry no system turn and render
+# as a server reading tekken.json sends them (token for token, checked against mistral_common); memory rows carry
+# our system prompt and render the same under both. The merge puts the base's own files back. ---
+chat_template: /opt/hc/configs/ministral3-train.jinja
+force_chat_template: true
 assistant_message_template: "[/INST]"

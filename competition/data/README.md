@@ -30,7 +30,7 @@ uv run --no-project --with tokenizers python -m gen.export --rows /tmp/rows.json
     --tokenizer /tmp/tokenizer.json --out-dir /tmp/export
 ```
 
-`--keep N` stops starting new seeds once N rows are kept, so a split stops at a row count rather than a seed count; `--n` caps the seeds tried. `--hosts openrouter:8,baseten:2,nebius:4` gives each DeepSeek host its own number of rows in flight, filled in that order, so the three hosts serve at once; a call a host refuses for rate, credit or a missing backend still moves to the next host.
+`--keep N` stops starting new seeds once N rows are kept, so a split stops at a row count rather than a seed count; `--n` caps the seeds tried. `--hosts openrouter:8,baseten:2,nebius:4` gives each DeepSeek host its own number of rows in flight, filled in that order, so the three hosts serve at once; a call a host refuses for rate, credit or a missing backend still moves to the next host. A spend guard that stops a host writes its name to a file, one name a line. When `HC_STOPPED_HOSTS` names that file, a listed host takes no moved call, and a call with no host left fails.
 
 `python -m gen.teacher --items ITEMS.jsonl --out OUT/replies_seed0.jsonl` runs the labelling stages alone, with nothing planned, on rows in memeval's format and writes memeval replies, so the eval can score the labels the model learns from.
 
@@ -38,7 +38,7 @@ uv run --no-project --with tokenizers python -m gen.export --rows /tmp/rows.json
 
 `--budget` is a hard stop in dollars, counted from each response's token usage at the prices in `gen/llm.py`, cached input and Nebius's 21 percent VAT included. Each run writes a ledger of every call next to its output and an errors file with the traceback of any item that failed.
 
-`gen/export.py` counts tokens with Ministral 3's `tokenizer.json`, assigns the length bucket (`xs` under 4k, `s` to 16k, `m` to 32k, `l` above), and writes two files per split: `<split>.jsonl` with the full row and gold, and `<split>.sft.jsonl` with `{id, prompt}` only for Halo's SFT loader. It leaves out of the SFT file any row over 36,000 tokens, counted over the system prompt, input and target, because Halo's SFT loader drops rows over `max_length` (36,864 in the SFT config); a longer source trains through its chunk rows. It rebuilds every prompt from `gen/prompt.py`, so a re-export always carries the current prompt and field order.
+`gen/export.py` counts tokens with Ministral 3's `tokenizer.json`, assigns the length bucket (`xs` under 4k, `s` to 16k, `m` to 32k, `l` above), and writes two files per split: `<split>.jsonl` with the full row and gold, and `<split>.sft.jsonl` with `{id, prompt}` only for Halo's SFT loader. It leaves out of the SFT file any row over 36,000 tokens, counted over the system prompt, input and target, because Halo's SFT loader drops rows over `max_length` (36,864 in the SFT config); a longer source trains through its chunk rows. It rebuilds every prompt from `gen/prompt.py`, so a re-export always carries the current prompt and field order. `--replay ROWS.jsonl` adds the base model's own answers from `competition/train/replay/sample_base.py` to train as they are, each with its `source`, `family` and `tools`. Their tokens count the messages, tool calls and tool schemas, and the same 36,000 cut applies.
 
 ## Long sources in parts
 
