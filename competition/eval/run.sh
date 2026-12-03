@@ -9,7 +9,7 @@
 #   OUT    where replies and report.json go, outside the checkout (default: $HALO_SCRATCH or $TMPDIR, /memeval/<model>)
 #
 # Labels written into report.json: MEMEVAL_LABEL (display name), MEMEVAL_ROLE (base | base-fewshot | tuned | hosted).
-# Settings: SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0), MAX_TOKENS (4096), CONTEXT (65536), PORT (30000),
+# Settings: MEMEVAL_MODE (whole | chunked: long inputs read in parts of about 10k tokens), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (4096), CONTEXT (65536), PORT (30000),
 # MEMEVAL_BACKEND (auto | url | sglang | docker | transformers), BATCH_TOKENS (131072, transformers only).
 #   url           an OpenAI-compatible server already running: MEMEVAL_BASE_URL, MEMEVAL_MODEL, and
 #                 MEMEVAL_API_KEY_ENV naming the variable that holds its key, if it needs one
@@ -33,7 +33,7 @@ OUT=${3:-${HALO_SCRATCH:-${TMPDIR:-/tmp}}/memeval/$(basename "$MODEL")}
 OUT=$("$PY" -c "import os,sys; print(os.path.abspath(sys.argv[1]))" "$OUT")
 case "$OUT/" in "$REPO"/*) echo "OUT ($OUT) is inside the checkout; write outside it" >&2; exit 2 ;; esac
 SEEDS=${SEEDS:-0 1 2}
-TEMPERATURE=${TEMPERATURE:-0}
+TEMPERATURE=${TEMPERATURE:-0.05}
 MAX_TOKENS=${MAX_TOKENS:-4096}
 CONTEXT=${CONTEXT:-65536}
 PORT=${PORT:-30000}
@@ -111,5 +111,5 @@ labels=(--served "$served")
 
 # shellcheck disable=SC2086
 "$PY" -m memeval run --items "$ITEMS" "${target[@]}" "${labels[@]}" --seeds $SEEDS \
-  --temperature "$TEMPERATURE" --max-tokens "$MAX_TOKENS" --limit "${LIMIT:-0}" --out "$OUT"
+  --temperature "$TEMPERATURE" --max-tokens "$MAX_TOKENS" --limit "${LIMIT:-0}" --mode "${MEMEVAL_MODE:-whole}" --out "$OUT"
 echo "report: $OUT/report.json" >&2

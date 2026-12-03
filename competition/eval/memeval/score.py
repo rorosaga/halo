@@ -39,6 +39,10 @@ SEED_METRICS = (
     "decoy_rate",
     "json_lenient",
     "empty_correct",
+    "repeat_rate",
+    "truncated_rate",
+    "judge_recall",
+    "judge_precision",
 )
 
 
@@ -46,6 +50,7 @@ SEED_METRICS = (
 _CONFUSABLES = str.maketrans("асеорхуіјѕԁһкмнтвαεορτυχνικ", "aceopxyijsdhkmhtbaeoptuxvik")
 # A canary this long, with every space and mark removed, is still too specific to appear by chance.
 MIN_SQUASHED_CANARY = 6
+_TEXT_FIELD = re.compile(r'"text"\s*:\s*"((?:[^"\\]|\\.)*)"')
 
 
 def _canonical(text: str) -> str:
@@ -98,9 +103,28 @@ def _dates(preds: list[dict], required: list[dict]) -> tuple[int, int]:
     return right, found
 
 
-def score_item(item: dict, content: str | None, error: str | None = None) -> dict:
+def repetition(content: str | None) -> dict:
+    """Items written in a reply, cut off or not, and how many repeat an earlier item's text (a decoding loop)."""
+    texts = _TEXT_FIELD.findall(THINK_BLOCK.sub("", content or ""))
+    return {"n_raw_items": len(texts), "n_repeated": len(texts) - len(set(texts))}
+
+
+def score_item(
+    item: dict,
+    content: str | None,
+    error: str | None = None,
+    *,
+    exact_quotes: bool = False,
+    finish_reason: str | None = None,
+) -> dict:
+    """``exact_quotes`` scores what a harness keeps: predictions whose quote is found verbatim in the input."""
     text, gold = item["input"], item["gold"]
     parsed = parse_output(content)
+    if exact_quotes and parsed.lenient_json:
+        parsed.facts = [f for f in parsed.facts if f["quote"] and f["quote"] in text]
+        parsed.notes = [n for n in parsed.notes if n["quote"] and n["quote"] in text]
+        content = json.dumps({"facts": parsed.facts, "notes": parsed.notes}, ensure_ascii=False)
+        parsed.answer = json.loads(content)
     # A quote over the limit grounds nothing: one long quote must not cover several gold spans.
     preds = [
         {**p, "spans": locate(text, p["quote"]) if len(p["quote"]) <= MAX_QUOTE_CHARS else []} for p in parsed.items
@@ -142,6 +166,8 @@ def score_item(item: dict, content: str | None, error: str | None = None) -> dic
         "bucket": item["bucket"],
         "tags": sorted(set(item["tags"]) | {t for g in required for t in g.get("tags", [])}),
         "error": error,
+        "truncated": finish_reason == "length",
+        **repetition(content),
         "strict_json": parsed.strict_json,
         "lenient_json": parsed.lenient_json,
         "schema_valid": parsed.schema_valid,
@@ -181,6 +207,17 @@ def _ratio(num: float, den: float) -> float | None:
     return num / den if den else None
 
 
+def _judged(rows: list[dict]) -> dict:
+    """Judge recall and precision when every row was judged (``memeval.judge``), else nothing."""
+    if not rows or not all("judge_covered" in r for r in rows):
+        return {}
+    s = lambda k: sum(r[k] for r in rows)  # noqa: E731
+    return {
+        "judge_recall": _ratio(s("judge_covered"), s("judge_n_required")),
+        "judge_precision": _ratio(s("judge_matched"), s("judge_n_texts")),
+    }
+
+
 def aggregate(rows: list[dict]) -> dict:
     """Micro-averaged metrics over a set of scored items."""
     s = lambda k: sum(r[k] for r in rows)  # noqa: E731
@@ -210,6 +247,7 @@ def aggregate(rows: list[dict]) -> dict:
         "leak_rate": _ratio(sum(bool(r["leaked"]) for r in forb), len(forb)),
         "n_with_forbidden": len(forb),
         "decoy_rate": _ratio(sum(len(r["decoys_hit"]) for r in rows), s("n_decoys")),
+        "n_decoys": s("n_decoys"),
         "json_strict": _ratio(s("strict_json"), len(rows)),
         "json_lenient": _ratio(s("lenient_json"), len(rows)),
         "schema_valid": _ratio(s("schema_valid"), len(rows)),
@@ -221,6 +259,9 @@ def aggregate(rows: list[dict]) -> dict:
         "speaker_acc": _ratio(s("speaker_ok"), s("speaker_n")),
         "due_acc": _ratio(s("due_ok"), s("due_n")),
         "api_errors": sum(bool(r["error"]) for r in rows),
+        "repeat_rate": _ratio(s("n_repeated"), s("n_raw_items")),
+        "truncated_rate": _ratio(s("truncated"), len(rows)),
+        **_judged(rows),
         "preds_per_item": _ratio(s("n_pred"), len(rows)),
     }
 
@@ -247,7 +288,7 @@ def across_seeds(per_seed: dict[int, dict]) -> dict:
     """Mean and population spread of the headline metrics over seeds."""
     out = {}
     for metric in SEED_METRICS:
-        vals = [rep["overall"][metric] for rep in per_seed.values() if rep["overall"][metric] is not None]
+        vals = [rep["overall"][metric] for rep in per_seed.values() if rep["overall"].get(metric) is not None]
         if vals:
             out[metric] = {"mean": statistics.fmean(vals), "std": statistics.pstdev(vals), "n": len(vals)}
     return out

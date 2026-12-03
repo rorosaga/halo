@@ -10,8 +10,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from memeval import pools  # noqa: E402
+from memeval import locomo, native, pools  # noqa: E402
 from memeval import prompt as prompt_module  # noqa: E402
+from memeval.chunked import part_bounds  # noqa: E402
 from memeval.generate import build_item, write_items  # noqa: E402
 from memeval.items import length_bucket, load_items, normalize  # noqa: E402
 from memeval.match import (  # noqa: E402
@@ -25,7 +26,7 @@ from memeval.match import (  # noqa: E402
     statement_ok,
 )
 from memeval.prompt import build_messages  # noqa: E402
-from memeval.runner import Budget, generate_replies  # noqa: E402
+from memeval.runner import Budget, generate_replies, score_replies  # noqa: E402
 from memeval.schema import parse_output  # noqa: E402
 from memeval.score import across_seeds, aggregate, breakdown, score_item  # noqa: E402
 
@@ -523,6 +524,206 @@ class RunnerTests(unittest.TestCase):
             generate_replies(items, fake, 0, out, **kwargs)
             self.assertEqual(fake.calls, [len(items), 0])
             self.assertEqual(len(out.read_text().splitlines()), len(items))
+
+
+class _ChunkFake:
+    """Answers each part with one fact quoting the part's first line, one repeat of it, and one invented quote."""
+
+    model = "fake"
+
+    def __init__(self):
+        self.prompts = []
+
+    def complete(self, messages, **params):
+        user = messages[-1]["content"]
+        self.prompts.append(user)
+        body = user.split(">\n", 1)[1].split("\n</source>", 1)[0]
+        line = next(ln for ln in body.splitlines() if ln.strip())[:60]
+        facts = [F("Petra Haldane said this.", line), F("Petra Haldane said it again.", line)]
+        content = reply(facts + [F("Petra Haldane made this up.", "words that are not in the input")])
+        return {"content": content, "usage": {"prompt_tokens": 1, "completion_tokens": 1}, "error": None}
+
+
+class ChunkedTests(unittest.TestCase):
+    def _long_item(self):
+        item = dict(ITEMS["smoke-01"])
+        paragraphs = [f"Paragraph {i}: Petra Haldane wrote line {i} of a long thread." for i in range(1200)]
+        item["input"] = "\n\n".join(paragraphs)
+        return item
+
+    def _run(self, items, client):
+        with tempfile.TemporaryDirectory() as tmp:
+            return generate_replies(
+                items,
+                client,
+                0,
+                Path(tmp) / "replies_seed0.jsonl",
+                temperature=0,
+                top_p=1,
+                max_tokens=8,
+                json_mode=False,
+                concurrency=2,
+                budget=Budget(None, None, None),
+                chunked=True,
+            )
+
+    def test_parts_carry_earlier_quotes_and_the_merge_keeps_verbatim_unique_quotes(self):
+        item = self._long_item()
+        n_parts = len(part_bounds(item))
+        self.assertGreater(n_parts, 1)
+        fake = _ChunkFake()
+        (row,) = self._run([item], fake)
+        self.assertEqual(len(fake.prompts), n_parts)
+        self.assertIn(f'part="2/{n_parts}"', fake.prompts[1])
+        self.assertIn(json.dumps(["Paragraph 0: Petra Haldane wrote line 0 of a long thread."]), fake.prompts[1])
+        merged = json.loads(row["content"])
+        self.assertEqual(len(merged["facts"]), n_parts)
+        self.assertTrue(all(f["quote"] in item["input"] for f in merged["facts"]))
+        self.assertEqual(len(row["parts"]), n_parts)
+
+    def test_a_short_input_gets_the_whole_input_prompt(self):
+        fake = _ChunkFake()
+        self._run([ITEMS["smoke-01"]], fake)
+        self.assertEqual(fake.prompts, [build_messages(ITEMS["smoke-01"])[1]["content"]])
+
+    def test_exact_quotes_drops_a_paraphrased_quote(self):
+        item = ITEMS["smoke-01"]
+        quote = "I'm a hospital pharmacist"
+        self.assertIn(quote, item["input"])
+        content = reply(
+            [F("Petra Haldane is a hospital pharmacist.", quote), F("Petra Haldane is tired.", "I am so tired")]
+        )
+        loose, exact = score_item(item, content), score_item(item, content, exact_quotes=True)
+        self.assertEqual((loose["n_pred"], exact["n_pred"]), (2, 1))
+
+
+_LOCOMO_SAMPLE = {  # invented, in LoCoMo's layout
+    "sample_id": "conv-x",
+    "conversation": {
+        "speaker_a": "Ana",
+        "speaker_b": "Ben",
+        "session_1_date_time": "1:56 pm on 8 May, 2023",
+        "session_1": [
+            {"speaker": "Ana", "dia_id": "D1:1", "text": "I started a pottery class last week."},
+            {"speaker": "Ben", "dia_id": "D1:2", "text": "Nice! I moved to Lisbon in March."},
+        ],
+        "session_2_date_time": "9:00 am on 2 June, 2023",
+        "session_2": [{"speaker": "Ana", "dia_id": "D2:1", "text": "The weather is lovely today."}],
+    },
+    "observation": {
+        "session_1_observation": {
+            "Ana": [["Ana started a pottery class.", "D1:1"]],
+            "Ben": [["Ben moved to Lisbon in March.", "D1:2"]],
+        },
+        "session_2_observation": {"Ana": [], "Ben": []},
+    },
+}
+
+
+class LocomoTests(unittest.TestCase):
+    def test_render_keeps_turn_spans_and_the_last_session_date(self):
+        item, spans, gold = locomo.render(_LOCOMO_SAMPLE)
+        self.assertEqual((item["date"], item["owner"], item["kind"]), ("2023-06-02", "Ana", "human_chat"))
+        start, end = spans["D1:2"]
+        self.assertEqual(item["input"][start:end], "Ben: Nice! I moved to Lisbon in March.")
+        self.assertEqual([g["turns"] for g in gold], [["D1:1"], ["D1:2"]])
+
+    def test_quotes_count_by_the_turn_they_land_in(self):
+        sample = locomo.render(_LOCOMO_SAMPLE)
+        content = reply(
+            [
+                F("Ana takes a pottery class.", "I started a pottery class", speaker="Ana"),
+                F("The weather is lovely.", "The weather is lovely today.", speaker="Ana"),
+                F("Ben likes Porto.", "I love Porto", speaker="Ben"),
+            ]
+        )
+        row = locomo.score(sample, content)
+        self.assertEqual(
+            (row["n_pred"], row["quote_found"], row["quote_in_evidence"], row["gold_turn_hit"]), (3, 2, 1, 1)
+        )
+        totals = locomo.aggregate([row])
+        self.assertEqual((totals["evidence_turn_recall_owner"], totals["evidence_turn_recall_other"]), (1.0, 0.0))
+
+
+class KeyFoldingTests(unittest.TestCase):
+    def test_letters_without_a_decomposed_accent_fold_plain(self):
+        self.assertTrue(keys_present("Corentin flies to Tromsø on Friday.", ["Tromso"]))
+        self.assertTrue(keys_present("She moved to Aarhus near the Østerbro.", ["Osterbro"]))
+
+    def test_a_function_word_inside_a_key_may_change(self):
+        self.assertTrue(keys_present("Nyokabi stopped adding sugar to her coffee.", ["sugar in coffee"]))
+        self.assertFalse(keys_present("Nyokabi stopped adding sugar to her tea.", ["sugar in coffee"]))
+        self.assertFalse(keys_present("The Draphamo board met.", ["Draphamo Collective"]))
+
+
+class _FakeJudge:
+    model = "judge"
+
+    def __init__(self, verdict):
+        self.verdict, self.seen = verdict, []
+
+    def complete(self, messages, **params):
+        self.seen.append(messages[-1]["content"])
+        return {"content": json.dumps(self.verdict), "usage": {}, "error": None}
+
+
+class RepetitionAndJudgeTests(unittest.TestCase):
+    def test_a_looping_reply_counts_its_repeats_even_when_cut_off(self):
+        item = ITEMS["smoke-01"]
+        loop = '{"facts": [' + ", ".join(['{"quote": "x", "text": "Petra Haldane likes tea."}'] * 5)
+        row = score_item(item, loop, finish_reason="length")
+        self.assertEqual((row["n_raw_items"], row["n_repeated"], row["truncated"]), (5, 4, True))
+        totals = aggregate([row])
+        self.assertEqual((totals["repeat_rate"], totals["truncated_rate"]), (0.8, 1.0))
+
+    def test_judge_counts_only_required_gold_for_recall(self):
+        item = ITEMS["smoke-01"]
+        n_required = len(item["gold"]["facts"]) + len(item["gold"]["notes"])
+        texts = [F("Petra Haldane is a hospital pharmacist.", ""), F("Petra Haldane eats late.", "")]
+        content = reply(texts)
+        judge = _FakeJudge({"covered": [0, n_required, 999], "matched": [1, 7]})
+        (row,) = score_replies([item], [{"id": item["id"], "content": content, "error": None}], judge=judge)
+        self.assertEqual((row["judge_covered"], row["judge_n_required"]), (1, n_required))
+        self.assertEqual((row["judge_matched"], row["judge_n_texts"]), (1, 2))
+        self.assertIn("Petra Haldane eats late.", judge.seen[0])
+        self.assertEqual(aggregate([row])["judge_precision"], 0.5)
+
+
+class NativeReaderTests(unittest.TestCase):
+    def test_memreader_add_memory_from_raw_text_and_from_parsed_calls(self):
+        call = {"name": "add_memory", "arguments": {"memory_list": [{"value": "Ana keeps bees."}], "summary": ""}}
+        raw = {"content": "<think>add_memory maybe</think><tool_call>" + json.dumps(call) + "</tool_call>"}
+        parsed = {"content": "", "tool_calls": [{"function": {**call, "arguments": json.dumps(call["arguments"])}}]}
+        ignore = {"content": '<tool_call>{"name": "ignore_memory", "arguments": {"reason": "chat"}}</tool_call>'}
+        merged = native.MemReaderReader().merge({}, [], [raw, parsed, ignore])
+        self.assertEqual(
+            merged, {"facts": [{"quote": "", "text": "Ana keeps bees.", "speaker": "", "kind": "fact"}], "notes": []}
+        )
+
+    def test_hymemory_maps_intentions_to_dated_notes(self):
+        answer = {
+            "memory": [{"content": "Ana keeps bees.", "owner": "user"}],
+            "intentions": [
+                {"content": "Ana will renew her lease.", "valid_until": "2026-12-05"},
+                {"content": "Ana may travel.", "valid_until": "soon"},
+            ],
+        }
+        part = {"content": "Here you go:\n```json\n" + json.dumps(answer) + "\n```"}
+        merged = object.__new__(native.HyMemoryReader).merge({}, [], [part])
+        self.assertEqual([f["text"] for f in merged["facts"]], ["Ana keeps bees."])
+        self.assertEqual(
+            [(n["text"], n["due"]) for n in merged["notes"]],
+            [("Ana will renew her lease.", "2026-12-05"), ("Ana may travel.", None)],
+        )
+
+    def test_hymemory_prompt_fills_the_template(self):
+        reader = object.__new__(native.HyMemoryReader)
+        reader.system, reader.template = "SYSTEM", "{last_messages}|{content}|{memory_at}|{current_date}"
+        item = ITEMS["smoke-01"]
+        (_, user) = reader.messages(item, [(0, 20)], 0, [])
+        self.assertTrue(user["content"].startswith("(none)|["))
+        self.assertTrue(user["content"].endswith(f"|{item['date']}|{item['date']}"))
+        self.assertIn(json.dumps(item["input"][:20], ensure_ascii=False), user["content"])
 
 
 class PromptTests(unittest.TestCase):

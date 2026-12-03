@@ -22,8 +22,8 @@ STOPWORDS = frozenset(
 
 
 def fold(text: str) -> str:
-    """Lowercase, strip accents and punctuation, collapse whitespace."""
-    text = unicodedata.normalize("NFKD", text)
+    """Lowercase, strip accents (and write ø, æ, ß, ł, đ, œ plain) and punctuation, collapse whitespace."""
+    text = unicodedata.normalize("NFKD", text).translate(_LETTERS)
     text = "".join(c for c in text if not unicodedata.combining(c)).lower()
     text = re.sub(r"[^\w\s]", " ", text)
     return " ".join(text.split())
@@ -43,6 +43,10 @@ _PLAIN = str.maketrans(
         "\u00a0": " ",
         "\u202f": " ",
     }
+)
+# Letters NFKD does not split into a base letter and an accent.
+_LETTERS = str.maketrans(
+    {"ø": "o", "Ø": "O", "æ": "ae", "Æ": "Ae", "ß": "ss", "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "œ": "oe", "Œ": "Oe"}
 )
 _INFLECTIONS = ("ists", "ings", "ers", "ist", "ing", "ion", "ed", "er", "es", "al", "y", "s", "e")
 _NUMBER_SUFFIX = re.compile(r"^(\d+)(?:st|nd|rd|th|am|pm|s|h)$")
@@ -120,11 +124,18 @@ def _same_word(text_word: str, key_word: str) -> bool:
 
 
 def _has_phrase(folded_text: str, phrase: str) -> bool:
-    """Whole-word match of a folded phrase; each word may differ by an inflection (plural, -er, -ing, -ist)."""
+    """Whole-word match of a folded phrase; each word may differ by an inflection (plural, -er, -ing, -ist).
+
+    A phrase with a function word inside ("sugar in coffee") also matches when each of its other words is in the
+    text, so "sugar to her coffee" states it; a phrase of content words only ("Draphamo Collective") stays whole.
+    """
     want, words = fold(phrase).split(), folded_text.split()
     if not want:
         return False
-    return any(all(_same_word(words[i + j], w) for j, w in enumerate(want)) for i in range(len(words) - len(want) + 1))
+    if any(all(_same_word(words[i + j], w) for j, w in enumerate(want)) for i in range(len(words) - len(want) + 1)):
+        return True
+    content = [w for w in want if w not in STOPWORDS]
+    return len(content) < len(want) and bool(content) and all(any(_same_word(t, w) for t in words) for w in content)
 
 
 def keys_present(pred_text: str, keys: list[str]) -> bool:

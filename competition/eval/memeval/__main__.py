@@ -4,8 +4,10 @@ From the repository root, with PYTHONPATH=competition/eval:
   python -m memeval run      --items competition/eval/items/smoke.jsonl --base-url http://localhost:8000/v1 \\
                              --model policy --seeds 0 1 2 --out /tmp/memeval/policy
   python -m memeval run      --items ITEMS --model mistralai/Ministral-3-8B-Instruct-2512-BF16 --local --out OUT
+  python -m memeval run      ... --mode chunked     long inputs read in parts of about 10k tokens, merged by code
   python -m memeval score    --items ITEMS --replies OUT/replies_seed0.jsonl
   python -m memeval validate competition/eval/items/smoke.jsonl
+  python -m memeval locomo   --data PATH/locomo10.json --base-url URL --model NAME --out OUT [--judge-model M]
   python -m memeval generate --split fresh --seed 7 --n 120 --out /tmp/memeval/fresh_seed7.jsonl
 """
 
@@ -16,8 +18,9 @@ from pathlib import Path
 
 from memeval.generate import write_items
 from memeval.items import load_items
+from memeval.locomo import run_locomo
 from memeval.report import format_comparison, format_report
-from memeval.runner import run, score_replies
+from memeval.runner import build_judge, load_env_file, run, score_replies
 from memeval.score import across_seeds, breakdown
 
 
@@ -40,10 +43,20 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--top-p", type=float, default=1.0)
     r.add_argument("--max-tokens", type=int, default=4096)
     r.add_argument("--json-mode", action="store_true", help="send response_format=json_object")
+    r.add_argument("--mode", choices=("whole", "chunked"), default="whole", help="chunked: read long inputs in parts")
+    r.add_argument("--native", choices=("memreader", "hymemory"), default=None, help="another writer's own prompt")
+    r.add_argument(
+        "--exact-quotes", action="store_true", help="score only predictions quoted verbatim (chunked: always)"
+    )
     r.add_argument("--few-shot", default=None, help="rows whose input and gold reply go in as earlier turns")
     r.add_argument("--label", default=None, help="short display name in reports (default: the model's last path part)")
     r.add_argument("--role", default=None, choices=("base", "base-fewshot", "tuned", "hosted"))
     r.add_argument("--served", default=None, help="how the model ran, e.g. 'own GPU, SGLang 0.5.22, H100'")
+    r.add_argument(
+        "--judge-model", default=None, help="content judge (pin one model across runs), e.g. openai/gpt-5.4-mini"
+    )
+    r.add_argument("--judge-base-url", default="https://openrouter.ai/api/v1")
+    r.add_argument("--judge-api-key-env", default=None)
     r.add_argument("--extra-body", default=None, help="JSON merged into each request, e.g. provider routing")
     r.add_argument("--concurrency", type=int, default=8)
     r.add_argument("--timeout", type=float, default=600.0)
@@ -56,6 +69,15 @@ def _parser() -> argparse.ArgumentParser:
     s = sub.add_parser("score", help="score saved replies")
     s.add_argument("--items", required=True)
     s.add_argument("--replies", required=True, nargs="+", help="one replies_seed*.jsonl per seed")
+    s.add_argument(
+        "--judge-model", default=None, help="content judge (pin one model across runs), e.g. openai/gpt-5.4-mini"
+    )
+    s.add_argument("--judge-base-url", default="https://openrouter.ai/api/v1")
+    s.add_argument("--judge-api-key-env", default=None)
+    s.add_argument("--env-file", default=None)
+    s.add_argument("--timeout", type=float, default=600.0)
+    s.add_argument("--concurrency", type=int, default=8)
+    s.add_argument("--exact-quotes", action="store_true", help="score only predictions quoted verbatim")
     s.add_argument("--out", default=None)
 
     v = sub.add_parser("validate", help="check that items are well formed")
@@ -63,6 +85,31 @@ def _parser() -> argparse.ArgumentParser:
 
     c = sub.add_parser("compare", help="one table across several report.json files")
     c.add_argument("reports", nargs="+")
+
+    lo = sub.add_parser("locomo", help="LoCoMo observations: run a model over a local locomo10.json and score it")
+    lo.add_argument("--data", required=True, help="path of locomo10.json (CC BY-NC; keep it out of the repo)")
+    lo.add_argument("--base-url", default=None)
+    lo.add_argument("--local", action="store_true")
+    lo.add_argument("--batch-tokens", type=int, default=131072)
+    lo.add_argument("--model", required=True)
+    lo.add_argument("--api-key-env", default=None)
+    lo.add_argument("--env-file", default=None)
+    lo.add_argument("--mode", choices=("whole", "chunked"), default="whole")
+    lo.add_argument("--seeds", type=int, nargs="+", default=[0])
+    lo.add_argument("--temperature", type=float, default=0.0)
+    lo.add_argument("--top-p", type=float, default=1.0)
+    lo.add_argument("--max-tokens", type=int, default=8192)
+    lo.add_argument("--concurrency", type=int, default=8)
+    lo.add_argument("--timeout", type=float, default=600.0)
+    lo.add_argument("--limit", type=int, default=0, help="the first N conversations")
+    lo.add_argument(
+        "--judge-model", default=None, help="content judge (pin one model across runs), e.g. openai/gpt-5.4-mini"
+    )
+    lo.add_argument("--judge-base-url", default="https://openrouter.ai/api/v1")
+    lo.add_argument("--judge-api-key-env", default=None)
+    lo.add_argument("--price-in", type=float, default=None)
+    lo.add_argument("--price-out", type=float, default=None)
+    lo.add_argument("--out", required=True)
 
     g = sub.add_parser("generate", help="write fresh items from the seeded template generator")
     g.add_argument("--split", choices=("eval", "fresh", "train"), default="fresh")
@@ -79,11 +126,18 @@ def main(argv=None) -> int:
         print(format_report(run(args)))
     elif args.cmd == "score":
         items = load_items(args.items)
+        if args.env_file:
+            load_env_file(args.env_file)
+        judge = build_judge(args)
         per_seed = {}
         for i, path in enumerate(args.replies):
             lines = Path(path).read_text(encoding="utf-8").splitlines()
             replies = [json.loads(line) for line in lines if line.strip()]
-            per_seed[replies[0].get("seed", i) if replies else i] = breakdown(score_replies(items, replies))
+            per_seed[replies[0].get("seed", i) if replies else i] = breakdown(
+                score_replies(
+                    items, replies, exact_quotes=args.exact_quotes, judge=judge, concurrency=args.concurrency
+                )
+            )
         report = {
             "items": args.items,
             "n_items": len(items),
@@ -99,6 +153,8 @@ def main(argv=None) -> int:
             print(f"{path}: {len(items)} items OK")
     elif args.cmd == "compare":
         print(format_comparison([json.loads(Path(p).read_text()) for p in args.reports]))
+    elif args.cmd == "locomo":
+        print(json.dumps(run_locomo(args)["per_seed"], indent=2))
     elif args.cmd == "generate":
         n = write_items(args.out, split=args.split, seed=args.seed, n=args.n, buckets=tuple(args.buckets))
         print(f"wrote {n} items to {args.out}")

@@ -6,12 +6,16 @@ import os
 import subprocess
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from memeval.chunked import ask_chunked, part_bounds
 from memeval.client import ChatClient
 from memeval.items import load_items
+from memeval.judge import JUDGE_PROMPT_SHA, answer_texts, judge_match, with_due
+from memeval.native import native_reader
 from memeval.prompt import PROMPT_VERSION, build_few_shot_messages, build_messages
+from memeval.schema import parse_output
 from memeval.score import across_seeds, breakdown, score_item
 
 
@@ -58,6 +62,22 @@ class Budget:
         return self.max_usd is not None and self.usd >= self.max_usd
 
 
+def _ask(client, jobs, *, params: dict, concurrency: int, budget: Budget):
+    """Yield (key, reply) per (key, messages) job: batched by an in-process model, else concurrent requests."""
+    if hasattr(client, "complete_many"):
+        sampling = {k: params[k] for k in ("temperature", "top_p", "max_tokens", "seed")}
+        yield from client.complete_many(jobs, **sampling)
+        return
+
+    def one(job):
+        return None if budget.exhausted else (job[0], client.complete(job[1], **params))
+
+    with ThreadPoolExecutor(max_workers=concurrency) as pool:
+        for future in as_completed([pool.submit(one, job) for job in jobs]):
+            if (result := future.result()) is not None:
+                yield result
+
+
 def generate_replies(
     items,
     client: ChatClient,
@@ -72,62 +92,104 @@ def generate_replies(
     budget: Budget,
     extra_body: dict | None = None,
     few_shot: list[dict] | None = None,
+    chunked: bool = False,
+    reader=None,
 ) -> list[dict]:
-    """Ask the model about every item not yet answered without error; append each reply to ``out_path``."""
+    """Ask the model about every item not yet answered without error; append each reply to ``out_path``.
+
+    ``chunked`` reads each input in parts and records the merged answer (``memeval.chunked``); ``reader`` replaces
+    our prompt and merge with another model's own (``memeval.native``), always in parts, with its own sampling.
+    """
+    chunked = chunked or reader is not None
 
     def messages(item):
         return build_few_shot_messages(item, few_shot) if few_shot else build_messages(item)
 
-    done = _read_done(out_path)
-    todo = [
-        it for it in items if it["id"] not in done or done[it["id"]].get("prompt_sha") != _prompt_sha(messages(it))
-    ]
-    lock = threading.Lock()
+    def sha(item):
+        key = (
+            {"mode": "chunked", "bounds": part_bounds(item), "messages": messages(item)} if chunked else messages(item)
+        )
+        return _prompt_sha(key)
 
-    def record(item, msgs, reply):
-        budget.add(reply["usage"])
+    done = _read_done(out_path)
+    todo = [it for it in items if it["id"] not in done or done[it["id"]].get("prompt_sha") != sha(it)]
+    by_id = {it["id"]: it for it in todo}
+    params = {"temperature": temperature, "top_p": top_p, "max_tokens": max_tokens, "seed": seed}
+    if json_mode:
+        params["response_format"] = {"type": "json_object"}
+    params.update(extra_body or {})
+    params.update(getattr(reader, "params", {}))
+
+    def ask(jobs):
+        for key, reply in _ask(client, jobs, params=params, concurrency=concurrency, budget=budget):
+            budget.add(reply["usage"])
+            yield key, reply
+
+    def record(key, reply):
         row = {
-            "id": item["id"],
+            "id": key,
             "seed": seed,
             "model": client.model,
             "prompt_version": PROMPT_VERSION,
-            "prompt_sha": _prompt_sha(msgs),
+            "prompt_sha": sha(by_id[key]),
             **reply,
         }
-        with lock, out_path.open("a", encoding="utf-8") as fh:
+        with out_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-        done[item["id"]] = row
+        done[key] = row
 
-    if hasattr(client, "complete_many"):  # an in-process model batches the items itself
-        by_id = {it["id"]: it for it in todo}
-        jobs = [(it["id"], messages(it)) for it in todo]
-        sampling = {"temperature": temperature, "top_p": top_p, "max_tokens": max_tokens, "seed": seed}
-        for key, reply in client.complete_many(jobs, **sampling):
-            record(by_id[key], messages(by_id[key]), reply)
-        return [done[it["id"]] for it in items if it["id"] in done]
-
-    def one(item):
-        if budget.exhausted:
-            return
-        params = {"temperature": temperature, "top_p": top_p, "max_tokens": max_tokens, "seed": seed}
-        if json_mode:
-            params["response_format"] = {"type": "json_object"}
-        params.update(extra_body or {})
-        msgs = messages(item)
-        record(item, msgs, client.complete(msgs, **params))
-
-    with ThreadPoolExecutor(max_workers=concurrency) as pool:
-        list(pool.map(one, todo))
+    if chunked:
+        if few_shot:
+            raise ValueError("chunked mode takes no few-shot examples")
+        for key, reply in ask_chunked(todo, ask, reader).items():
+            record(key, reply)
+    else:
+        for key, reply in ask([(it["id"], messages(it)) for it in todo]):
+            record(key, reply)
     return [done[it["id"]] for it in items if it["id"] in done]
 
 
-def score_replies(items: list[dict], replies: list[dict]) -> list[dict]:
+def score_replies(
+    items: list[dict], replies: list[dict], *, exact_quotes: bool = False, judge=None, concurrency: int = 8
+) -> list[dict]:
+    """Score each item's reply; with ``judge`` (a client), add the content judge's counts to every row."""
     by_id = {r["id"]: r for r in replies}
     rows = []
     for item in items:
         reply = by_id.get(item["id"], {"content": None, "error": "no reply"})
-        rows.append(score_item(item, reply.get("content"), reply.get("error")))
+        content, error = reply.get("content"), reply.get("error")
+        rows.append(
+            score_item(item, content, error, exact_quotes=exact_quotes, finish_reason=reply.get("finish_reason"))
+        )
+    if judge is not None:
+
+        def judged(pair):
+            item, row = pair
+            gold = item["gold"]
+            required = [with_due(g) for g in gold["facts"] + gold["notes"]]
+            references = required + [with_due(g) for g in gold["optional"]]
+            texts = answer_texts(parse_output(by_id.get(item["id"], {}).get("content")).answer)
+            covered, matched, _ = judge_match(judge, references, texts)
+            row.update(
+                judge_covered=sum(i < len(required) for i in covered),
+                judge_n_required=len(required),
+                judge_matched=len(matched),
+                judge_n_texts=len(texts),
+            )
+
+        with ThreadPoolExecutor(max_workers=concurrency) as pool:
+            list(pool.map(judged, zip(items, rows, strict=True)))
     return rows
+
+
+def build_judge(args):
+    """The content judge's client from ``--judge-model``, or None."""
+    if not getattr(args, "judge_model", None):
+        return None
+    key = os.environ.get(args.judge_api_key_env) if args.judge_api_key_env else None
+    if args.judge_api_key_env and not key:
+        raise SystemExit(f"{args.judge_api_key_env} is not set: pass --env-file or export it")
+    return ChatClient(args.judge_base_url, args.judge_model, key, timeout=args.timeout)
 
 
 def usage_summary(replies: list[dict], budget: Budget) -> dict:
@@ -152,23 +214,33 @@ def _git_commit() -> str | None:
     return proc.stdout.strip() if proc.returncode == 0 else None
 
 
-def run(args) -> dict:
+def build_client(args):
+    """The model to ask: a server at ``--base-url``, or ``--model`` loaded in-process with ``--local``."""
     if args.env_file:
         load_env_file(args.env_file)
-    items = load_items(args.items)[: args.limit or None]
     api_key = os.environ.get(args.api_key_env) if args.api_key_env else None
     if args.api_key_env and not api_key:
         raise SystemExit(f"{args.api_key_env} is not set: pass --env-file or export it")
     if args.local:
-        if args.base_url or args.json_mode or args.extra_body:
+        if args.base_url or getattr(args, "json_mode", False) or getattr(args, "extra_body", None):
             raise SystemExit("--local loads the model in-process: it takes no --base-url, --json-mode or --extra-body")
         from memeval.local import LocalModel  # noqa: PLC0415  (torch and transformers exist only in the GPU image)
 
-        client = LocalModel(args.model, args.batch_tokens)
-    elif args.base_url:
-        client = ChatClient(args.base_url, args.model, api_key, timeout=args.timeout)
-    else:
-        raise SystemExit("give --base-url of an OpenAI-compatible server, or --local to load the model in-process")
+        return LocalModel(args.model, args.batch_tokens)
+    if args.base_url:
+        return ChatClient(args.base_url, args.model, api_key, timeout=args.timeout)
+    raise SystemExit("give --base-url of an OpenAI-compatible server, or --local to load the model in-process")
+
+
+def run(args) -> dict:
+    client = build_client(args)
+    judge = build_judge(args)
+    reader = None
+    if args.native:
+        if args.local or args.few_shot:
+            raise SystemExit("--native runs through a server with its own prompt: no --local, no --few-shot")
+        reader = native_reader(args.native)
+    items = load_items(args.items)[: args.limit or None]
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     budget = Budget(args.price_in, args.price_out, args.max_usd)
@@ -192,8 +264,10 @@ def run(args) -> dict:
             budget=budget,
             extra_body=extra,
             few_shot=few_shot,
+            chunked=args.mode == "chunked",
+            reader=reader,
         )
-        rows = score_replies(items, replies)
+        rows = score_replies(items, replies, exact_quotes=args.exact_quotes, judge=judge, concurrency=args.concurrency)
         (out_dir / f"scores_seed{seed}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         per_seed[seed] = breakdown(rows)
         usage[seed] = usage_summary(replies, budget)
@@ -209,6 +283,11 @@ def run(args) -> dict:
         "items": str(args.items),
         "n_items": len(items),
         "prompt_version": PROMPT_VERSION,
+        "mode": "native" if args.native else args.mode,
+        "native": args.native,
+        "judge_model": args.judge_model,
+        "judge_prompt_sha": JUDGE_PROMPT_SHA if args.judge_model else None,
+        "exact_quotes": args.exact_quotes or args.mode == "chunked",
         "sampling": {
             "temperature": args.temperature,
             "top_p": args.top_p,

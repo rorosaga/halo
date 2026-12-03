@@ -1,7 +1,8 @@
 """Modal jobs that score a model with competition/eval/run.sh, on the public SGLang image or on the Halo image.
 
 Run from the repository root:
-  modal run competition/eval/modal_eval.py::smoke              both routes, base model, 14 short and 6 long items
+  modal run competition/eval/modal_eval.py::smoke              both routes, base model, 14 short and 6 long items,
+                                                               greedy and at temperature 0.15
   modal run competition/eval/modal_eval.py::full --items PATH  the SGLang route, 3 seeds (PATH on the halo-runs Volume)
 Replies and reports land on the halo-runs Volume under /mnt/halo/eval/<run>/.
 """
@@ -37,12 +38,14 @@ volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 app = modal.App("halo-hc-eval")
 
 
-def _score(model: str, items: str, run: str, backend: str, seeds: str) -> dict:
+def _score(model: str, items: str, run: str, backend: str, seeds: str, temperature: float | None = None) -> dict:
     """Run run.sh once; return its headline per seed mean, the wall time and where the report is."""
     for sub in ("hf", "tmp", "eval"):
         Path("/mnt/halo", sub).mkdir(parents=True, exist_ok=True)
     out = f"/mnt/halo/eval/{run}"
     env = {**os.environ, "MEMEVAL_BACKEND": backend, "SEEDS": seeds}
+    if temperature is not None:  # else run.sh's default
+        env["TEMPERATURE"] = str(temperature)
     start = time.monotonic()
     proc = subprocess.run(["bash", f"{EVAL}/run.sh", model, items, out], env=env, check=False)
     wall = round(time.monotonic() - start)
@@ -50,8 +53,15 @@ def _score(model: str, items: str, run: str, backend: str, seeds: str) -> dict:
     if proc.returncode:
         return {"run": run, "backend": backend, "exit": proc.returncode, "wall_s": wall}
     report = json.loads(Path(out, "report.json").read_text())
-    means = {k: round(v["mean"], 4) for k, v in report["across_seeds"].items()}
-    return {"run": run, "backend": backend, "wall_s": wall, "means": means, "usage": report["usage"]}
+    spread = {k: {"mean": round(v["mean"], 4), "std": round(v["std"], 4)} for k, v in report["across_seeds"].items()}
+    return {
+        "run": run,
+        "backend": backend,
+        "temperature": temperature,
+        "wall_s": wall,
+        "across_seeds": spread,
+        "usage": report["usage"],
+    }
 
 
 def _smoke_items(run: str) -> str:
@@ -85,14 +95,26 @@ def _smoke_items(run: str) -> str:
     return path
 
 
+# Each smoke route scores greedy and low-temperature sampling, to measure what three seeds change.
+SMOKE_TEMPERATURE = 0.15
+
+
 @app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=60 * 60)
-def smoke_sglang(model: str = BASE_MODEL) -> dict:
-    return _score(model, _smoke_items("smoke-sglang"), "smoke-sglang", "sglang", "0")
+def smoke_sglang(model: str = BASE_MODEL) -> list[dict]:
+    items = _smoke_items("smoke-sglang")
+    return [
+        _score(model, items, "smoke-sglang-t0", "sglang", "0 1 2", 0.0),
+        _score(model, items, "smoke-sglang-t015", "sglang", "0 1 2", SMOKE_TEMPERATURE),
+    ]
 
 
-@app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=60 * 60)
-def smoke_transformers(model: str = BASE_MODEL) -> dict:
-    return _score(model, _smoke_items("smoke-transformers"), "smoke-transformers", "transformers", "0")
+@app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=90 * 60)
+def smoke_transformers(model: str = BASE_MODEL) -> list[dict]:
+    items = _smoke_items("smoke-transformers")
+    return [
+        _score(model, items, "smoke-transformers-t0", "transformers", "0", 0.0),
+        _score(model, items, "smoke-transformers-t015", "transformers", "0", SMOKE_TEMPERATURE),
+    ]
 
 
 @app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600)

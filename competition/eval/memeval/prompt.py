@@ -1,24 +1,31 @@
 """The prompt every model is scored with (base, tuned, hosted): the one training renders, from competition/data."""
 
+import importlib
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
-PROMPT_VERSION = "spec-v1"
-_DATA_PROMPT = Path(__file__).resolve().parents[2] / "data" / "gen" / "prompt.py"
+_DATA_GEN = Path(__file__).resolve().parents[2] / "data" / "gen"
 
 
-def _load_data_prompt():
-    spec = importlib.util.spec_from_file_location("memory_prompt", _DATA_PROMPT)
-    if spec is None or not _DATA_PROMPT.exists():
-        raise ImportError(f"the training prompt is missing at {_DATA_PROMPT}: run from a full checkout")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _load_data_gen():
+    """competition/data/gen's prompt and chunking modules, imported as the package ``memory_data``."""
+    if not all((_DATA_GEN / name).exists() for name in ("__init__.py", "prompt.py", "chunking.py")):
+        raise ImportError(f"the training prompt is missing at {_DATA_GEN}: run from a full checkout")
+    if "memory_data" not in sys.modules:
+        spec = importlib.util.spec_from_file_location(
+            "memory_data", _DATA_GEN / "__init__.py", submodule_search_locations=[str(_DATA_GEN)]
+        )
+        package = importlib.util.module_from_spec(spec)
+        sys.modules["memory_data"] = package
+        spec.loader.exec_module(package)
+    return importlib.import_module("memory_data.prompt"), importlib.import_module("memory_data.chunking")
 
 
-_data_prompt = _load_data_prompt()
+_data_prompt, chunking = _load_data_gen()
 SYSTEM_PROMPT = _data_prompt.SYSTEM_PROMPT
+PROMPT_VERSION = f"schema-v{getattr(_data_prompt, 'SCHEMA_VERSION', 1)}"
 build_user_message = _data_prompt.build_user_message
 
 
@@ -29,9 +36,9 @@ def build_messages(item: dict) -> list[dict]:
 
 
 def gold_reply(item: dict) -> str:
-    """The reply a normalised item's gold asks for, in the output format."""
-    facts = [{k: f.get(k) for k in ("text", "quote", "speaker", "kind")} for f in item["gold"]["facts"]]
-    notes = [{k: n.get(k) for k in ("text", "quote", "due")} for n in item["gold"]["notes"]]
+    """The reply a normalised item's gold asks for, in the output format (quote first)."""
+    facts = [{k: f.get(k) for k in ("quote", "text", "speaker", "kind")} for f in item["gold"]["facts"]]
+    notes = [{k: n.get(k) for k in ("quote", "text", "due")} for n in item["gold"]["notes"]]
     return json.dumps({"facts": facts, "notes": notes}, ensure_ascii=False)
 
 

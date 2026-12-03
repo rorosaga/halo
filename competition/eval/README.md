@@ -57,6 +57,25 @@ The reply's JSON is the last top-level object with a `facts` or `notes` key, out
 
 Every metric is reported overall, per input kind, per length bucket (`xs` under 4k tokens, `s` 4k-16k, `m` 16k-32k, `l` 32k and over) and per tag, for each seed, with mean and spread across seeds.
 
+## Seeds and sampling
+
+`run.sh` scores 3 seeds at temperature 0.05, top-p 1. The Ministral 3 card asks for "a temperature below 0.1" in production. Measured on the base model, 20 items, one H100: at temperature 0 the three SGLang seeds scored 44.21 ± 0.02, with 7 or 8 of 20 replies identical between seeds. The rest differ only through batching, so the seeds add almost no information. At 0.15 the seeds scored 44.68 ± 2.18 with 2 to 4 of 20 replies identical, and the same mean. Greedy SGLang and greedy transformers wrote the same reply on 5 of 20 items and scored 44.2 and 38.2. One planted instruction that only the transformers run obeyed costs 5 points on 20 items, so compare base and tuned on the same backend and on a few hundred items.
+
+## Whole and chunked inputs
+
+`--mode whole` (the default) sends each input in one prompt. `--mode chunked` (`MEMEVAL_MODE=chunked` for `run.sh`) reads an input longer than about 12k tokens in parts of about 10k, cut at blank lines. Each part's prompt lists, in `<already_extracted>`, the quotes kept from earlier parts. Code merges the parts: it keeps an item only when its quote is found verbatim in its part, and drops a repeated quote. The split, the part prompt and the merge are imported from `competition/data/gen/chunking.py`, which training uses too. An input that fits one part gets the whole-input prompt. A chunked reply's `parts` field keeps each part's raw reply, so `json_strict` on a chunked run describes the merged answer, not the model.
+
+The merge filters quotes, so whole against chunked mixes two effects. `--exact-quotes` (on `run` and on `score`, which rescores saved replies) applies the same filter to whole replies and separates them.
+
+## LoCoMo observations
+
+`memeval locomo --data PATH/locomo10.json ...` runs a model over [LoCoMo](https://github.com/snap-research/locomo)'s 10 conversations, each rendered as one chat with a header per session. It then scores the model against the 2,541 gold observations, each a fact with the turn it came from. The data is CC BY-NC 4.0: download it outside this repository and do not train on it. Without a judge it reports:
+- `quote_found_rate`: the share of quotes found in the input;
+- `quote_in_evidence_rate`: the share of quotes that land in a gold evidence turn;
+- `evidence_turn_recall`: the share of gold observations whose turn holds a quote, split by the owner (the first speaker) and the other speaker.
+
+With `--judge-model`, a judge reads each session's gold observations beside the extracted texts quoted from that session. `judge_recall` is the share of gold the texts state, and `judge_precision` is the share of texts that state a gold observation.
+
 ## Where a judge is unavoidable
 
 - Unmatched predictions. The headline counts a prediction that matches no gold as wrong. On rendered data some are true minor facts the gold missed, so deterministic precision is a lower bound. Measure the gap once with a judge on a sample, asking whether its quote supports it and whether it is worth keeping, and report it beside the headline.
