@@ -191,15 +191,17 @@
   </ol>
   <p>
     A source over about 12k tokens also gives one training row per part, cut as the eval cuts it, and whole rows stop
-    at about 32k tokens. Held-out rows of 32k tokens and more are labelled sparsely, so they are scored on their
-    planned items only. For DPO, each pair's chosen reply is the gold output and its rejected reply adds one mistake:
+    at about 32k tokens. Held-out rows planned at 32k tokens or more are labelled sparsely, so they are scored on their
+    planned items only; a few of them measure under 32k with the Ministral tokenizer and sit in the m bucket. For DPO, each pair's chosen reply is the gold output and its rejected reply adds one mistake:
     it obeys or stores a planted instruction, stores a decoy, or drops a gold item.
   </p>
   <p>
     The held-out split draws its owners from two name regions and its topics from pool entries no training row uses;
-    the rest splits by owner, so one persona never sits in two splits.
-    Rows: <span class="pending">counts per split and bucket pending the full build</span>.
+    the rest splits by owner, so one persona never sits in two splits. The held-out split is frozen: the file below
+    never changes. Training rows: <span class="pending">pending the full build</span>.
   </p>
+  <div class="table-wrap"><table id="split-table"></table></div>
+  <p class="caption" id="split-caption"></p>
   <h3>How good are the labels</h3>
   <ul>
     <li><b>Missed-content audit.</b> Two auditor models of different families that write no label, Kimi-K3.1-Pro
@@ -214,6 +216,9 @@
       the final measurement, for rows up to 32k tokens: 90 percent supported by both judges, 85 percent kept by
       both after the second ask. Measured on a fixed sample of held-out rows:
       <span class="pending">pending the final build</span>.</li>
+    <li><b>Planned items left out.</b> <span id="planned-lost"></span> "Labelling" means the verifier rejected it or the
+      whole-source review moved it: a duplicate, or a label a later message contradicts or settles. "No date and no
+      stake" is a note with nothing riding on it.</li>
     <li><b>The labelling pipeline as a model.</b> The labellers, verifier and review run alone on eval rows, with
       nothing planned, and the eval scores their output like any model's. That score shows how close the labels the
       model learns from come to the gold it is scored on: <span class="pending">pending the final build</span>.</li>

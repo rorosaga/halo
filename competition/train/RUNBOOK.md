@@ -1,13 +1,15 @@
 # Runbook: Ministral 3 8B memory extractor on Modal (HC3)
 
-Status: 2026-12-03. SFT smoke, merge test, 64k pilot and DPO smoke passed (section 8); the base model runs on a
-Mac (section 6). Real SFT and DPO wait for the full data set.
+Status: 2026-12-03. SFT smoke, merge test, 64k pilot, DPO smoke and the DPO loss test passed (section 8); the
+base model runs on a Mac (section 6). Real SFT is ready to launch on the training set (section 2, b); DPO
+follows it.
 Each claim below either comes from a file I read (cited), is marked **measured**, or is marked **estimate** or
 **unverified**. Commands run from the repo root; paths below are relative to `competition/train/`.
 
 | File | What it is |
 |---|---|
 | `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
+| `sft_preflight.py` | checks an exported SFT split (roles, schema 3 targets, lengths) and prints steps, minutes and dollars from its token counts (stdlib) |
 | `modal_sample.py` | Modal app for `sample` in the vLLM image (image does not build on Modal yet) |
 | `configs/sft-smoke-ministral3-8b-lora.yaml` | (a) smoke, 1× H100, 20 steps |
 | `configs/sft-pilot-ministral3-8b-lora.yaml` | (b) pilot, 30 single-row steps at max_length 65536, 1× B200 |
@@ -141,8 +143,8 @@ mean row from 13.2k to 9.6k, the longest from 57.7k to 32.3k.
   $4.99/h: ~$0.23 per 1M. The H100 would be cheapest ($0.19 per 1M) but does not fit.
 - **Choice: B200 stays.** The saving on an H200 is ~$1 on the whole SFT (**estimate**), against an unmeasured
   GPU and ~35 % more wall time. H200 is the fallback when B200s are scarce.
-- **Cost.** ~1,900 rows (halo-data's plan) × 9.6k = ~18M tokens per epoch, 36M for two: ~1.2 h of training,
-  **~$10** with load and saves (**estimate**; was ~$15 at 65k).
+- **Cost.** 700 whole rows plus their chunk rows, two epochs: ~18M training tokens, ~39 min, **~$4.8** on one
+  B200 (**estimate**; projection and range in section 2, b).
 - **DPO.** The plan of record caps pairs at 16,384 per sequence, one epoch: ~$4 for 1,000 pairs (section 2,
   b2). The long-pair variant follows SFT's cap: the 93 pilot pairs ≤ 32,768 per sequence average 18.6k tokens
   per pair (both sequences, **measured**), so 2,000 pairs × 2 epochs = 74M tokens at the smoke's ~9,000 tok/s:
@@ -178,15 +180,40 @@ works on the real 8B (only CPU-tested on a tiny composite: `tests/cpu/models/tes
 
 ### (b) Real SFT: LoRA on 1× B200 (recommended)
 
+Launch sequence, from the repo root, once halo-data posts TRAINING SET READY. `S` is a scratch folder outside
+the repo; Modal keys come from the repo-root `.env`. Steps 1–3 take about a minute and spend nothing.
+
 ```bash
-modal volume put halo-runs $S/hc-sft-pilot.jsonl /data/hc-sft-pilot.jsonl
-modal run --detach competition/train/modal_app.py::sft_pilot                    # 30 steps at 64k: memory, tok/s
-modal volume put halo-runs $S/hc-sft-train.jsonl /data/hc-sft-train.jsonl
-modal run --detach competition/train/modal_app.py::sft_lora                     # full run, 2 epochs
+# 1. Export at the frozen prompt with the Ministral tokenizer (gen.export refuses rows that are not schema 3)
+git diff --quiet a4025886 HEAD -- competition/data/gen/prompt.py && echo "prompt as frozen"
+(cd competition/data && uv run --no-project --with tokenizers python -m gen.export \
+  --rows <regular rows>.jsonl --tokenizer <tokenizer.json> --out-dir $S/export)
+# 2. Preflight: roles, schema 3 targets, lengths; prints rows, steps, minutes and dollars. Exit 1 = do not upload
+python3 competition/train/sft_preflight.py $S/export
+# 3. Upload the slim train split (id and prompt only); --force only to replace an earlier upload
+modal volume put halo-runs $S/export/train.sft.jsonl /data/hc-sft-train.jsonl
+# 4. Launch (needs the coordinator's GO), then read the app's log until the first step line, and list apps
+modal run --detach competition/train/modal_app.py::sft_lora
+modal app logs <app id>        # Ctrl-C once steps print; the run keeps going
+modal app list
+# 5. After the run (it also saves at its last step): merge the last checkpoint, then stop strays
+modal volume ls halo-runs /checkpoints/sft-ministral3-8b-lora
 modal run competition/train/modal_app.py::merge_adapter \
   --adapter-dir /mnt/halo/checkpoints/sft-ministral3-8b-lora/checkpoint-<last> \
   --output-dir /mnt/halo/checkpoints/sft-ministral3-8b-merged
+modal app list
 ```
+
+Training uses the `train` split only (85 % of personas). `validation` and `test` stay out of training for
+halo-eval and for choosing checkpoints; Halo holds out a further 2 % of `train` (`test_size: 0.02`) for the
+eval loss every 25 steps. The pilot job and its data (`sft_pilot`, done) stay for reference.
+
+**What to expect** (projection from the 30-row dry run, **estimate**): 700 whole rows give ~1,190 SFT rows at 51
+per 30, mean 9.0k tokens (**measured** on the dry run), ~10.7M tokens over all splits. The train split is
+~1,010 rows, so ~62 optimizer steps per epoch and **~124 steps** for two, 17.9M training tokens. On one B200:
+**~39 min, ~$4.8** at the pilot's 8,321 tok/s; 35 min ($4.4) at 9,300; 52 min ($6.5) at 6,100. The bill
+adds ~2.5 min of load and container start (pilot, **measured**). The merge is ~3 min of CPU, ~$0.05.
+`sft_preflight.py` prints the same figures from the real export before upload.
 
 Config: r 64, alpha 128, the language-model-only regex from the shipped 14B LoRA recipe (a name list would
 also adapt 168 Pixtral modules: `ministral3.md:15`), lr 1e-4 cosine, batch 1 × accumulation 16, seed 42.
@@ -356,14 +383,15 @@ page).
 
 Throughput basis, **measured** (section 8): LoRA SFT runs 6,133 tok/s on one H100 (rows up to 15k) and 8,321
 tok/s on one B200 (rows up to 58k; 7,600 on the longest). Data assumption: ~1,900 rows × 9.6k tokens (the
-pilot export's mean under the 32k whole-row cap, section 1) = ~18M tokens per epoch.
+pilot export's mean under the 32k whole-row cap, section 1) = ~18M tokens per epoch. Current plan (coordinator,
+13:16): 700 whole rows plus chunk rows, ~9M training tokens per epoch (section 2, b).
 
 | Run | GPU | Hours (**estimate**) | Dollars |
 |---|---|---|---|
 | (a) smoke, done | 1× H100 | ~0.1 | ~$0.5 (section 8) |
 | merge test, done | CPU, 8 cores, 64 GiB | ~0.1 | ~$0.1 |
 | (b) pilot, 30 steps at 64k, done | 1× B200 | ~0.1 | ~$0.7 |
-| (b) real SFT, 2 epochs, 36M tokens at the measured 8,300 tok/s, plus load and saves | 1× B200 | ~1.4 | ~$10 |
+| (b) real SFT, 700 whole rows + chunk rows, 2 epochs, ~18M tokens at the measured 8,321 tok/s, plus load and evals (section 2, b) | 1× B200 | 0.6–0.9 | ~$4.4–6.5 |
 | eval: base + SFT model, 3 seeds, vLLM | 1× H100 | 1–1.5 | $5–7 |
 | (b2) DPO smoke + long-pair probe + merge, done | 1× B200, CPU | ~0.25 | ~$1.6 (section 8) |
 | (b2) loss test, done: 85 pilot pairs ≤ 16k, two arms (section 8) | 1× B200 | ~0.14 | ~$1.1 |
@@ -374,12 +402,14 @@ pilot export's mean under the 32k whole-row cap, section 1) = ~18M tokens per ep
 | (c) White Circle scoring (CPU container) | — | ~0.5 | <$0.5 Modal, plus ~$16 of White Circle credits for 6,400 completions at ~$0.0025 per checked event (**estimate**: the coordinator read one test event off the balance; if each policy counts as an event, ×3 = ~$48), out of $500 |
 | (c) offline GRPO, 800 groups × 8 × ~8.8k tokens + KL forward | 1× B200 | 3–4.5 | $25–35 |
 | eval after RL | 1× H100 | 0.5–0.8 | $3 |
-| **Total, one pass** (SFT, plan-of-record DPO, GRPO and evals; ~$27–30 without GRPO) | | | **~$60–75** |
+| **Total, one pass** (SFT, plan-of-record DPO, GRPO and evals; ~$22–27 without GRPO) | | | **~$55–70** |
 | One full SFT redo + one RL redo | | | +$40–50 |
 
-Against the credits: of the **$30 now**, about $3 went on steps 1 and 2 (**estimate**, section 8). The rest covers
-the base-model eval (halo-eval's request, ~$5–9) and the real SFT (~$10), and leaves ~$8: enough for the
-plan-of-record DPO (~$4), not for the long-pair variant (~$18). **The $200 pending**
+Against the credits (coordinator, 13:16): **$23.61** left on Modal; the base-model eval takes up to $8–10, so
+SFT and DPO get ~$14. SFT ~$4.8 + DPO ~$4.2 + two merges ~$0.1 = **~$9.1** (**estimate**; $12.5 if both
+run at the slowest rate), which fits with ~$5 to spare for one relaunch. Not in that $14: scoring the SFT and DPO
+models on the held-out set, which costs what the base eval costs per model and seed. The long-pair DPO variant
+(~$18) does not fit. **The $200 pending**
 covers everything above with room for one redo. Cheaper levers if needed: DPO pairs ≤ 4k tokens; RL prompts ≤ 8k
 tokens halves (c); n = 6 instead of 8; one epoch of SFT.
 

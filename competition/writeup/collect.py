@@ -29,6 +29,7 @@ CICADA_KEYS = (
     "n_items",
 )
 EXAMPLE_GOLD_KEYS = ("facts", "notes", "injections", "decoys", "optional")
+BUCKETS = ("xs", "s", "m", "l")
 
 
 def _sha256(path: Path) -> str:
@@ -130,6 +131,7 @@ def collect_examples(rows_paths: list[Path], ids: list[str], runs: list[dict], r
                 "date": row["date"],
                 "owner": row.get("owner", ""),
                 "bucket": row.get("bucket"),
+                "n_tokens": row.get("n_tokens"),
                 "n_tokens_est": row.get("n_tokens_est"),
                 "content": row["content"],
                 "gold": {k: row["gold"].get(k, []) for k in EXAMPLE_GOLD_KEYS},
@@ -140,6 +142,43 @@ def collect_examples(rows_paths: list[Path], ids: list[str], runs: list[dict], r
             }
         )
     return examples
+
+
+def collect_split(path: Path) -> dict:
+    """Counts of one frozen split, read from its rows: buckets, source types, required items and lost planned items."""
+    rows = _read_jsonl(path)
+    types = sorted({row["source_type"] for row in rows})
+    buckets = []
+    for bucket in BUCKETS:
+        in_bucket = [row for row in rows if row["bucket"] == bucket]
+        required = sum(len(row["gold"]["facts"]) + len(row["gold"]["notes"]) for row in in_bucket)
+        buckets.append(
+            {
+                "bucket": bucket,
+                "rows": len(in_bucket),
+                "by_type": {t: sum(row["source_type"] == t for row in in_bucket) for t in types},
+                "required": required,
+                "sparse": sum(bool(row["meta"].get("sparse")) for row in in_bucket),
+            }
+        )
+    lost: dict[str, int] = {}
+    for row in rows:
+        for item in row["meta"].get("planned_lost") or []:
+            lost[item["dropped_by"]] = lost.get(item["dropped_by"], 0) + 1
+    languages: dict[str, int] = {}
+    for row in rows:
+        languages[row["meta"]["language"]] = languages.get(row["meta"]["language"], 0) + 1
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "rows": len(rows),
+        "types": types,
+        "buckets": buckets,
+        "no_required": sum(not (row["gold"]["facts"] or row["gold"]["notes"]) for row in rows),
+        "planned": sum(row["meta"].get("n_planned") or 0 for row in rows),
+        "planned_lost": sorted(lost.items(), key=lambda kv: -kv[1]),
+        "languages": sorted(languages.items(), key=lambda kv: -kv[1]),
+    }
 
 
 def collect_ledgers(paths: list[Path]) -> dict:
@@ -180,6 +219,7 @@ def main() -> None:
     ap.add_argument("--cicada", type=Path, action="append", default=[], help="memeval cicada_report.json")
     ap.add_argument("--rows", type=Path, action="append", default=[], help="halo-data rows file (.jsonl)")
     ap.add_argument("--examples", default="", help="comma-separated row ids to show in the example browser")
+    ap.add_argument("--split", type=Path, help="the frozen held-out rows file, for the split's counts")
     ap.add_argument("--ledger", type=Path, action="append", default=[], help="halo-data generation ledger")
     ap.add_argument("--out", type=Path, default=HERE / "data")
     args = ap.parse_args()
@@ -208,6 +248,7 @@ def main() -> None:
             "general": general,
             "cicada": cicada,
             "generation": collect_ledgers(args.ledger),
+            "split": collect_split(args.split) if args.split else None,
             "system_prompt": system_prompt,
             "schema_version": schema_version,
         },

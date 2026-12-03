@@ -514,7 +514,7 @@ function exampleBrowser() {
   const toggle = document.getElementById("ex-toggle");
   if (!X.examples.length) { document.getElementById("ex-meta").append(pending("no examples collected")); return; }
   X.examples.forEach((ex, i) => select.append(el("option", { value: i,
-    text: `${ex.id} · ${ex.source_type.replace("_", " ")} · ${ex.bucket} · ${(ex.n_tokens_est || 0).toLocaleString("en")} tokens` })));
+    text: `${ex.id} · ${ex.source_type.replace("_", " ")} · ${ex.bucket} · ${(ex.n_tokens || ex.n_tokens_est || 0).toLocaleString("en")} tokens` })));
   let which = "gold";
   const draw = () => {
     const ex = X.examples[select.value];
@@ -537,6 +537,29 @@ function exampleBrowser() {
   select.addEventListener("change", draw);
   draw();
 }
+function splitTable() {
+  const s = R.split;
+  const caption = document.getElementById("split-caption");
+  if (!s) { caption.append(pending("pending the freeze")); return; }
+  const typeName = (t) => t.replace("_", " ");
+  const rows = s.buckets.map((b) => [b.bucket, b.rows, ...s.types.map((t) => b.by_type[t]), b.required.toLocaleString("en"),
+    b.rows ? num(b.required / b.rows) : null, b.sparse]);
+  const total = (k) => s.buckets.reduce((n, b) => n + b[k], 0);
+  rows.push(["all", s.rows, ...s.types.map((t) => s.buckets.reduce((n, b) => n + b.by_type[t], 0)), total("required").toLocaleString("en"),
+    num(total("required") / s.rows), total("sparse")]);
+  table("split-table", ["Length", "Rows", ...s.types.map(typeName), "Required items", "Per row", "Sparse rows"], rows);
+  const langs = s.languages.map(([l, n]) => `${l} ${n}`).join(", ");
+  caption.textContent = `Measured from the frozen held-out file (${s.source}, sha256 ${s.sha256.slice(0, 12)}). ` +
+    "Length is counted with the Ministral 3 tokenizer. " +
+    `${s.no_required} rows hold no required item, and a model scores well on them by writing nothing. ` +
+    `Languages: ${langs}.`;
+  const lost = s.planned_lost.reduce((n, [, c]) => n + c, 0);
+  const share = Math.round((100 * lost) / s.planned);
+  document.getElementById("planned-lost").append(
+    `${lost} of the ${s.planned.toLocaleString("en")} items code planned for held-out sources (${share} percent) ` +
+    "ended in the optional list, so they neither earn nor cost points. By reason: " +
+    s.planned_lost.map(([r, c]) => `${r} ${c}`).join("; ") + " (measured).");
+}
 
 // ---------- start ----------
 
@@ -550,6 +573,7 @@ runsTable();
 generalTable();
 cicadaTable();
 generationTable();
+splitTable();
 platformsTable();
 materials();
 exampleBrowser();

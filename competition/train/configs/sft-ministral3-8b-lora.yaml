@@ -1,4 +1,5 @@
-# Real SFT: LoRA on Ministral 3 8B, one B200 (180 GB). Our memory-extraction rows up to 64k tokens.
+# Real SFT: LoRA on Ministral 3 8B, one B200 (180 GB), on halo-data's train.sft.jsonl (whole rows up to 36k
+# tokens plus chunk rows). ~1,000 rows at 16 per step is ~62 steps per epoch, ~124 in all (RUNBOOK section 3).
 # Launch (inside the image): halo launch sft /opt/hc/configs/sft-ministral3-8b-lora.yaml -n 1
 
 # --- Model ---
@@ -41,11 +42,11 @@ packing: false
 # --- Output ---
 output_dir: /mnt/halo/checkpoints/sft-ministral3-8b-lora
 save_strategy: steps
-save_steps: 100
+save_steps: 50
 save_total_limit: 3
 save_only_model: true
 eval_strategy: steps
-eval_steps: 100
+eval_steps: 25                        # ~20 held-out rows: a loss curve for a few cents
 log_decoded_samples: true
 logging_steps: 1
 logging_first_step: true
