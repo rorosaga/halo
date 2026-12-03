@@ -12,11 +12,37 @@ from pathlib import Path
 
 from .build import DEEPSEEK, VERIFIER, build_target, hosted
 from .classify import classify
-from .judge_checks import apply_judge_checks, drop_idle_notes, keep_planned_only, source_author
+from .judge_checks import (
+    apply_judge_checks,
+    drop_idle_notes,
+    drop_undated_page_notes,
+    keep_planned_only,
+    second_judge,
+    source_author,
+)
 from .llm import Ledger, call_context
 from .prompt import SCHEMA_VERSION, build_messages
+from .render import defuse
 
 logger = logging.getLogger(__name__)
+
+
+def mask_row_secrets(row):
+    """Mask provider-shaped keys and Luhn-valid card numbers in a built row (render.defuse, same length, so every span
+    holds) across its content and every string of its gold. Returns whether anything changed."""
+
+    def walk(x):
+        if isinstance(x, str):
+            return defuse(x)
+        if isinstance(x, list):
+            return [walk(v) for v in x]
+        if isinstance(x, dict):
+            return {k: walk(v) for k, v in x.items()}
+        return x
+
+    before = json.dumps([row["content"], row["gold"]])
+    row["content"], row["gold"] = defuse(row["content"]), walk(row["gold"])
+    return json.dumps([row["content"], row["gold"]]) != before
 
 
 def main():
@@ -35,6 +61,7 @@ def main():
 
     def one(row):
         call_context.row = row["id"]
+        masked = mask_row_secrets(row)
         sk = {k: row[k] for k in ("source_type", "date", "owner")}
         model = hosted(VERIFIER, args.deepseek)
         title = row["meta"].get("title") or ""
@@ -42,9 +69,14 @@ def main():
         row["meta"]["judge_checks"] = apply_judge_checks(ledger, sk, row["content"], row["gold"], model, title)
         moved = keep_planned_only(row["gold"]) if row["meta"].get("sparse") else 0
         row["meta"]["judge_checks"]["sparse_moved"] = moved
+        if row["meta"]["held_out"]:
+            asked, gone = second_judge(ledger, row["content"], row["gold"])
+            row["meta"]["judge_checks"] |= {"second_judge_asked": asked, "second_judge_moved": gone}
         row["meta"]["classes"] = classify(ledger, sk, row["content"], row["gold"], model)
         row["meta"]["judge_checks"]["idle_notes"] = drop_idle_notes(row["gold"])
+        row["meta"]["judge_checks"]["undated_page_notes"] = drop_undated_page_notes(sk, row["gold"])
         row["meta"]["schema_version"] = SCHEMA_VERSION
+        row["meta"]["judge_checks"]["secrets_masked"] = masked
         target = json.dumps(build_target(row["gold"]), ensure_ascii=False)
         row["prompt"] = build_messages(row["source_type"], row["date"], row["owner"], row["content"]) + [
             {"role": "assistant", "content": target}

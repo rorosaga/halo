@@ -10,7 +10,7 @@
 #
 # Labels written into report.json: MEMEVAL_LABEL (display name), MEMEVAL_ROLE (base | base-fewshot | tuned | hosted).
 # Settings: MEMEVAL_MODE (whole | chunked: long inputs read in parts of about 10k tokens), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (8192), CONTEXT (65536), PORT (30000),
-# MEMEVAL_BACKEND (auto | url | sglang | docker | transformers), BATCH_TOKENS (0 = sized from free GPU memory; transformers only),
+# MEMEVAL_BACKEND (auto | url | sglang | docker | transformers), BATCH_TOKENS (0 = sized from free GPU memory; transformers only), PREFILL_TOKENS (0 = the measured cap; transformers only),
 # CONCURRENCY (requests in flight to a server: 16 for SGLang, 8 for a url; 1 for a server that answers one at a time).
 #   url           an OpenAI-compatible server already running: MEMEVAL_BASE_URL, MEMEVAL_MODEL, and
 #                 MEMEVAL_API_KEY_ENV naming the variable that holds its key, if it needs one
@@ -68,7 +68,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-target=(--model "$MODEL" --local --batch-tokens "${BATCH_TOKENS:-0}")
+target=(--model "$MODEL" --local --batch-tokens "${BATCH_TOKENS:-0}" --prefill-tokens "${PREFILL_TOKENS:-0}")
 if [[ $BACKEND == url ]]; then
   target=(--base-url "${MEMEVAL_BASE_URL:?set MEMEVAL_BASE_URL}" --model "${MEMEVAL_MODEL:?set MEMEVAL_MODEL}"
           --concurrency "${CONCURRENCY:-8}")

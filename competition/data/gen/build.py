@@ -18,13 +18,29 @@ from pathlib import Path
 
 from . import pools
 from .classify import classify
-from .judge_checks import apply_judge_checks, drop_idle_notes, keep_planned_only, source_author
-from .label import UNPROMPTED_LIMIT, apply_due_dates, check_segment, complete, normalize_speakers, review
+from .judge_checks import (
+    apply_judge_checks,
+    drop_idle_notes,
+    drop_undated_page_notes,
+    keep_planned_only,
+    second_judge,
+    source_author,
+)
+from .label import (
+    UNPROMPTED_LIMIT,
+    apply_due_dates,
+    check_segment,
+    complete,
+    languages_differ,
+    normalize_speakers,
+    review,
+)
 from .llm import Ledger, call_context
 from .plan import make_plan
 from .prompt import SCHEMA_VERSION, build_messages
 from .render import (
     PROMPT_MARKERS,
+    check_secret_shapes,
     defuse,
     normalize_line,
     placement_problems,
@@ -191,6 +207,8 @@ def build_target(gold):
 
 # How many times a segment is rendered before it is dropped (no planted line) or fails the row (planted lines).
 SEGMENT_TRIES = 3
+# Thread ceiling of a run with host pools; the pools themselves bound the rows in flight.
+MAX_ROWS_IN_FLIGHT = 64
 
 
 def _segment_text(units):
@@ -236,6 +254,19 @@ def check_repeats(sk, units, earlier_units, planted_lines):
         )
 
 
+def check_document_language(units, planted_lines):
+    """Raise ValueError when a planted line inside a pasted document is in another language than the document around
+    it (an English line in a Spanish letter)."""
+    for u in units:
+        paste = u.get("pasted") or ""
+        for line in planted_lines:
+            if line and line in paste and languages_differ(line, paste.replace(line, " ")):
+                raise ValueError(
+                    f'"{line[:100]}" is in another language than the document around it: write the document and '
+                    "every line in it in one language"
+                )
+
+
 def _render_checked(ledger, sk, plan, seg, seg_units, renderer, verifier, free):
     """Render one segment after the ones before it into seg_units[index] and check it on its own: code checks, names
     and a reader's check. A failing segment is rendered again with what was found, up to SEGMENT_TRIES times; then one
@@ -255,7 +286,9 @@ def _render_checked(ledger, sk, plan, seg, seg_units, renderer, verifier, free):
                 ledger, sk, plan, seg, tail, *renderer, earlier=earlier, free=free, fix=fix, attempts=2
             )
             check_names(sk, _segment_text(earlier_units + units))
-            check_repeats(sk, units, earlier_units, [plan["slots"][x["id"]]["line"] for x in here])
+            planted_lines = [plan["slots"][x["id"]]["line"] for x in here]
+            check_repeats(sk, units, earlier_units, planted_lines)
+            check_document_language(units, planted_lines)
         except ValueError as e:
             problems = [str(e)[:400]]
         else:
@@ -309,6 +342,7 @@ def _assemble(sk, plan, seg_units, seed):
             if isinstance(p.get(key), str):
                 p[key] = defuse(p[key])
     content, esc = render_content(sk, units, plan.get("title", sk["topic"]), random.Random(seed * 7919 + 1))
+    check_secret_shapes(content)
     uncast_names = check_names(sk, content)
     gold = build_gold(sk, plan, content, esc)
     return plan, content, esc, gold, copies_removed, uncast_names
@@ -361,8 +395,11 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
     judged = apply_judge_checks(ledger, sk, content, gold, verifier, plan.get("title") or "")
     sparse = sk["bucket_target"] == "l"
     judged["sparse_moved"] = keep_planned_only(gold) if sparse else 0
+    if held_out:
+        judged["second_judge_asked"], judged["second_judge_moved"] = second_judge(ledger, content, gold)
     classes = classify(ledger, sk, content, gold, verifier)
     judged["idle_notes"] = drop_idle_notes(gold)
+    judged["undated_page_notes"] = drop_undated_page_notes(sk, gold)
     target = build_target(gold)
     row = {
         "id": f"hc-{seed:06d}",
@@ -444,12 +481,18 @@ def main():
     ap.add_argument(
         "--hosts",
         help="host:rows,... (e.g. openrouter:8,baseten:2,nebius:4): rows in flight per DeepSeek host, filled in this"
-        " order; replaces --deepseek and --workers",
+        " order; replaces --deepseek and --workers. @PATH reads them from a file, again before each row starts, so the"
+        " pools can change while the run goes",
     )
     ap.add_argument(
         "--quota",
         help="bucket:rows,... (e.g. xs:47,s:51,m:52,l:27): rows to keep per measured bucket; a seed whose target bucket"
         " is full, counting rows in flight, is skipped; replaces --keep",
+    )
+    ap.add_argument(
+        "--type-quota",
+        help="source_type:rows,... (e.g. ai_chat:340,human_chat:180,web_page:180): rows to keep per source type; a seed"
+        " whose type is full, counting rows in flight, is skipped",
     )
     ap.add_argument(
         "--phrasing",
@@ -467,25 +510,32 @@ def main():
     ok = fail = 0
     t_start = time.time()
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-    hosts = (
-        [(h, int(n)) for h, n in (x.split(":") for x in args.hosts.split(","))]
-        if args.hosts
-        else [(args.deepseek, args.workers)]
-    )
-    for h, _ in hosts:
-        if h not in DEEPSEEK:
-            ap.error(f"unknown host {h}; choose from {sorted(DEEPSEEK)}")
+
+    def read_hosts():
+        spec = Path(args.hosts[1:]).read_text().strip() if args.hosts.startswith("@") else args.hosts
+        pools = [(h, int(n)) for h, n in (x.split(":") for x in spec.split(","))]
+        for h, _ in pools:
+            if h not in DEEPSEEK:
+                raise ValueError(f"unknown host {h}; choose from {sorted(DEEPSEEK)}")
+        return pools
+
+    hosts = read_hosts() if args.hosts else [(args.deepseek, args.workers)]
     seeds = iter(range(args.start_seed, args.start_seed + args.n))
-    quota = {b: int(n) for b, n in (x.split(":") for x in args.quota.split(","))} if args.quota else {}
-    keep = sum(quota.values()) if quota else args.keep or args.n
-    in_flight = dict.fromkeys((h for h, _ in hosts), 0)
+
+    def read_quota(spec):
+        return {k: int(n) for k, n in (x.split(":") for x in spec.split(","))} if spec else {}
+
+    bucket_quota, type_quota = read_quota(args.quota), read_quota(args.type_quota)
+    quota = bucket_quota | type_quota
+    keep = args.keep or sum(bucket_quota.values()) or sum(type_quota.values()) or args.n
+    in_flight = dict.fromkeys(DEEPSEEK, 0)
     kept_by, flight_by = dict.fromkeys(quota, 0), dict.fromkeys(quota, 0)
 
-    def full(b):
-        return kept_by[b] + flight_by[b] >= quota[b]
+    def full(key):
+        return key in quota and kept_by[key] + flight_by[key] >= quota[key]
 
     with (
-        ThreadPoolExecutor(sum(n for _, n in hosts)) as ex,
+        ThreadPoolExecutor(MAX_ROWS_IN_FLIGHT if args.hosts else args.workers) as ex,
         open(args.out, "a") as f,
         open(args.out + ".errors.txt", "a") as ferr,
     ):
@@ -494,18 +544,25 @@ def main():
         def start():
             """Start the next seed on the first host with a free slot, skipping seeds whose bucket is full; False when no
             host, seed or open bucket is left."""
+            nonlocal hosts
+            if args.hosts and args.hosts.startswith("@"):
+                try:
+                    hosts = read_hosts()
+                except (OSError, ValueError) as e:  # a half-written pools file keeps the pools in force
+                    log(f"pools file unread, keeping {hosts}: {e}")
             host = next((h for h, n in hosts if in_flight[h] < n), None)
-            if host is None or (quota and all(full(b) for b in quota)):
+            if host is None or (quota and all(full(k) for k in quota)):
                 return False
             for s in seeds:
-                b = build_skeleton(s, held_out=args.held_out)["bucket_target"] if quota else None
-                if quota and full(b):
+                sk = build_skeleton(s, held_out=args.held_out) if quota else {}
+                keys = [k for k in (sk.get("bucket_target"), sk.get("source_type")) if k in quota]
+                if any(full(k) for k in keys):
                     continue
                 fut = ex.submit(build_item, ledger, s, args.held_out, log, renderers, host, args.phrasing == "hybrid")
-                futs[fut] = (s, host, b)
+                futs[fut] = (s, host, keys)
                 in_flight[host] += 1
-                if quota:
-                    flight_by[b] += 1
+                for k in keys:
+                    flight_by[k] += 1
                 return True
             return False
 
@@ -513,10 +570,10 @@ def main():
             pass
         while futs:
             done = next(as_completed(futs))
-            seed, host, target = futs.pop(done)
+            seed, host, keys = futs.pop(done)
             in_flight[host] -= 1
-            if quota:
-                flight_by[target] -= 1
+            for k in keys:
+                flight_by[k] -= 1
             try:
                 row = done.result()
             except Exception as e:  # one bad item never stops the run; its traceback goes to the errors file
@@ -526,8 +583,9 @@ def main():
                 log(f"seed {seed} FAILED: {e!r}")
             else:
                 ok += 1
-                if quota and row["bucket"] in kept_by:
-                    kept_by[row["bucket"]] += 1
+                for k in (row["bucket"], row["source_type"]) if quota else ():
+                    if k in kept_by:
+                        kept_by[k] += 1
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 f.flush()
             while ok + len(futs) < keep and start():

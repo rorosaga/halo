@@ -574,7 +574,7 @@ class SecretDecoyTests(unittest.TestCase):
     def test_an_invented_card_number_fails_the_luhn_check(self):
         cards = [x for x in (skeleton.secret(random.Random(n)) for n in range(400)) if x[0] == "4" and " " in x]
         self.assertGreater(len(cards), 50)
-        self.assertFalse(any(skeleton._luhn_ok(c.replace(" ", "")) for c in cards))
+        self.assertFalse(any(skeleton.luhn_ok(c.replace(" ", "")) for c in cards))
 
     def test_the_plan_must_carry_the_secret_and_gold_must_not(self):
         sk = {
@@ -635,12 +635,38 @@ class HostPoolTests(unittest.TestCase):
         self.assertEqual(len(kept), 12)
         self.assertEqual(dict(peak), {"openrouter": 3, "baseten": 1, "nebius": 2})
 
+    def test_a_pools_file_is_reread_so_pools_change_while_the_run_goes(self):
+        lock, live, peak, seen = threading.Lock(), collections.Counter(), collections.Counter(), []
+        with tempfile.TemporaryDirectory() as tmp:
+            pools = Path(tmp) / "pools.txt"
+            pools.write_text("openrouter:1")
+
+            def stub(ledger, seed, held, log, renderers, host, free):
+                with lock:
+                    live[host] += 1
+                    peak[host] = max(peak[host], live[host])
+                    seen.append(host)
+                    if len(seen) == 3:
+                        pools.write_text("nebius:2\n")
+                time.sleep(0.01)
+                with lock:
+                    live[host] -= 1
+                return {"id": seed}
+
+            argv = ["x", "--n", "12", "--hosts", f"@{pools}", "--out", f"{tmp}/r.jsonl"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(build, "build_item", stub):
+                build.main()
+        self.assertEqual(seen[:3], ["openrouter"] * 3)
+        self.assertEqual(set(seen[3:]), {"nebius"})
+        self.assertEqual(dict(peak), {"openrouter": 1, "nebius": 2})
+
     def test_a_quota_fills_each_bucket_and_no_more(self):
         def stub(ledger, seed, held, log, renderers, host, free):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
-            return {"id": seed, "bucket": skeleton.build_skeleton(seed, held_out=True)["bucket_target"]}
+            sk = skeleton.build_skeleton(seed, held_out=True)
+            return {"id": seed, "bucket": sk["bucket_target"], "source_type": sk["source_type"]}
 
         with tempfile.TemporaryDirectory() as tmp:
             argv = [
@@ -659,6 +685,50 @@ class HostPoolTests(unittest.TestCase):
                 build.main()
             kept = [json.loads(x)["bucket"] for x in Path(f"{tmp}/r.jsonl").read_text().splitlines()]
         self.assertEqual(collections.Counter(kept), {"xs": 3, "s": 2, "m": 4, "l": 2})
+
+
+class TypeQuotaTests(unittest.TestCase):
+    def test_a_type_quota_fills_each_source_type_and_no_more(self):
+        def stub(ledger, seed, held, log, renderers, host, free):
+            time.sleep(0.005)
+            if seed % 3 == 0:
+                raise ValueError("bad")
+            sk = skeleton.build_skeleton(seed)
+            return {"id": seed, "bucket": sk["bucket_target"], "source_type": sk["source_type"]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["x", "--n", "400", "--type-quota", "ai_chat:2,human_chat:4,web_page:1"]
+            argv += ["--hosts", "openrouter:4", "--out", f"{tmp}/r.jsonl"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(build, "build_item", stub):
+                build.main()
+            kept = [json.loads(x)["source_type"] for x in Path(f"{tmp}/r.jsonl").read_text().splitlines()]
+        self.assertEqual(collections.Counter(kept), {"ai_chat": 2, "human_chat": 4, "web_page": 1})
+
+
+class DocumentLanguageTests(unittest.TestCase):
+    LETTER = (
+        "Estimados propietarios: les informamos de que los trabajos de pintura del portal se ejecutarán del 10 al 14 "
+        "de noviembre y que el acceso principal permanecerá cerrado durante esos días."
+    )
+
+    def test_an_english_line_in_a_spanish_letter_fails(self):
+        line = "Just to confirm, the portal will be repainted from 10 to 14 November and the lift will be out."
+        with self.assertRaisesRegex(ValueError, "another language"):
+            build.check_document_language([{"text": "fyi", "pasted": self.LETTER + "\n\n" + line}], [line])
+        spanish = "Asimismo, el ascensor estará fuera de servicio el 12 de noviembre por la inspección anual."
+        build.check_document_language([{"text": "fyi", "pasted": self.LETTER + "\n\n" + spanish}], [spanish])
+
+    def test_a_page_note_without_a_date_goes_to_optional(self):
+        gold = {
+            "facts": [],
+            "notes": [
+                {"id": "g1", "text": "Register.", "quote": "Register.", "spans": [[0, 9]], "due": "2027-01-10"},
+                {"id": "p2", "text": "Slides.", "quote": "Slides.", "spans": [[0, 7]], "due": None},
+            ],
+        }
+        moved = judge_checks.drop_undated_page_notes({"source_type": "web_page"}, gold)
+        self.assertEqual((moved, [g["id"] for g in gold["notes"]]), (1, ["g1"]))
+        self.assertEqual(judge_checks.drop_undated_page_notes({"source_type": "ai_chat"}, gold), 0)
 
 
 class RepeatTests(unittest.TestCase):
@@ -695,6 +765,32 @@ class EmailStyleTests(unittest.TestCase):
         self.assertEqual(content.count("From: Ana Ruiz"), 1)
         self.assertIn("First.\n\nSecond.", content)
         self.assertEqual(content.count("From: "), 2)
+
+
+class LandmarkVenueTests(unittest.TestCase):
+    def test_a_city_landmark_venue_name_is_refused(self):
+        self.assertTrue(plan_mod.LANDMARK_VENUE.search("the reception at Glasgow Central Hotel"))
+        self.assertIsNone(plan_mod.LANDMARK_VENUE.search("the reception at the Lochview Rooms, Glasgow"))
+
+
+class SecretShapeTests(unittest.TestCase):
+    def test_a_generated_key_has_no_provider_prefix(self):
+        keys = [skeleton.secret(random.Random(i)) for i in range(300)]
+        self.assertFalse([k for k in keys if render.PROVIDER_KEY.search(k)])
+        self.assertTrue(any(":" in k for k in keys))
+
+    def test_provider_keys_and_valid_cards_are_masked_at_the_same_length(self):
+        valid = "4539 1488 0343 6467"
+        self.assertTrue(render.luhn_ok(valid.replace(" ", "")))
+        # Built from parts so that no key-shaped string sits in this file for a secret scanner to flag.
+        key, token = "sk" + "-" + "AbCdEfGhIjKlMnOpQrStUvWx", "ghp" + "_" + "0123456789abcdef"
+        text = f"my key is {key} and the card {valid}, or {token}"
+        out = render.defuse(text)
+        self.assertEqual(len(out), len(text))
+        render.check_secret_shapes(out)
+        self.assertEqual(out, render.defuse(text))  # every copy masks alike
+        with self.assertRaisesRegex(ValueError, "scanner"):
+            render.check_secret_shapes(text)
 
 
 class JudgeCheckTests(unittest.TestCase):
@@ -801,6 +897,123 @@ class JudgeCheckTests(unittest.TestCase):
         self.assertEqual(gold["facts"][0]["speaker"], "Ana Ruiz")
         self.assertNotIn("due", gold["facts"][0])
         self.assertEqual([n["id"] for n in gold["notes"]], ["n2"])
+
+    def note(self, nid, quote, text, due):
+        start = self.CONTENT.index(quote)
+        return {"id": nid, "quote": quote, "text": text, "due": due, "spans": [[start, start + len(quote)]]}
+
+    def test_a_speaker_label_is_cut_from_the_start_of_a_quote(self):
+        q = "User: I moved to Porto last spring"
+        gold = {"facts": [self.fact("f1", q, "Ana Ruiz", "Ana Ruiz moved to Porto.")], "notes": []}
+        self.assertEqual(judge_checks.strip_speaker_prefix(self.SK, self.CONTENT, gold), 1)
+        it = gold["facts"][0]
+        self.assertEqual(it["quote"], "I moved to Porto last spring")
+        self.assertEqual(self.CONTENT[it["spans"][0][0] : it["spans"][0][1]], it["quote"])
+
+    def test_a_dated_future_plan_becomes_a_note_or_folds_into_one(self):
+        gold = {
+            "facts": [
+                dict(
+                    self.fact("f1", "I teach maths there", "Ana Ruiz", "Ana Ruiz will hike on 1 November 2026."),
+                    kind="plan",
+                ),
+                dict(
+                    self.fact("f2", "I moved to Porto", "Ana Ruiz", "Ana Ruiz pays the rent on 2026-06-01."),
+                    kind="event",
+                ),
+                dict(self.fact("f3", "last spring", "Ana Ruiz", "Ana Ruiz moved on 2025-04-01."), kind="event"),
+            ],
+            "notes": [
+                self.note(
+                    "n1", "the rent rises to 900 euros in June", "Ana Ruiz pays the rent on 2026-06-01.", "2026-06-01"
+                )
+            ],
+        }
+        self.assertEqual(judge_checks.dated_plans_to_notes(self.SK, self.CONTENT, gold), (1, 1))
+        self.assertEqual([f["id"] for f in gold["facts"]], ["f3"])
+        self.assertEqual({n["id"]: n["due"] for n in gold["notes"]}, {"n1": "2026-06-01", "f1": "2026-11-01"})
+        self.assertEqual(gold["optional"][0]["same_as"], "n1")
+
+    def test_two_notes_due_the_same_day_about_one_thing_fold(self):
+        gold = {
+            "facts": [],
+            "notes": [
+                self.note(
+                    "n1",
+                    "I moved to Porto",
+                    "Ana Ruiz must bring a rain jacket to the hike on 2026-10-12.",
+                    "2026-10-12",
+                ),
+                self.note(
+                    "n2",
+                    "I teach maths there",
+                    "Ana Ruiz needs her rain jacket for the 2026-10-12 hike.",
+                    "2026-10-12",
+                ),
+                self.note("n3", "last spring", "Ana Ruiz must pay the rent on 2026-10-12.", "2026-10-12"),
+            ],
+        }
+        self.assertEqual(judge_checks.fold_same_day_notes(self.SK, gold), 1)
+        self.assertEqual([n["id"] for n in gold["notes"]], ["n1", "n3"])
+
+    def test_an_unsupported_planned_item_is_requoted_and_a_pasted_quote_goes_to_its_author(self):
+        gold = {
+            "facts": [
+                dict(
+                    self.fact("g1", "last spring", "Ana Ruiz", "Ana Ruiz teaches maths in Porto."),
+                    source="planned",
+                    keys=["maths"],
+                ),
+                dict(
+                    self.fact("p2", "the rent rises to 900 euros in June", "Ana Ruiz", "The rent rises to 900 euros."),
+                    source="labellers",
+                ),
+                dict(
+                    self.fact("p3", "Since you teach maths in Porto", "Ana Ruiz", "Ana Ruiz likes markets."),
+                    source="labellers",
+                ),
+            ],
+            "notes": [],
+        }
+        gold["facts"].append(
+            dict(self.fact("p4", "Saturday market", "Ana Ruiz", "The market is on Saturday."), source="labellers")
+        )
+        first = {
+            "items": [
+                {"id": "g1", "supported": False},
+                {"id": "p2", "supported": True, "author": "Rui Costa"},
+                {"id": "p3", "supported": False},
+                {"id": "[p4]", "supported": True, "passing": True},
+            ]
+        }
+        second = {"items": [{"id": "g1", "supported": True}]}
+        with mock.patch.object(judge_checks, "chat", side_effect=[json.dumps(first), json.dumps(second)]):
+            counts = judge_checks.check_support(None, self.SK, self.CONTENT, gold, ("x", "y"))
+        by_id = {g["id"]: g for g in gold["facts"]}
+        self.assertEqual(by_id["g1"]["quote"], "I moved to Porto last spring and I teach maths there.")
+        self.assertEqual(by_id["p2"]["speaker"], "Rui Costa")
+        self.assertNotIn("p3", by_id)
+        self.assertNotIn("p4", by_id)
+        self.assertEqual(
+            counts, {"unsupported": 2, "requoted": 1, "support_dropped": 1, "passing": 1, "document_author": 1}
+        )
+
+    def test_the_second_judge_asks_only_labeller_items_and_keeps_only_both_yes(self):
+        gold = {
+            "facts": [
+                dict(self.fact("g1", "last spring", "Ana Ruiz", "Ana Ruiz moved."), source="planned"),
+                dict(
+                    self.fact("p2", "I teach maths there", "Ana Ruiz", "Ana Ruiz teaches maths."), source="labellers"
+                ),
+                dict(self.fact("p3", "Saturday market", "Ana Ruiz", "The market is on Saturday."), source="labellers"),
+            ],
+            "notes": [],
+        }
+        reply = {"items": [{"n": 0, "supported": True, "keep": True}, {"n": 1, "supported": True, "keep": False}]}
+        with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)) as call:
+            self.assertEqual(judge_checks.second_judge(None, self.CONTENT, gold), (2, 1))
+        self.assertEqual(call.call_args[0][1:3], judge_checks.SECOND_JUDGE)
+        self.assertEqual([g["id"] for g in gold["facts"]], ["g1", "p2"])
 
     def test_a_sparse_row_keeps_only_planned_items_required(self):
         gold = {

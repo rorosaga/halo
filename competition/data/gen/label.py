@@ -507,6 +507,26 @@ def is_english(text):
     return foreign < 2 or foreign <= sum(w in ENGLISH_WORDS for w in words)
 
 
+def reads_english(text):
+    """Whether a line plainly reads as English: at least three common English words and twice as many as foreign ones.
+    Stricter than is_english, which passes any line with no foreign words."""
+    words = re.findall(r"\b[^\W\d_A-ZÀ-Ý][^\W\d_]*", NAME_PARTICLES.sub("", text))
+    english = sum(w in ENGLISH_WORDS for w in words)
+    return english >= 3 and english > 2 * sum(w in FOREIGN_WORDS for w in words)
+
+
+def reads_foreign(text):
+    """Whether a line plainly reads as another language: at least three common foreign words, twice the English ones."""
+    words = re.findall(r"\b[^\W\d_A-ZÀ-Ý][^\W\d_]*", NAME_PARTICLES.sub("", text))
+    foreign = sum(w in FOREIGN_WORDS for w in words)
+    return foreign >= 3 and foreign > 2 * sum(w in ENGLISH_WORDS for w in words)
+
+
+def languages_differ(line, around):
+    """Whether one text plainly reads as English and the other plainly as another language."""
+    return (reads_english(line) and reads_foreign(around)) or (reads_foreign(line) and reads_english(around))
+
+
 def normalize_speakers(sk, gold):
     """Write each fact's speaker as SPEC names it (the owner for the user, "assistant", or the cast member's full name);
     return how many changed."""

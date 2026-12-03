@@ -1,12 +1,15 @@
 """OpenAI-compatible chat client for Nebius Token Factory and OpenRouter, with a spend ledger and a hard budget."""
 
 import json
+import logging
 import os
 import random
 import threading
 import time
 import urllib.error
 import urllib.request
+
+logger = logging.getLogger(__name__)
 
 PROVIDERS = {
     "nebius": ("https://api.tokenfactory.nebius.com/v1/chat/completions", "NEBIUS_API_KEY"),
@@ -35,6 +38,7 @@ PRICES = {
     ("nebius", "google/gemma-3-27b-it"): (0.10, 0.30, 0.04),
     ("nebius", "openai/gpt-oss-120b"): (0.15, 0.60, 0.10),
     ("nebius", "zai-org/GLM-5.3-Flash"): (0.15, 0.50, 0.03),
+    ("nebius", "zai-org/GLM-5.4"): (1.40, 4.40, 1.40),
     ("nebius", "reflection/beam"): (0.25, 1.00, 0.05),
     ("openrouter", "deepseek/deepseek-v4.1-flash-1017"): (0.02, 0.20, 0.02),
     ("mistral", "mistral-small-2603"): (0.15, 0.60, 0.15),
@@ -49,6 +53,7 @@ TAX = {"nebius": 1.21}
 EXTRA = {
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": {"chat_template_kwargs": {"thinking": False}},
     "openai/gpt-oss-120b": {"reasoning_effort": "low"},
+    "zai-org/GLM-5.4": {"reasoning_effort": "low"},
     "deepseek-ai/DeepSeek-V4.1-Flash-1017#think": {},
     "MiniMaxAI/MiniMax-M3.1-Flash": {},
     # Beam refuses a retry turn whose earlier reasoning is not sent back; the retries here never send it.
@@ -65,6 +70,7 @@ EXTRA = {
 REASONING_HEADROOM = {
     "MiniMaxAI/MiniMax-M3.1-Flash": 10000,
     "openai/gpt-oss-120b": 3000,
+    "zai-org/GLM-5.4": 6000,
     "reflection/beam": 2000,
     "deepseek-ai/DeepSeek-V4.1-Flash-1017#think": 8000,
 }
@@ -174,6 +180,7 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
         ) as e:
             code = getattr(e, "code", None)
             if code in OVERFLOW_CODES and (provider, model) in OVERFLOW:  # a move to the next host takes no retry
+                logger.info("overflow: %s answered %s; moving to %s", provider, code, OVERFLOW[(provider, model)][0])
                 provider, model = OVERFLOW[(provider, model)]
                 continue
             if code in (400, 401, 403, 404) or attempt >= retries:

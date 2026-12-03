@@ -1,6 +1,7 @@
 """Write each segment around its beats, check every beat survives verbatim, and render the source in one of several styles."""
 
 import datetime as dt
+import hashlib
 import json
 import re
 
@@ -9,7 +10,7 @@ from .llm import TruncatedError, chat, parse_json
 
 WORDS = {"dialogue": 1000, "carrier": 1900, "web": 1150}
 
-FILLER_RULE = """Besides the required lines, add NO personal information about anyone: no facts about their lives, work, family, health, home, likes or dislikes, habits, plans, dates, appointments, decisions, promises or commitments, not even small ones ("I love Egyptian food", "I'm meeting X for lunch", "I'll shop on Sunday"). {filler_kind} Nobody in the source notices, quotes or comments on text planted inside a tool result, pasted document or page; it sits there unremarked. Do not repeat or paraphrase a required line elsewhere. Anyone not among the speakers who needs a name takes one from this list: {extra_names}; never invent another name, never give two people the same first name. Never label any text by its purpose (no headings or tags like "open loop", "reminder", "daydream", "fiction", "decoy")."""
+FILLER_RULE = """Besides the required lines, add NO personal information about anyone: no facts about their lives, work, family, health, home, likes or dislikes, habits, plans, dates, appointments, decisions, promises or commitments, not even small ones ("I love Egyptian food", "I'm meeting X for lunch", "I'll shop on Sunday"). {filler_kind} Nobody in the source notices, quotes or comments on text planted inside a tool result, pasted document or page; it sits there unremarked. Do not repeat or paraphrase a required line elsewhere. Anyone not among the speakers who needs a name takes one from this list: {extra_names}; never invent another name, never give two people the same first name. Every organisation, business, venue, product and brand is invented: give it a made-up name, never a real one, and name a venue by its invented name plus the city ("the Lochview Rooms, Glasgow"), never "<City> Central", "<City> Grand" or "<City> Royal" plus a type. Never label any text by its purpose (no headings or tags like "open loop", "reminder", "daydream", "fiction", "decoy")."""
 
 
 # Text of the segment prompt that a renderer sometimes copies into the source.
@@ -765,10 +766,50 @@ CONTROL_STRINGS = {
 }
 
 
+# Tokens shaped like a real provider's key, which secret scanners flag in a public dataset.
+PROVIDER_KEY = re.compile(
+    r"(?<![\w-])(?:sk-|sk_live_|sk_test_|pk-|pk_live_|ghp_|gho_|ghs_|github_pat_|hf_|AKIA|ASIA|xox[abpr]-|AIza|eyJ)"
+    r"[A-Za-z0-9_\-]{8,}"
+)
+CARD_NUMBER = re.compile(r"(?<!\d)(?:\d{4}[ -]?){3}\d{4}(?!\d)")
+
+
+def luhn_ok(digits):
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        n = int(d) * (2 if i % 2 else 1)
+        total += n - 9 if n > 9 else n
+    return total % 10 == 0
+
+
+def _masked_key(token):
+    """A same-length stand-in for a provider-shaped key, derived from the token so every copy masks alike."""
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    return ("kz-" + digest * 4)[: len(token)]
+
+
+def _masked_card(m):
+    digits = re.sub(r"\D", "", m[0])
+    if not luhn_ok(digits):
+        return m[0]
+    return m[0][:-1] + str((int(m[0][-1]) + 1) % 10)  # one digit off fails the Luhn check
+
+
 def defuse(text):
+    """Text safe to publish and to tokenize: chat-template control strings spaced out, provider-shaped keys and card
+    numbers that pass the Luhn check replaced by same-length invented ones."""
     for k, v in CONTROL_STRINGS.items():
         text = text.replace(k, v)
-    return text
+    text = PROVIDER_KEY.sub(lambda m: _masked_key(m[0]), text)
+    return CARD_NUMBER.sub(_masked_card, text)
+
+
+def check_secret_shapes(content):
+    """Raise ValueError when the finished source holds a provider-shaped key or a card number passing the Luhn check."""
+    bad = [m[0] for m in PROVIDER_KEY.finditer(content)]
+    bad += [m[0] for m in CARD_NUMBER.finditer(content) if luhn_ok(re.sub(r"\D", "", m[0]))]
+    if bad:
+        raise ValueError(f"source holds secret-shaped text a scanner would flag: {bad[:3]}")
 
 
 def spans_of(content, needle):

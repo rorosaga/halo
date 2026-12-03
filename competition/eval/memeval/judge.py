@@ -34,7 +34,8 @@ SUPPORT_KEEP_PROMPT = (
 Answer two questions for every item, separately.
 1. supported: does the quote itself state the item? The passage may tell you who is speaking, who is addressed and
 the date, but what the item claims must be in the quote: the right person, the same meaning, the same date. An item
-that adds what the quote does not say, or credits one person's words or acts to another, is not supported.
+that adds what the quote does not say, or credits one person's words or acts to another, is not supported. A relative
+time in the quote ("tonight", "this Sunday") turned into a date from the source date counts as stated.
 2. keep: is the item worth keeping under the rules the memory writer follows (answer this even when it is not
 supported, judging the item as written)? The rules:
 """
@@ -112,16 +113,22 @@ def judge_supported(client, item_id: str, text: str, preds: list[dict]) -> tuple
     return len(kept), len(picked), reply.get("usage") or {}
 
 
-def judge_support_keep(client, text: str, items: list[dict], **params) -> tuple[list[tuple[bool, bool] | None], dict]:
+def judge_support_keep(
+    client, text: str, items: list[dict], date: str | None = None, **params
+) -> tuple[list[tuple[bool, bool] | None], dict]:
     """(per item (supported, keep) or None when the judge left it out, usage) for items with ``text``, ``quote`` and
-    located ``spans``, in one call; ``params`` go to the client (max_tokens, reasoning_effort). Raises when the reply
-    holds no JSON object."""
+    located ``spans`` from a source written on ``date``, in one call; ``params`` go to the client (max_tokens,
+    reasoning_effort). Raises when the reply holds no JSON object."""
     blocks = []
     for n, it in enumerate(items):
         start, end = it["spans"][0]
         passage = text[max(0, start - PASSAGE_CHARS) : end + PASSAGE_CHARS]
         blocks.append(f"Item {n}: {with_due(it)}\nQuote {n}: {it['quote']}\nPassage {n}:\n{passage}\n")
-    messages = [{"role": "system", "content": SUPPORT_KEEP_PROMPT}, {"role": "user", "content": "\n".join(blocks)}]
+    head = f"Source date: {date}\n\n" if date else ""
+    messages = [
+        {"role": "system", "content": SUPPORT_KEEP_PROMPT},
+        {"role": "user", "content": head + "\n".join(blocks)},
+    ]
     reply = client.complete(messages, **{"temperature": 0, "max_tokens": 4096, **params})
     verdicts: list[tuple[bool, bool] | None] = [None] * len(items)
     for v in _json_reply(reply).get("items") or []:

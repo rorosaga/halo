@@ -12,8 +12,8 @@ from .llm import chat, parse_json
 from .plan import REMEMBER_REQUEST
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))  # memeval: halo-eval's package, stdlib only
-from memeval import checks  # noqa: E402
-from memeval.match import content_stems  # noqa: E402
+from memeval import checks, judge  # noqa: E402
+from memeval.match import content_stems, fold  # noqa: E402
 
 REWRITE_PROMPT = """Each numbered memory below comes with the date of the message it was taken from. Rewrite each so that:
 - it uses no relative time word ("currently", "now", "soon", "recently", "today", "tonight", "tomorrow", "next week", "last month", "in two weeks", "three days ago" and the like): give the absolute date, or month and year, it means counted from that message date, or drop the word when it adds nothing ("currently works at" becomes "works at");
@@ -21,6 +21,30 @@ REWRITE_PROMPT = """Each numbered memory below comes with the date of the messag
 Change nothing else: keep every name, place, number and date.
 Return JSON only: {"texts": [{"i": 0, "text": "...", "kind": "..."}]}"""
 KINDS = ("fact", "preference", "decision", "plan", "event")
+
+SUPPORT_PROMPT = """You check memories extracted from the source below. Each item gives its id, its quote (an exact span of the source), who it is credited to, and its text. Judge each item on its own and answer:
+- "supported": true when the quote, read in its place, states what the text says. These may come from outside the quote: the name of the person speaking or spoken to, a pronoun resolved from the conversation, a relative date resolved to a date, a year added to a date. False when the quote is a greeting, a lead-in ("just got this from the venue"), a bare heading or field ("Date: 24 January"), or when the text adds a fact the quote does not give.
+- "passing": true when the item is a passing detail the owner would not ask about months later (a step of the day's logistics, a remark, a maybe), or when it tells someone else's act, or words forwarded or quoted to the owner, as the owner's own act or decision; false otherwise.
+- "author": when the quote sits inside a document that a participant pastes, forwards or shows (a letter, quotation, receipt, email, notice, listing), the person or organisation that wrote the document, as the source names it; otherwise null.
+Return JSON only: {"items": [{"id": "p7", "supported": true, "passing": false, "author": null}]}, one entry per item."""
+# Held-out rows: halo-eval's keep-and-support judge, from a family other than DeepSeek, on labeller items.
+SECOND_JUDGE = ("nebius", "zai-org/GLM-5.4")
+SECOND_JUDGE_GROUP = 15
+MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
+DATE_IN_TEXT = (
+    (re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b"), lambda m: (int(m[1]), int(m[2]), int(m[3]))),
+    (
+        re.compile(rf"\b(\d{{1,2}}) ({MONTHS}),? (\d{{4}})\b"),
+        lambda m: (int(m[3]), MONTHS.split("|").index(m[2]) + 1, int(m[1])),
+    ),
+    (
+        re.compile(rf"\b({MONTHS}) (\d{{1,2}}),? (\d{{4}})\b"),
+        lambda m: (int(m[3]), MONTHS.split("|").index(m[1]) + 1, int(m[2])),
+    ),
+)
+MONTH_WORDS = frozenset(m.lower() for m in MONTHS.split("|"))
+# Two notes due the same day that share at least this share of the smaller one's content words say the same thing.
+NOTE_OVERLAP = 0.5
 
 SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
 # A message's opening label ("User: ", "05/06/2027, 21:19 - Ana Ruiz: "), which is not the speaker's words.
@@ -78,6 +102,23 @@ def fix_page_speakers(gold, author):
             it["speaker"] = author
             changed += 1
     return changed
+
+
+def strip_speaker_prefix(sk, content, gold):
+    """Cut a message's speaker label ("Nur Abdullah: ", "02/03/2026, 21:10 - Ana: ") from the start of a quote and move
+    its span past it. Returns how many quotes changed."""
+    marks = checks.headers(content, sk["source_type"], sk["owner"])
+    cast = {fold(s) for _, s in marks} | {"user", "assistant"}
+    cut = 0
+    for key in ("facts", "notes"):
+        for it in gold[key]:
+            m = HEADER.match(it["quote"])
+            label = m and fold(m[0].split(" - ")[-1].rsplit(":", 1)[0])
+            if m and (label in cast or label.split()[:1] == fold(sk["owner"]).split()[:1]) and it["quote"][m.end() :]:
+                it["quote"] = it["quote"][m.end() :]
+                it["spans"] = [[it["spans"][0][0] + m.end(), it["spans"][0][1]]] + it["spans"][1:]
+                cut += 1
+    return cut
 
 
 def fix_speakers(sk, content, gold):
@@ -178,6 +219,224 @@ def keep_planned_only(gold):
     return moved
 
 
+def _dates_in(text):
+    found = []
+    for pattern, make in DATE_IN_TEXT:
+        for m in pattern.finditer(text):
+            try:
+                found.append((m.start(), dt.date(*make(m))))
+            except ValueError:
+                continue
+    return [d for _, d in sorted(found)]
+
+
+def _overlap(a, b):
+    """Shared content words over the smaller set, leaving out the subject (the first two words) and date words, which
+    two notes about the same person on the same day share whatever they say."""
+
+    def words(text):
+        subject = content_stems(" ".join(text.split()[:2]))
+        return {w for w in content_stems(text) - subject if not w.isdigit() and w not in MONTH_WORDS}
+
+    wa, wb = words(a), words(b)
+    return len(wa & wb) / max(1, min(len(wa), len(wb)))
+
+
+def dated_plans_to_notes(sk, content, gold):
+    """A required fact of kind plan or event whose text names a date after its message date is a dated future event,
+    so a note due that date; one a required note due that day already says (NOTE_OVERLAP) folds into it with same_as.
+    Returns (made notes, folded)."""
+    source_date = dt.date.fromisoformat(sk["date"])
+    made = folded = 0
+    for it in [f for f in gold["facts"] if f.get("kind") in ("plan", "event")]:
+        anchor = anchor_date(content, it["spans"][0][0], source_date)
+        future = [d for d in _dates_in(it["text"]) if d > anchor]
+        if not future:
+            continue
+        due = future[0].isoformat()
+        gold["facts"].remove(it)
+        twin = next(
+            (n for n in gold["notes"] if n.get("due") == due and _overlap(n["text"], it["text"]) >= NOTE_OVERLAP), None
+        )
+        if twin:
+            _to_optional(gold, it, "fact", "dated event already a note", same_as=twin["id"])
+            folded += 1
+        else:
+            keep = ("id", "quote", "text", "spans", "source", "keys")
+            gold["notes"].append({k: it[k] for k in keep if k in it} | {"due": due})
+            made += 1
+    return made, folded
+
+
+def _best_sentence(content, marks, it):
+    """The sentence of the message holding the item's quote with the most of its key phrases, then the most of its
+    text's content words, as (quote, span); None when it is the quote already or shares nothing."""
+    pos = it["spans"][0][0]
+    bounds = [p for p, _ in marks] + [len(content)]
+    start = max((p for p in bounds[:-1] if p <= pos), default=0)
+    end = min((p for p in bounds if p > pos), default=len(content))
+    keys = [k.split("|")[0].strip().lower() for k in it.get("keys") or [] if k.strip()]
+    want = content_stems(it["text"])
+    best, best_score = None, (0, 0)
+    for m in SENTENCE.finditer(content, start, end):
+        quote = HEADER.sub("", m[0]).strip() if m.start() == start else m[0].strip()
+        if not quote or len(quote) > 240 or quote == it["quote"]:
+            continue
+        score = (sum(k in quote.lower() for k in keys), len(want & content_stems(quote)))
+        if score > best_score:
+            begin = content.index(quote, m.start())
+            best, best_score = (quote, [begin, begin + len(quote)]), score
+    return best
+
+
+def _judge_support(ledger, sk, content, items, model):
+    listing = "\n".join(
+        f"[{it['id']}] credited to {it.get('speaker', sk['owner'] or 'the page')} | quote: {it['quote']} | text: {it['text']}"
+        for it in items
+    )
+    msgs = [
+        {"role": "system", "content": SUPPORT_PROMPT},
+        {
+            "role": "user",
+            "content": f'<source type="{sk["source_type"]}" date="{sk["date"]}" owner="{sk["owner"]}">\n'
+            f"{content}\n</source>\n\n{listing}",
+        },
+    ]
+    out = parse_json(chat(ledger, *model, msgs, max_tokens=4000, temperature=0.0, purpose="support"))
+    return {str(v["id"]).strip("[]"): v for v in out.get("items") or [] if isinstance(v, dict) and v.get("id")}
+
+
+def check_support(ledger, sk, content, gold, model):
+    """Ask one judge call whether each required item's quote states its text, whether a labeller item is a passing
+    detail, and who wrote a quote inside a shown document. A fact a chat participant is credited with in such a document
+    goes to its author. An unsupported planned item moves to the best sentence of its own message if a second call
+    accepts it; every other unsupported item, and every passing labeller item, goes to gold.optional. An item the judge
+    leaves out stands. Returns the counts."""
+    items = [(key, it) for key in ("facts", "notes") for it in gold[key]]
+    if not items:
+        return {"unsupported": 0, "requoted": 0, "support_dropped": 0, "passing": 0, "document_author": 0}
+    got = _judge_support(ledger, sk, content, [it for _, it in items], model)
+    marks = checks.headers(content, sk["source_type"], sk["owner"])
+    cast = {s for _, s in marks}
+    authored = 0
+    for key, it in items:
+        author = got.get(it["id"], {}).get("author")
+        if (
+            key == "facts"
+            and isinstance(author, str)
+            and author.strip()
+            and any(checks.speaker_matches(it.get("speaker"), s, sk["owner"]) for s in cast)
+            and not checks.speaker_matches(it.get("speaker"), author, sk["owner"])
+        ):
+            it["speaker"] = author.strip()
+            authored += 1
+    failing = [(key, it) for key, it in items if got.get(it["id"], {}).get("supported") is False]
+    passing = [
+        (key, it)
+        for key, it in items
+        if it.get("source") != "planned"
+        and got.get(it["id"], {}).get("supported") is not False
+        and got.get(it["id"], {}).get("passing") is True
+    ]
+    for key, it in passing:
+        gold[key].remove(it)
+        _to_optional(gold, it, key[:-1], "passing detail")
+    retry = []
+    for key, it in failing:
+        found = _best_sentence(content, marks, it) if it.get("source") == "planned" else None
+        if found:
+            retry.append((key, it, found))
+        else:
+            gold[key].remove(it)
+            _to_optional(gold, it, key[:-1], "quote does not state the item")
+    requoted = 0
+    if retry:
+        moved = [dict(it, quote=q, spans=[span]) for _, it, (q, span) in retry]
+        again = _judge_support(ledger, sk, content, moved, model)
+        for key, it, (q, span) in retry:
+            if again.get(it["id"], {}).get("supported") is True:
+                it["quote"], it["spans"] = q, [span]
+                requoted += 1
+            else:
+                gold[key].remove(it)
+                _to_optional(gold, it, key[:-1], "quote does not state the item")
+    return {
+        "unsupported": len(failing),
+        "requoted": requoted,
+        "support_dropped": len(failing) - requoted,
+        "passing": len(passing),
+        "document_author": authored,
+    }
+
+
+class _LedgerClient:
+    """memeval's client interface over gen.llm.chat, so the second judge's calls land in the run's ledger."""
+
+    def __init__(self, ledger, provider, model):
+        self.ledger, self.provider, self.model = ledger, provider, model
+
+    def complete(self, messages, **params):
+        text = chat(
+            self.ledger,
+            self.provider,
+            self.model,
+            messages,
+            max_tokens=params.get("max_tokens", 4096),
+            temperature=0.0,
+            purpose="second_judge",
+        )
+        return {"content": text, "usage": {}}
+
+
+def second_judge(ledger, content, gold, model=SECOND_JUDGE):
+    """Held-out rows: ask halo-eval's judge_support_keep, in groups of SECOND_JUDGE_GROUP, about every required item the
+    labellers added; one it does not call both supported and worth keeping goes to gold.optional. Planned items are
+    not asked. Returns (asked, moved)."""
+    client = _LedgerClient(ledger, *model)
+    asked = [(key, it) for key in ("facts", "notes") for it in gold[key] if it.get("source") != "planned"]
+    moved = 0
+    for k in range(0, len(asked), SECOND_JUDGE_GROUP):
+        group = asked[k : k + SECOND_JUDGE_GROUP]
+        verdicts, _ = judge.judge_support_keep(client, content, [it for _, it in group])
+        for (key, it), verdict in zip(group, verdicts, strict=True):
+            if verdict != (True, True):
+                gold[key].remove(it)
+                _to_optional(gold, it, key[:-1], "second judge: unsupported or not worth keeping")
+                moved += 1
+    return len(asked), moved
+
+
+def fold_same_day_notes(sk, gold):
+    """Fold the weaker of two required notes due the same day, about the same person (the text's first two words), that
+    share NOTE_OVERLAP of the smaller one's content words, into gold.optional with same_as. Returns how many folded."""
+    notes = sorted(gold["notes"], key=lambda n: n["spans"][0][0])
+    gone = set()
+    for k, b in enumerate(notes):
+        for a in notes[:k]:
+            if a["id"] in gone or b["id"] in gone or not a.get("due") or a.get("due") != b.get("due"):
+                continue
+            same_subject = fold(a["text"]).split()[:2] == fold(b["text"]).split()[:2]
+            if same_subject and _overlap(a["text"], b["text"]) >= NOTE_OVERLAP:
+                keep = _prefer(dict(a, type="note"), dict(b, type="note"), sk["owner"])
+                drop = b if keep["id"] == a["id"] else a
+                gone.add(drop["id"])
+                gold["notes"] = [n for n in gold["notes"] if n["id"] != drop["id"]]
+                _to_optional(gold, drop, "note", "same-day note", same_as=keep["id"])
+    return len(gone)
+
+
+def drop_undated_page_notes(sk, gold):
+    """On a web page, a note is what a reader acts on by a date (registration closes, a price ends, a recall); move an
+    undated one to gold.optional. Returns how many moved."""
+    if sk["source_type"] != "web_page":
+        return 0
+    undated = [g for g in gold["notes"] if not g.get("due")]
+    for g in undated:
+        gold["notes"].remove(g)
+        _to_optional(gold, g, "note", "a page note with no date")
+    return len(undated)
+
+
 def drop_idle_notes(gold):
     """Move every note with no due date and a normal stake to gold.optional: a note needs a date or a stake. Runs
     after classify. Returns how many moved."""
@@ -213,13 +472,21 @@ def fold_duplicates(sk, gold):
 
 
 def apply_judge_checks(ledger, sk, content, gold, model, title):
-    """Run the three repairs in order and return their counts; `title` is the page title of a web page."""
+    """Run the repairs in order and return their counts; `title` is the page title of a web page. Code first (speakers,
+    speaker labels in quotes), then the text rewrite, dated plans to notes, the support call and the folds."""
     if author := source_author(sk, title):
         relabelled, moved, dropped = fix_page_speakers(gold, author), 0, 0
     else:
         relabelled, moved, dropped = fix_speakers(sk, content, gold)
+    prefixes = strip_speaker_prefix(sk, content, gold)
     rewritten, rt_dropped, converted = rewrite_texts(ledger, sk, content, gold, model)
-    return {
+    made, folded = dated_plans_to_notes(sk, content, gold)
+    support = check_support(ledger, sk, content, gold, model)
+    return support | {
+        "speaker_prefix_cut": prefixes,
+        "dated_plans_made_notes": made,
+        "dated_plans_folded": folded,
+        "same_day_notes": fold_same_day_notes(sk, gold),
         "speaker_relabelled": relabelled,
         "speaker_moved_to_owner_line": moved,
         "speaker_dropped": dropped,

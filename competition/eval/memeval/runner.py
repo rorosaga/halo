@@ -233,10 +233,20 @@ def build_client(args):
             raise SystemExit("--local loads the model in-process: it takes no --base-url, --json-mode or --extra-body")
         from memeval.local import LocalModel  # noqa: PLC0415  (torch and transformers exist only in the GPU image)
 
-        return LocalModel(args.model, args.batch_tokens)
+        return LocalModel(args.model, args.batch_tokens, getattr(args, "prefill_tokens", 0))
     if args.base_url:
         return ChatClient(args.base_url, args.model, api_key, timeout=args.timeout)
     raise SystemExit("give --base-url of an OpenAI-compatible server, or --local to load the model in-process")
+
+
+def probe_prefill(args) -> dict:
+    """``--model`` loaded in-process, and whether its GPU holds the batches the items form at ``--prefill-tokens``
+    (``LocalModel.probe_prefill``)."""
+    from memeval.local import LocalModel  # noqa: PLC0415  (torch and transformers exist only in the GPU image)
+
+    client = LocalModel(args.model, args.batch_tokens, args.prefill_tokens)
+    items = load_items(args.items)[: args.limit or None]
+    return client.probe_prefill([(it["id"], build_messages(it)) for it in items], args.max_tokens)
 
 
 def run(args) -> dict:
@@ -289,6 +299,7 @@ def run(args) -> dict:
         "base_url": args.base_url or "local:transformers",
         "attention": getattr(client, "attention", None),
         "batch_tokens": getattr(client, "batch_tokens", None),
+        "prefill_tokens": getattr(client, "prefill_tokens", None),
         "items": str(args.items),
         "n_items": len(items),
         "prompt_version": PROMPT_VERSION,

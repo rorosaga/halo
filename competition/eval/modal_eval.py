@@ -4,8 +4,11 @@ Run from the repository root:
   modal run competition/eval/modal_eval.py::smoke              both routes, base model, 14 short and 6 long items,
                                                                greedy and at temperature 0.15
   modal run competition/eval/modal_eval.py::tune                     the reference route on the smoke items, speed + seeds
-  modal run competition/eval/modal_eval.py::full --items PATH        the reference route (transformers, Halo image), 3 seeds
+  modal run competition/eval/modal_eval.py::full --items PATH        the reference route (transformers, Halo image), 3 seeds,
+                                                                     one H100 per seed in parallel, then one report
+  modal run competition/eval/modal_eval.py::merge --items PATH --run RUN  one report over seeds from separate full calls
   modal run competition/eval/modal_eval.py::crosscheck --items PATH  the same on SGLang; PATH is on the halo-runs Volume
+Put an items file on the Volume first: modal volume put halo-runs ITEMS.jsonl eval/NAME.jsonl (PATH /mnt/halo/eval/NAME.jsonl).
 Replies and reports land on the halo-runs Volume under /mnt/halo/eval/<run>/.
 """
 
@@ -40,7 +43,9 @@ volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 app = modal.App("halo-hc-eval")
 
 
-def _score(model: str, items: str, run: str, backend: str, seeds: str, temperature: float | None = None) -> dict:
+def _score(
+    model: str, items: str, run: str, backend: str, seeds: str, temperature: float | None = None, prefill: int = 0
+) -> dict:
     """Run run.sh once; return its headline per seed mean, the wall time and where the report is."""
     for sub in ("hf", "tmp", "eval"):
         Path("/mnt/halo", sub).mkdir(parents=True, exist_ok=True)
@@ -48,6 +53,8 @@ def _score(model: str, items: str, run: str, backend: str, seeds: str, temperatu
     env = {**os.environ, "MEMEVAL_BACKEND": backend, "SEEDS": seeds}
     if temperature is not None:  # else run.sh's default
         env["TEMPERATURE"] = str(temperature)
+    if prefill:  # else memeval.local.PREFILL_TOKENS
+        env["PREFILL_TOKENS"] = str(prefill)
     start = time.monotonic()
     proc = subprocess.run(["bash", f"{EVAL}/run.sh", model, items, out], env=env, check=False)
     wall = round(time.monotonic() - start)
@@ -133,9 +140,38 @@ def tune_transformers(model: str = BASE_MODEL) -> list[dict]:
     ]
 
 
-@app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600)
-def full_transformers(items: str, run: str, model: str = BASE_MODEL, seeds: str = "0 1 2") -> dict:
-    return _score(model, items, run, "transformers", seeds)
+# One seed's wall-clock cap on the reference route, which bounds a GO's cost at 3 seeds x this many H100 hours.
+FULL_SEED_TIMEOUT_S = 2 * 3600
+
+
+@app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=FULL_SEED_TIMEOUT_S)
+def full_transformers(items: str, run: str, model: str, seed: str, probe_prefill: int = 0) -> dict:
+    """One seed of the reference route, in its own container, under ``<run>/seed<n>``. With ``probe_prefill`` the
+    items' batches at that padded-prompt cap are probed first, and the seed runs at it only if they all fit."""
+    probe = None
+    if probe_prefill:
+        cmd = ["python", "-m", "memeval", "probe-prefill", "--items", items, "--model", model]
+        cmd += ["--prefill-tokens", str(probe_prefill)]
+        proc = subprocess.run(cmd, cwd=EVAL, env={**os.environ, "PYTHONPATH": EVAL}, capture_output=True, text=True)
+        lines = proc.stdout.strip().splitlines()
+        probe = json.loads(lines[-1]) if proc.returncode == 0 and lines else {"error": proc.stderr[-2000:]}
+        Path(f"/mnt/halo/eval/{run}").mkdir(parents=True, exist_ok=True)
+        Path(f"/mnt/halo/eval/{run}/probe_prefill.json").write_text(json.dumps(probe, indent=2))
+    prefill = probe_prefill if probe and probe.get("fits") else 0
+    return {"probe": probe, **_score(model, items, f"{run}/seed{seed}", "transformers", seed, prefill=prefill)}
+
+
+@app.function(image=halo_image, volumes={"/mnt/halo": volume}, timeout=30 * 60)
+def merge_seeds(items: str, run: str, seeds: list[str]) -> dict:
+    """Score the seeds' replies together into ``<run>/report.json`` (mean and spread across seeds)."""
+    volume.reload()
+    replies = [f"/mnt/halo/eval/{run}/seed{s}/replies_seed{s}.jsonl" for s in seeds]
+    out = f"/mnt/halo/eval/{run}/report.json"
+    cmd = ["python", "-m", "memeval", "score", "--items", items, "--replies", *replies, "--out", out]
+    subprocess.run(cmd, cwd=EVAL, env={**os.environ, "PYTHONPATH": EVAL}, check=True)
+    volume.commit()
+    report = json.loads(Path(out).read_text())
+    return {k: {"mean": round(v["mean"], 4), "std": round(v["std"], 4)} for k, v in report["across_seeds"].items()}
 
 
 @app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600)
@@ -156,9 +192,30 @@ def tune(model: str = BASE_MODEL) -> None:
 
 
 @app.local_entrypoint()
-def full(items: str, run: str = "base", model: str = BASE_MODEL, seeds: str = "0 1 2") -> None:
-    """The reported number: transformers in the stock Halo image, run.sh's default sampling."""
-    print(json.dumps(full_transformers.remote(items, run, model, seeds), indent=2))
+def full(items: str, run: str = "base", model: str = BASE_MODEL, seeds: str = "0 1 2", probe_prefill: int = 0) -> None:
+    """The reported number: transformers in the stock Halo image, run.sh's default sampling, one container per seed;
+    the report covers the seeds that finished, and says which. ``probe_prefill`` (one seed only) probes a larger
+    padded-prompt cap first and runs at it if it fits."""
+    if probe_prefill and len(seeds.split()) != 1:
+        raise SystemExit("--probe-prefill runs with one seed: every seed of a run must batch alike")
+    calls = {seed: full_transformers.spawn(items, run, model, seed, probe_prefill) for seed in seeds.split()}
+    done = []
+    for seed, call in calls.items():
+        try:
+            result = call.get()
+        except Exception as e:  # noqa: BLE001  a seed past its timeout is reported, the others still merge
+            result = {"run": f"{run}/seed{seed}", "error": f"{type(e).__name__}: {e}"}
+        print(json.dumps(result, indent=2))
+        if "across_seeds" in result:
+            done.append(seed)
+    if done:
+        print(json.dumps({"seeds": done, "across_seeds": merge_seeds.remote(items, run, done)}, indent=2))
+
+
+@app.local_entrypoint()
+def merge(items: str, run: str = "base", seeds: str = "0 1 2") -> None:
+    """One report over seeds run by separate ``full`` calls (seed 0 first, the others after its measured cost)."""
+    print(json.dumps(merge_seeds.remote(items, run, seeds.split()), indent=2))
 
 
 @app.local_entrypoint()

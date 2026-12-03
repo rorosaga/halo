@@ -928,8 +928,9 @@ class SchemaV3AndCheckTests(unittest.TestCase):
                 ]
             }
         )
-        verdicts, _ = judge_support_keep(judge, item["input"], gold, reasoning_effort="low")
+        verdicts, _ = judge_support_keep(judge, item["input"], gold, date="2026-11-30", reasoning_effort="low")
         self.assertEqual(verdicts, [(True, True), None, (False, True)])
+        self.assertTrue(judge.seen[0].startswith("Source date: 2026-11-30\n"))
         self.assertIn("Quote 1: I've been vegetarian since university", judge.seen[0])
         self.assertIn("worth keeping", SUPPORT_KEEP_PROMPT)
 

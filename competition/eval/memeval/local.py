@@ -14,16 +14,21 @@ from transformers import AutoModelForImageTextToText, AutoTokenizer
 # reply that loops to the limit grows every row's cache.
 KV_SHARE = 0.6
 # Padded prompt tokens prefilled in one batch: the prefill's activations, not the cache, bound a batch of long rows.
-# An H100 prefilled 108,939 in one batch of Ministral 3 8B; about 290k ran out of memory.
+# An H100 prefilled 108,939 in one batch of Ministral 3 8B; about 290k ran out of memory. A larger cap is adopted only
+# after ``probe_prefill`` passes it on the items, and then holds for every run, since batch makeup touches bf16 sums.
 PREFILL_TOKENS = 108_000
+# Reply tokens a probe batch decodes after its prefill: enough to start the cache's growth, not to answer.
+PROBE_REPLY_TOKENS = 16
 
 
 class LocalModel:
     """A Hub id or local checkpoint loaded on one GPU; ``complete_many`` answers a list of chats."""
 
-    def __init__(self, model_path: str, batch_tokens: int = 0):
-        """``batch_tokens`` caps the padded prompt-plus-reply tokens of a batch; 0 sizes it from free memory."""
+    def __init__(self, model_path: str, batch_tokens: int = 0, prefill_tokens: int = 0):
+        """``batch_tokens`` caps the padded prompt-plus-reply tokens of a batch, 0 sizing it from free memory;
+        ``prefill_tokens`` caps its padded prompt, 0 meaning ``PREFILL_TOKENS``."""
         self.model = model_path
+        self.prefill_tokens = prefill_tokens or PREFILL_TOKENS
         self.tokenizer = AutoTokenizer.from_pretrained(model_path)
         self.net, self.attention = self._load(model_path)
         self.net.eval()
@@ -58,12 +63,12 @@ class LocalModel:
 
     def _batches(self, encoded: list[tuple[str, list[int]]], max_tokens: int):
         """Longest first; a batch grows while its padded prompts plus replies fit ``batch_tokens`` and its padded
-        prompts fit ``PREFILL_TOKENS``."""
+        prompts fit ``prefill_tokens``."""
         batch: list[tuple[str, list[int]]] = []
         for key, ids in sorted(encoded, key=lambda e: -len(e[1])):
             prompt = len(batch[0][1]) if batch else len(ids)
             rows = len(batch) + 1
-            if batch and (rows * (prompt + max_tokens) > self.batch_tokens or rows * prompt > PREFILL_TOKENS):
+            if batch and (rows * (prompt + max_tokens) > self.batch_tokens or rows * prompt > self.prefill_tokens):
                 yield batch
                 batch = []
             batch.append((key, ids))
@@ -123,3 +128,41 @@ class LocalModel:
                         "batch_rows": len(batch),
                     },
                 )
+
+    def probe_prefill(self, jobs: list[tuple[str, list[dict]]], max_tokens: int) -> dict:
+        """Whether this GPU holds every batch ``complete_many`` would form from ``jobs`` at ``prefill_tokens`` whose
+        padded prompt exceeds the measured ``PREFILL_TOKENS``: each is prefilled and decodes ``PROBE_REPLY_TOKENS``,
+        with no split on out-of-memory. Returns the verdict, the batches probed, the largest padded prompt and the
+        peak memory in GiB."""
+        encoded = [(key, self._encode(messages)) for key, messages in jobs]
+        torch.cuda.reset_peak_memory_stats()
+        probed, largest, fits = 0, 0, True
+        for batch in self._batches(encoded, max_tokens):
+            width = max(len(ids) for _, ids in batch)
+            if len(batch) * width <= PREFILL_TOKENS:
+                continue
+            probed, largest = probed + 1, max(largest, len(batch) * width)
+            input_ids = torch.tensor([[self.pad] * (width - len(ids)) + ids for _, ids in batch], device="cuda")
+            mask = torch.tensor([[0] * (width - len(ids)) + [1] * len(ids) for _, ids in batch], device="cuda")
+            try:
+                with torch.inference_mode():
+                    self.net.generate(
+                        input_ids=input_ids,
+                        attention_mask=mask,
+                        max_new_tokens=PROBE_REPLY_TOKENS,
+                        min_new_tokens=PROBE_REPLY_TOKENS,
+                        pad_token_id=self.pad,
+                        do_sample=False,
+                    )
+            except torch.OutOfMemoryError:
+                fits = False
+            if not fits:
+                break
+        return {
+            "prefill_tokens": self.prefill_tokens,
+            "fits": fits,
+            "batches_probed": probed,
+            "largest_padded_prompt": largest,
+            "peak_gib": round(torch.cuda.max_memory_allocated() / 2**30, 2),
+            "batch_tokens": self.batch_tokens,
+        }

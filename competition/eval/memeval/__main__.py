@@ -9,6 +9,7 @@ From the repository root, with PYTHONPATH=competition/eval:
   python -m memeval validate competition/eval/items/smoke.jsonl
   python -m memeval locomo   --data PATH/locomo10.json --base-url URL --model NAME --out OUT [--judge-model M]
   python -m memeval audit    --rows ROWS.jsonl --env-file .env --out OUT   missed content, two outside auditors
+  python -m memeval probe-prefill --items ITEMS --model M --prefill-tokens 160000   one GPU, batches over the cap
   python -m memeval generate --split fresh --seed 7 --n 120 --out /tmp/memeval/fresh_seed7.jsonl
 """
 
@@ -22,7 +23,7 @@ from memeval.generate import write_items
 from memeval.items import load_items
 from memeval.locomo import run_locomo
 from memeval.report import format_comparison, format_report
-from memeval.runner import build_judge, load_env_file, run, score_replies
+from memeval.runner import build_judge, load_env_file, probe_prefill, run, score_replies
 from memeval.score import across_seeds, breakdown
 
 
@@ -38,6 +39,9 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--local", action="store_true", help="load --model in-process with transformers (one GPU)")
     r.add_argument(
         "--batch-tokens", type=int, default=0, help="--local: padded tokens per batch (0: from free memory)"
+    )
+    r.add_argument(
+        "--prefill-tokens", type=int, default=0, help="--local: padded prompt tokens per batch (0: the measured cap)"
     )
     r.add_argument("--model", required=True)
     r.add_argument("--api-key-env", default=None, help="name of the env var holding the key (never the key itself)")
@@ -125,6 +129,14 @@ def _parser() -> argparse.ArgumentParser:
     a.add_argument("--limit", type=int, default=0)
     a.add_argument("--out", required=True)
 
+    pp = sub.add_parser("probe-prefill", help="--local: whether one GPU holds the batches a padded-prompt cap forms")
+    pp.add_argument("--items", required=True)
+    pp.add_argument("--model", required=True)
+    pp.add_argument("--prefill-tokens", type=int, required=True)
+    pp.add_argument("--batch-tokens", type=int, default=0)
+    pp.add_argument("--max-tokens", type=int, default=8192, help="the run's reply cap, which sizes its batches")
+    pp.add_argument("--limit", type=int, default=0)
+
     g = sub.add_parser("generate", help="write fresh items from the seeded template generator")
     g.add_argument("--split", choices=("eval", "fresh", "train"), default="fresh")
     g.add_argument("--seed", type=int, required=True)
@@ -175,6 +187,8 @@ def main(argv=None) -> int:
         report = run_audit(args)
         rows = [json.loads(line) for line in (Path(args.out) / "rows.jsonl").read_text().splitlines()]
         print(format_audit(report, rows))
+    elif args.cmd == "probe-prefill":
+        print(json.dumps(probe_prefill(args)))
     elif args.cmd == "generate":
         n = write_items(args.out, split=args.split, seed=args.seed, n=args.n, buckets=tuple(args.buckets))
         print(f"wrote {n} items to {args.out}")

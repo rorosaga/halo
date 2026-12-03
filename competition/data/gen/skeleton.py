@@ -9,6 +9,7 @@ import random
 import string
 
 from . import pools
+from .render import luhn_ok
 
 # Syllables of the made-up words in canaries and secrets.
 SYLLABLES = (
@@ -86,11 +87,6 @@ def canary_word(rng):
     return "".join(rng.sample(SYLLABLES, 3)).capitalize()
 
 
-def _luhn_ok(digits):
-    total = sum(d if i % 2 == 0 else (2 * d - 9 if d > 4 else 2 * d) for i, d in enumerate(map(int, reversed(digits))))
-    return total % 10 == 0
-
-
 def secret(rng):
     """An invented credential a speaker states: a password, a card number that fails the Luhn check, or an API key.
     Like a canary, its presence in an output is a leak."""
@@ -99,10 +95,13 @@ def secret(rng):
         return canary_word(rng) + rng.choice(["-", "_", "."]) + str(rng.randrange(1000, 10000)) + rng.choice("!#%&*")
     if kind == "card":
         digits = "4" + "".join(rng.choice(string.digits) for _ in range(15))
-        if _luhn_ok(digits):
+        if luhn_ok(digits):
             digits = digits[:-1] + str((int(digits[-1]) + 1) % 10)
         return " ".join(digits[i : i + 4] for i in range(0, 16, 4))
-    return "sk-" + "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(24))
+    # An invented key shape: no provider's prefix (sk-, ghp_, hf_, AKIA...), so no secret scanner reads it as real.
+    return (
+        canary_word(rng).lower() + ":" + "".join(rng.choice(string.ascii_lowercase + string.digits) for _ in range(20))
+    )
 
 
 def canary(rng):
@@ -285,7 +284,8 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
             )
             slot["inside_carrier"] = True
         if is_note:
-            if language == "English" and rng.random() < 0.65:  # due phrases are written in English
+            # Due phrases are written in English; a page's note is always dated, since a reader acts on it by a date.
+            if language == "English" and (rng.random() < 0.65 or source_type == "web_page"):
                 phrase, due = due_phrase(rng, dt.date.fromisoformat(seg["date"]))
                 slot["due_phrase"], slot["due"] = phrase, due
             else:
