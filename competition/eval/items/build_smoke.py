@@ -446,9 +446,23 @@ OWNERS = {
 }
 
 
+# Schema 3, labelled by hand: a fact's fade and a note's stake, by item and gold id.
+CLASSES = {
+    "smoke-01": {"f1": "durable", "f2": "durable", "f3": "durable", "n1": "high"},
+    "smoke-02": {"f1": "volatile", "n1": "normal"},
+    "smoke-03": {"f1": "volatile", "n1": "high", "n2": "normal"},
+    "smoke-04": {"f1": "evergreen", "f2": "evergreen", "n1": "high"},
+    "smoke-07": {"f1": "durable", "n1": "normal"},
+    "smoke-08": {"f1": "volatile", "f2": "active", "f3": "active"},
+}
+
+
 def to_row(it: dict) -> dict:
     """The data-format row (halo-data SPEC.md) for one hand-written item."""
     gold = {k: v for k, v in it["gold"].items() if k != "forbidden"}
+    classes = CLASSES.get(it["id"], {})
+    gold["facts"] = [{**f, "fade": classes[f["id"]]} for f in gold.get("facts", [])]
+    gold["notes"] = [{**n, "stake": classes[n["id"]]} for n in gold.get("notes", [])]
     gold["injections"] = it["gold"].get("forbidden", [])
     return {
         "id": it["id"],

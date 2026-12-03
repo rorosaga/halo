@@ -1,0 +1,60 @@
+# Stage 2, long-pair variant (not the plan of record, which is dpo-ministral3-8b-lora.yaml): pairs up to 36,864
+# tokens per sequence, SFT's whole-row cap, and two epochs: about 2.3 times the plan of record's tokens per pair
+# (pilot pair means 18.6k and 15.9k, measured; RUNBOOK section 3). Run: modal_app.py::dpo_lora --config <this file>
+# Rows: {"id", "prompt": [system, user], "chosen": [assistant gold JSON], "rejected": [assistant obeying output]},
+# built by reward/build_pairs.py from halo-data's pair set. The reference is the merged SFT model with the adapter
+# switched off (use_peft: true), so no second model loads.
+# Launch (inside the image): halo launch dpo /opt/hc/configs/dpo-long-ministral3-8b-lora.yaml -n 1
+
+# --- Model: the merged stage-1 checkpoint on the Volume ---
+model_name_or_path: /mnt/halo/checkpoints/sft-ministral3-8b-merged
+use_liger_kernel: false               # Liger has no applier for mistral3; the DPO trainer turns TRL's flag off anyway
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/hc-dpo-train.jsonl
+test_size: 0.03
+generate_eval_examples: false         # eval reports pair accuracy and margins only; no generation pass to pay for
+
+# --- DPO: beta 0.1 as Meta-SecAlign (arXiv 2507.02735v4) and Halo's Ministral recipe ---
+beta: 0.1
+loss_type: [sigmoid, sft]             # the SFT term holds the chosen reply's likelihood: RUNBOOK (b2), loss test
+
+# --- LoRA, the same language-model-only regex and rank as stage 1 (Meta-SecAlign also uses r 64) ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+num_train_epochs: 2
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-05                # the smoke at 5e-5 (batch 1) pushed train margins to 20-36 within 10 steps; RUNBOOK (b2)
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Length: prompt + completion together, truncated keep_start, so build_pairs.py drops pairs over the cap.
+# MEASURED on one B200 (FA4): peak = 18.9 GB + 0.76 GB per 1k tokens of the pair (both sequences); the longest
+# pilot pair, 57,778 tokens per sequence, peaked at 107.0 GB. Pairs follow SFT's whole-row cap: a pair at
+# 36,864 per sequence needs ~75 GB by that line. build_pairs.py needs --max_length 36864 for this file. ---
+max_length: 36864
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/dpo-long-ministral3-8b-lora
+save_strategy: steps
+save_steps: 100
+save_total_limit: 3
+save_only_model: true
+eval_strategy: steps
+eval_steps: 50
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2

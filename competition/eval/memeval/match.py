@@ -144,7 +144,7 @@ def keys_present(pred_text: str, keys: list[str]) -> bool:
     return all(any(_has_phrase(folded, alt) for alt in group.split("|")) for group in keys)
 
 
-def _stems(text: str) -> set[str]:
+def content_stems(text: str) -> set[str]:
     """Folded content words with a plural ending removed."""
     out = set()
     for w in fold(text).split():
@@ -156,8 +156,8 @@ def _stems(text: str) -> set[str]:
 
 def anchor_words(gold: dict) -> set[str]:
     """The content words a statement of this gold entry must repeat."""
-    text = _stems(gold["text"])
-    return (text & _stems(gold.get("quote") or "")) or text
+    text = content_stems(gold["text"])
+    return (text & content_stems(gold.get("quote") or "")) or text
 
 
 def _states_date(folded_text: str, iso: str) -> bool:

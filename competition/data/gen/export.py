@@ -24,7 +24,7 @@ from pathlib import Path
 
 from .build import bucket_of, build_target
 from .chunking import build_chunk_messages, split_chunks
-from .prompt import build_messages
+from .prompt import SCHEMA_VERSION, build_messages
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +137,11 @@ def main():
             with open(path) as f:
                 rows = [json.loads(line) for line in f if line.strip()]
             for row in rows:
+                if row["meta"].get("schema_version") != SCHEMA_VERSION:
+                    raise ValueError(
+                        f"{row['id']} in {path} is schema {row['meta'].get('schema_version', 2)}, not {SCHEMA_VERSION}:"
+                        " its gold has no fade or stake. Run python -m gen.reclassify on the file first."
+                    )
                 row["mode"] = "whole"
                 row["prompt"] = build_messages(row["source_type"], row["date"], row["owner"], row["content"]) + [
                     _assistant(row["gold"])

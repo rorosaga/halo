@@ -11,6 +11,18 @@ COLUMNS = (
     ("json_lenient", "json", 100),
     ("json_strict", "strict", 100),
     ("truncated_rate", "cut_off", 100),
+    ("fade_agree", "fade", 100),
+    ("stake_agree", "stake", 100),
+    ("n_items", "n", 1),
+)
+# Gold-free checks (memeval.checks) and schema v3 validity, outside the score.
+CHECKS = (
+    ("speaker_line", "spk=line", 100),
+    ("relative_time_rate", "rel_time", 100),
+    ("near_duplicate_rate", "near_dup", 100),
+    ("repeat_rate", "repeat", 100),
+    ("fade_valid", "fade_ok", 100),
+    ("stake_valid", "stake_ok", 100),
     ("n_items", "n", 1),
 )
 
@@ -21,11 +33,11 @@ def _cell(value, scale) -> str:
     return f"{value * scale:.1f}" if isinstance(value, float) else str(value)
 
 
-def _table(title: str, groups: dict) -> list[str]:
-    head = f"{title:<18}" + "".join(f"{label:>12}" for _, label, _ in COLUMNS)
+def _table(title: str, groups: dict, columns=COLUMNS) -> list[str]:
+    head = f"{title:<18}" + "".join(f"{label:>10}" for _, label, _ in columns)
     lines = [head, "-" * len(head)]
     for name, metrics in groups.items():
-        lines.append(f"{name:<18}" + "".join(f"{_cell(metrics.get(k), s):>12}" for k, _, s in COLUMNS))
+        lines.append(f"{name:<18}" + "".join(f"{_cell(metrics.get(k), s):>10}" for k, _, s in columns))
     return lines
 
 
@@ -70,6 +82,7 @@ def format_report(report: dict) -> str:
         lines += [""] + _table("length (tokens)", rep["bucket"])
         lines += _sparse_lines(rep["overall"])
         lines += [""] + _table("input kind", rep["kind"])
+        lines += [""] + _table("checks, by kind", {"all": rep["overall"], **rep["kind"]}, CHECKS)
         if rep.get("tag"):
             lines += [""] + _table("tag", rep["tag"])
     for seed, use in report.get("usage", {}).items():

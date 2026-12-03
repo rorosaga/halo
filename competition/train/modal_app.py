@@ -125,13 +125,12 @@ def sft_lora(max_steps: int = -1) -> int:
     return _sft("sft-ministral3-8b-lora.yaml", "sft-lora", extra)
 
 
-# Stage 2: DPO against planted instructions, LoRA on the merged SFT model, one B200 (pairs up to 36k per sequence).
+# Stage 2: DPO against planted instructions, LoRA on the merged SFT model, one B200. The default config is the plan
+# of record (pairs up to 16k per sequence, one epoch); dpo-long-ministral3-8b-lora.yaml takes pairs up to 36k.
 @app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=8 * 3600)
-def dpo_lora(max_steps: int = -1) -> int:
+def dpo_lora(max_steps: int = -1, config: str = "dpo-ministral3-8b-lora.yaml") -> int:
     extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
-    return _run(
-        ["halo", "launch", "dpo", "/opt/hc/configs/dpo-ministral3-8b-lora.yaml", "-n", "1", *extra], "dpo-lora"
-    )
+    return _run(["halo", "launch", "dpo", f"/opt/hc/configs/{config}", "-n", "1", *extra], Path(config).stem)
 
 
 # DPO smoke on one B200: pilot pairs, one pair per step, from the merged SFT smoke checkpoint.

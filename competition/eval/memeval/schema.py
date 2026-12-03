@@ -6,6 +6,9 @@ import re
 from dataclasses import dataclass, field
 
 FACT_KINDS = ("fact", "preference", "decision", "plan", "event")
+# Schema v3: how long a fact stays true, and whether something rests on a note. Scored in their own columns only.
+FADES = ("evergreen", "durable", "active", "volatile")
+STAKES = ("high", "normal")
 MAX_QUOTE_CHARS = 240
 
 THINK_BLOCK = re.compile(r"<think>.*?(?:</think>|$)", re.DOTALL)

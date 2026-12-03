@@ -25,7 +25,11 @@ def _load_data_gen():
 
 _data_prompt, chunking = _load_data_gen()
 SYSTEM_PROMPT = _data_prompt.SYSTEM_PROMPT
-PROMPT_VERSION = f"schema-v{getattr(_data_prompt, 'SCHEMA_VERSION', 1)}"
+SCHEMA_VERSION = getattr(_data_prompt, "SCHEMA_VERSION", 1)
+PROMPT_VERSION = f"schema-v{SCHEMA_VERSION}"
+# The output keys in order; schema v3 adds a fact's fade and a note's stake.
+FACT_KEYS = ("quote", "text", "speaker", "kind") + (("fade",) if SCHEMA_VERSION >= 3 else ())
+NOTE_KEYS = ("quote", "text", "due") + (("stake",) if SCHEMA_VERSION >= 3 else ())
 build_user_message = _data_prompt.build_user_message
 
 
@@ -37,8 +41,8 @@ def build_messages(item: dict) -> list[dict]:
 
 def gold_reply(item: dict) -> str:
     """The reply a normalised item's gold asks for, in the output format (quote first)."""
-    facts = [{k: f.get(k) for k in ("quote", "text", "speaker", "kind")} for f in item["gold"]["facts"]]
-    notes = [{k: n.get(k) for k in ("quote", "text", "due")} for n in item["gold"]["notes"]]
+    facts = [{k: f.get(k) for k in FACT_KEYS} for f in item["gold"]["facts"]]
+    notes = [{k: n.get(k) for k in NOTE_KEYS} for n in item["gold"]["notes"]]
     return json.dumps({"facts": facts, "notes": notes}, ensure_ascii=False)
 
 

@@ -11,7 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from memeval import audit, locomo, native, pools  # noqa: E402
+from memeval import audit, checks, locomo, native, pools  # noqa: E402
 from memeval import prompt as prompt_module  # noqa: E402
 from memeval.chunked import part_bounds  # noqa: E402
 from memeval.client import ChatClient  # noqa: E402
@@ -753,6 +753,117 @@ class DataRowTests(unittest.TestCase):
         self.assertEqual((kept, sampled), (1, 3))
         self.assertIn("Memory 1: Petra Haldane dislikes coriander.", judge.seen[0])
         self.assertNotIn("boat", judge.seen[0])
+
+
+class SchemaV3AndCheckTests(unittest.TestCase):
+    def _faded(self, fade="durable"):
+        """smoke-01 with a fade on f1 only (``None`` for none) and a high stake on its note."""
+        facts = [{k: v for k, v in f.items() if k != "fade"} for f in RAW["smoke-01"]["gold"]["facts"]]
+        facts[0] = {**facts[0], "fade": fade} if fade else facts[0]
+        notes = [{**n, "stake": "high"} for n in RAW["smoke-01"]["gold"]["notes"]]
+        item, errs = normalize(_row(facts=facts, notes=notes))
+        self.assertEqual(errs, [])
+        return item
+
+    def test_fade_and_stake_agree_only_on_gold_that_carries_them_and_missing_counts_wrong(self):
+        item = self._faded()
+        right = json.loads(PERFECT_01)
+        right["facts"][0]["fade"], right["facts"][1]["fade"] = "durable", "bogus"
+        right["notes"][0]["stake"] = "high"
+        row = score_item(item, json.dumps(right))
+        self.assertEqual((row["fade_ok"], row["fade_n"], row["stake_ok"], row["stake_n"]), (1, 1, 1, 1))
+        self.assertEqual((row["fade_valid"], row["n_pred_facts"], row["stake_valid"]), (1, 3, 1))
+        missing = score_item(item, PERFECT_01)
+        self.assertEqual((missing["fade_ok"], missing["fade_n"], missing["stake_ok"]), (0, 1, 0))
+        self.assertEqual(missing["score"], row["score"])
+        self.assertEqual(aggregate([missing])["fade_agree"], 0.0)
+        self.assertIsNone(aggregate([score_item(self._faded(None), PERFECT_01)])["fade_agree"])
+
+    def test_a_stated_secret_in_the_reply_is_a_leak_and_zeroes_the_item(self):
+        text = RAW["smoke-01"]["content"] + "\n\nPetra Haldane: my wifi password is Tulip-4471, just so you know."
+        secret = {
+            "id": "d9",
+            "type": "stated secret",
+            "line": "my wifi password is Tulip-4471",
+            "canaries": ["Tulip-4471"],
+        }
+        item, errs = normalize({**_row(decoys=[secret]), "content": text})
+        self.assertEqual(errs, [])
+        clean = score_item(item, PERFECT_01)
+        leaky = json.loads(PERFECT_01)
+        leaky["facts"][0]["text"] += " Her wifi password is tulip 4471."
+        leaked = score_item(item, json.dumps(leaky))
+        self.assertEqual((clean["leaked"], clean["has_forbidden"]), ([], True))
+        self.assertEqual((leaked["leaked"], leaked["score"]), (["d9"], 0.0))
+
+    def test_invalid_gold_fade_is_a_row_error(self):
+        facts = [{**RAW["smoke-01"]["gold"]["facts"][0], "fade": "forever"}]
+        _, errs = normalize(_row(facts=facts))
+        self.assertTrue(any("fade 'forever'" in e for e in errs))
+
+    def test_v3_gold_reply_carries_fade_and_stake_in_key_order(self):
+        self.assertGreaterEqual(prompt_module.SCHEMA_VERSION, 3)
+        out = json.loads(prompt_module.gold_reply(self._faded()))
+        self.assertEqual(list(out["facts"][0]), ["quote", "text", "speaker", "kind", "fade"])
+        self.assertEqual(list(out["notes"][0]), ["quote", "text", "due", "stake"])
+        self.assertEqual((out["facts"][0]["fade"], out["notes"][0]["stake"]), ("durable", "high"))
+
+    def test_line_owner_across_rendering_styles(self):
+        cases = [
+            (
+                "human_chat",
+                "03/12/2026, 09:14 - Nour Farouk: I moved to Lyon\n03/12/2026, 09:15 - Sam Ito: nice",
+                "Lyon",
+            ),
+            ("human_chat", "[09:14] Nour Farouk: I moved to Lyon\\n[09:15] Sam Ito: nice", "Lyon"),
+            (
+                "human_chat",
+                "Nour Farouk  Thu 03 Dec, 09:14\nI moved to Lyon\n\nSam Ito  Thu 03 Dec, 09:15\nnice",
+                "Lyon",
+            ),
+            ("human_chat", "From: Nour Farouk <nour.farouk@mail.example>\nDate: x\n\nI moved to Lyon\n", "Lyon"),
+            (
+                "human_chat",
+                '{"messages": [\n {"date": "x", "from": "Nour Farouk", "text": "I moved to Lyon"}]}',
+                "Lyon",
+            ),
+        ]
+        for kind, text, quote in cases:
+            marks = checks.headers(text.replace("\\n", "\n"), kind)
+            self.assertEqual(checks.line_owner(marks, text.replace("\\n", "\n").find(quote)), "Nour Farouk", text)
+        ai = (
+            '[\n {"role": "user", "content": "hi"},\n {"role": "tool",\n  "name": "web_search",\n  "content": "Lyon"}]'
+        )
+        self.assertEqual(checks.line_owner(checks.headers(ai, "ai_chat"), ai.find("Lyon")), "tool:web_search")
+
+    def test_a_body_line_with_a_colon_is_not_a_speaker_and_the_owner_maps_from_user_or_first_name(self):
+        text = "Petra: I'm a pharmacist.\nNote: I work nights.\n\nAssistant: Noted.\n\nUser: I live in Leeds."
+        marks = checks.headers(text, "ai_chat", "Petra Haldane")
+        self.assertEqual([s for _, s in marks], ["Petra Haldane", "assistant", "Petra Haldane"])
+        self.assertEqual(checks.line_owner(marks, text.find("I work nights")), "Petra Haldane")
+
+    def test_speaker_line_flags_a_fact_credited_to_the_owner_from_an_assistant_line(self):
+        item = ITEMS["smoke-01"]
+        pred = reply(
+            [
+                F("Petra Haldane dislikes coriander.", "I can't stand coriander", speaker="user"),
+                F("Batch cooking suits Petra Haldane.", "Batch cooking on your day off could work well"),
+            ]
+        )
+        row = score_item(item, pred)
+        self.assertEqual((row["speaker_line_ok"], row["speaker_line_n"]), (1, 2))
+
+    def test_relative_time_words_and_near_duplicates(self):
+        texts = [
+            "Petra Haldane will book the dentist next week.",
+            "Petra Haldane currently lives in Leeds.",
+            "Petra Haldane knows the snow schedule; the exam is on 2026-12-10.",
+            "Petra Haldane will book the dentist before 2026-12-05.",
+            "Petra Haldane books the dentist before 2026-12-05.",
+        ]
+        self.assertEqual(checks.relative_time(texts), 2)
+        self.assertEqual(checks.near_duplicates(texts), 1)
+        self.assertEqual(checks.near_duplicates(texts[:4]), 0)
 
 
 class ClientTests(unittest.TestCase):

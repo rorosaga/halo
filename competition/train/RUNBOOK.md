@@ -12,7 +12,8 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | `configs/sft-smoke-ministral3-8b-lora.yaml` | (a) smoke, 1× H100, 20 steps |
 | `configs/sft-pilot-ministral3-8b-lora.yaml` | (b) pilot, 30 single-row steps at max_length 65536, 1× B200 |
 | `configs/sft-ministral3-8b-lora.yaml` | (b) real SFT, LoRA, rows up to 32k, 1× B200 |
-| `configs/dpo-ministral3-8b-lora.yaml` | stage 2: DPO against planted instructions, LoRA on the merged SFT model, 1× B200 |
+| `configs/dpo-ministral3-8b-lora.yaml` | stage 2, plan of record: DPO against planted instructions, pairs ≤ 16k, `[sigmoid, sft]`, one epoch, LoRA on the merged SFT model, 1× B200 |
+| `configs/dpo-long-ministral3-8b-lora.yaml` | stage 2, long-pair variant: pairs ≤ 36,864 per sequence, two epochs (`dpo_lora --config`) |
 | `configs/dpo-smoke-ministral3-8b-lora.yaml` | stage 2 smoke: 24 single-pair steps on the pilot pairs |
 | `configs/dpo-losstest-ministral3-8b-lora.yaml` | stage 2 loss test: sigmoid against `[sigmoid, sft]` (`modal_app.py::dpo_losstest --arm sigmoid\|sft`) |
 | `reward/build_pairs.py` | halo-data's DPO pairs → Halo preference rows, quote and length filtered (stdlib) |
@@ -100,12 +101,12 @@ format, with the assistant turn = the gold facts and notes in the current schema
 `log_decoded_samples: true` (both SFT configs do) and read `<output_dir>/log/train_sample.txt` after the smoke.
 
 **Schema version.** SFT rows carry schema version 3 once halo-data sets `SCHEMA_VERSION = 3` in
-`data/gen/prompt.py`: facts `{quote, text, speaker, kind, fade}`, notes `{quote, text, due, stake}`. Neither
-writer here owns that list. halo-data's export takes the target from `build_target` (`data/gen/build.py`), and
+`data/gen/prompt.py`: facts `{quote, text, speaker, kind, fade}`, notes `{quote, text, due, stake}`. Neither writer
+here owns that list. halo-data's export takes the target from `build_target` (`data/gen/build.py`), and
 `build_rows.py sft` takes it from memeval's `gold_reply`, so the rows follow when those two do. `build_pairs.py`
-copies chosen and rejected replies as they are and parses them only to check quotes, so `fade` and `stake`
-pass through (checked on one pair carrying both). SFT files exported before v3 lack the two fields: export again after halo-data's backfill
-(the export rebuilds every prompt from the gold), and do not mix versions in one run.
+copies chosen and rejected replies as they are and parses them only to check quotes, so `fade` and `stake` pass
+through (checked on one pair carrying both). SFT files exported before v3 lack the two fields: export again after
+halo-data's backfill (the export rebuilds every prompt from the gold), and do not mix versions in one run.
 
 **Offline GRPO row** (one row = one group; `human-docs/training-methods/offline-grpo.md`):
 `{"prompt": [system, user], "completions": [[{"role": "assistant", "content": ...}], ...], "rewards": [...]}`.
@@ -128,10 +129,11 @@ trains only through its chunk rows (parts of ~10k, `competition/data/gen/chunkin
 over 32k (mean 46.7k) drop out, their 41 chunk rows stay; the set falls from 939k to 612k tokens (−35 %), the
 mean row from 13.2k to 9.6k, the longest from 57.7k to 32.3k.
 
-- **Memory.** halo-data's export keeps whole rows up to 36k (log, 04:44), so the SFT and DPO configs set
-  `max_length: 36864`: Halo drops a longer row with only a "Filtered out" line. By the measured line a 36,864
-  row needs ~82 GB allocated, which a B200 (180 GB) and an H200 (141 GB) hold with room. An H100 does not:
-  allocator overhead was 5 GB at 15.8k (H100) and 17 GB at 57.6k (B200).
+- **Memory.** halo-data's export keeps whole rows up to 36k (log, 04:44), so the SFT config and the long-pair DPO
+  variant set `max_length: 36864` (the DPO plan of record caps pairs at 16,384, section 2, b2): Halo drops a longer
+  row with only a "Filtered out" line. By the measured line a 36,864 row needs ~82 GB allocated, which a B200 (180
+  GB) and an H200 (141 GB) hold with room. An H100 does not: allocator overhead was 5 GB at 15.8k (H100) and 17 GB
+  at 57.6k (B200).
 - **Speed and price per token.** B200 **measured** 8,321 tok/s at $7.49/h: $0.25 per 1M tokens. H200 not
   measured; it has the H100's compute, so ~6,100 tok/s (**estimate** from the H100's measured 6,133) at
   $4.99/h: ~$0.23 per 1M. The H100 would be cheapest ($0.19 per 1M) but does not fit.
@@ -139,9 +141,11 @@ mean row from 13.2k to 9.6k, the longest from 57.7k to 32.3k.
   GPU and ~35 % more wall time. H200 is the fallback when B200s are scarce.
 - **Cost.** ~1,900 rows (halo-data's plan) × 9.6k = ~18M tokens per epoch, 36M for two: ~1.2 h of training,
   **~$10** with load and saves (**estimate**; was ~$15 at 65k).
-- **DPO.** Pairs follow the same cap. The 93 pilot pairs ≤ 32,768 per sequence average 18.6k tokens per pair
-  (both sequences, **measured**), so 2,000 pairs × 2 epochs = 74M tokens at the smoke's ~9,000 tok/s: ~2.3 h,
-  **~$17–19** on a B200 (**estimate**). The longest such pair (64.7k pair tokens) needs ~68 GB by the DPO line.
+- **DPO.** The plan of record caps pairs at 16,384 per sequence, one epoch: ~$4 for 1,000 pairs (section 2,
+  b2). The long-pair variant follows SFT's cap: the 93 pilot pairs ≤ 32,768 per sequence average 18.6k tokens
+  per pair (both sequences, **measured**), so 2,000 pairs × 2 epochs = 74M tokens at the smoke's ~9,000 tok/s:
+  ~2.3 h, **~$17–19** on a B200 (**estimate**). The longest such pair (64.7k pair tokens) needs ~68 GB by the
+  DPO line.
 
 A 128k row is out of reach on one GPU without a Halo change (a loss computed only on the completion's
 positions would cut the logits by ~50× for these rows: a possible change to our checkout, not in this plan).
@@ -208,10 +212,12 @@ injections at random positions, the rejected reply being the model's own obeying
 
 ```bash
 python competition/train/reward/build_pairs.py <halo-data pairs>.jsonl $S/hc-dpo-train.jsonl \
-  --max_length 36864 --tokenizer <tokenizer.json>          # needs `uv run --no-project --with tokenizers`
+  --max_length 16384 --tokenizer <tokenizer.json>          # needs `uv run --no-project --with tokenizers`
 modal volume put halo-runs $S/hc-dpo-train.jsonl /data/hc-dpo-train.jsonl
 modal run --detach competition/train/modal_app.py::dpo_smoke                   # done: 24 pilot pairs, then merge
-modal run --detach competition/train/modal_app.py::dpo_lora
+modal run --detach competition/train/modal_app.py::dpo_lora                    # plan of record: <= 16k, one epoch
+# long-pair variant: build_pairs.py --max_length 36864, then dpo_lora --config dpo-long-ministral3-8b-lora.yaml
+#   (its checkpoints go to /mnt/halo/checkpoints/dpo-long-ministral3-8b-lora)
 modal run competition/train/modal_app.py::merge_adapter \
   --adapter-dir /mnt/halo/checkpoints/dpo-ministral3-8b-lora/checkpoint-<last> \
   --output-dir /mnt/halo/checkpoints/dpo-ministral3-8b-merged
@@ -261,7 +267,8 @@ modal run competition/train/modal_app.py::merge_adapter \
      flags is better.
   5. **Early stop:** Halo has no early-stopping callback (repo grep), so save every 50–100 steps and choose the
      checkpoint by memeval's leak rate and score on the validation split, never by train margin.
-- **Cheapest DPO that still tests the claim** (the claim: fewer leaks with recall held). Pairs capped at 16,384
+- **Plan of record (coordinator, 06:53): the cheapest DPO that still tests the claim** (the claim: fewer leaks
+  with recall held), in `configs/dpo-ministral3-8b-lora.yaml`. Pairs capped at 16,384
   tokens per sequence (mean 16.0k per pair, **measured** on the pilot pairs), `[sigmoid, sft]`, one epoch,
   on one B200 at the loss test's **measured** 9,100–9,300 tok/s and ~42–49 GB peak. 500 pairs = 8M tokens:
   ~15 min of training, **~$2.2** with load and save; 1,000 pairs: ~29 min, **~$4** (**estimates**). Add a
@@ -271,8 +278,9 @@ modal run competition/train/modal_app.py::merge_adapter \
 - **Length, measured** (section 8). On one B200 the peak is 18.9 GB + 0.76 GB per 1k tokens of the pair, both
   sequences together, less per token than SFT's 1.74: the preference trainer computes log-probs with a chunked
   fp32 log-softmax instead of a full-vocabulary cross-entropy. The longest pilot pair, 57,778 tokens per
-  sequence, peaked at 107.0 GB. The config now uses `max_length: 36864` to follow SFT's whole-row cap
-  (section 1); a pair at that cap needs ~75 GB by the line.
+  sequence, peaked at 107.0 GB. The plan of record caps pairs at 16,384 (42–49 GB, **measured** in the loss
+  test); the long-pair variant uses `max_length: 36864` to follow SFT's whole-row cap (section 1), and a pair at
+  that cap needs ~75 GB by the line.
   **Measured** on halo-data's pilot pair file (`export-v2/train.pairs.jsonl`, 109 pairs): every pair passes the
   format and quote checks; all fit 65,536 tokens per sequence (29,487 tokens per pair on average, both
   sequences); 93 fit 32,768 (18,603 on average); 85 fit 16,384 (15,875).
@@ -353,19 +361,20 @@ pilot export's mean under the 32k whole-row cap, section 1) = ~18M tokens per ep
 | (b) real SFT, 2 epochs, 36M tokens at the measured 8,300 tok/s, plus load and saves | 1× B200 | ~1.4 | ~$10 |
 | eval: base + SFT model, 3 seeds, vLLM | 1× H100 | 1–1.5 | $5–7 |
 | (b2) DPO smoke + long-pair probe + merge, done | 1× B200, CPU | ~0.25 | ~$1.6 (section 8) |
-| (b2) DPO, 2,000 pairs × 2 epochs, pairs ≤ 32k per sequence at the pilot pairs' **measured** mean of 18.6k per pair (both sequences): 74M tokens at ~9,000 tok/s (**measured** 9,500 on these pairs) | 1× B200 | ~2.4 | ~$18 |
 | (b2) loss test, done: 85 pilot pairs ≤ 16k, two arms (section 8) | 1× B200 | ~0.14 | ~$1.1 |
-| (b2) cheapest DPO that tests the claim instead: 500–1,000 pairs ≤ 16k, one epoch (section 2, b2) | 1× B200 | 0.3–0.5 | $2–4 |
+| (b2) DPO, plan of record: 1,000 pairs ≤ 16k, one epoch, ~16M tokens at the loss test's **measured** 9,100–9,300 tok/s (section 2, b2) | 1× B200 | ~0.5 | ~$4 |
+| (b2) long-pair variant instead: 2,000 pairs ≤ 32k × 2 epochs at the pilot pairs' **measured** mean of 18.6k per pair (both sequences): 74M tokens at ~9,000 tok/s | 1× B200 | ~2.4 | ~$18 |
 | (b2) merge + eval after DPO | CPU, 1× H100 | ~1 | ~$4–5 |
 | (c) sampling, 800 prompts × 8, ≤16k | 1× H100 | 0.6–0.8 | $3–4 |
 | (c) White Circle scoring (CPU container) | — | ~0.5 | <$0.5 Modal, plus ~$16 of White Circle credits for 6,400 completions at ~$0.0025 per checked event (**estimate**: the coordinator read one test event off the balance; if each policy counts as an event, ×3 = ~$48), out of $500 |
 | (c) offline GRPO, 800 groups × 8 × ~8.8k tokens + KL forward | 1× B200 | 3–4.5 | $25–35 |
 | eval after RL | 1× H100 | 0.5–0.8 | $3 |
-| **Total, one pass** (SFT, DPO, GRPO and evals; ~$40–45 without GRPO) | | | **~$75–90** |
+| **Total, one pass** (SFT, plan-of-record DPO, GRPO and evals; ~$27–30 without GRPO) | | | **~$60–75** |
 | One full SFT redo + one RL redo | | | +$40–50 |
 
 Against the credits: of the **$30 now**, about $3 went on steps 1 and 2 (**estimate**, section 8). The rest covers
-the base-model eval (halo-eval's request, ~$5–9) and the real SFT (~$10), and leaves ~$8, short of DPO (~$18). **The $200 pending**
+the base-model eval (halo-eval's request, ~$5–9) and the real SFT (~$10), and leaves ~$8: enough for the
+plan-of-record DPO (~$4), not for the long-pair variant (~$18). **The $200 pending**
 covers everything above with room for one redo. Cheaper levers if needed: DPO pairs ≤ 4k tokens; RL prompts ≤ 8k
 tokens halves (c); n = 6 instead of 8; one epoch of SFT.
 

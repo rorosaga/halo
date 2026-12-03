@@ -23,14 +23,14 @@ Run from `competition/data` with `NEBIUS_API_KEY` and `OPENAI_API_KEY` (the revi
 ```bash
 python -m gen.build --n 20 --start-seed 1 --out /tmp/rows.jsonl --budget 5 --workers 10
 python -m gen.build --n 20 --start-seed 900001 --held-out --out /tmp/heldout.jsonl --budget 5
-python -m gen.build --n 140 --keep 40 --start-seed 907100 --held-out --deepseek baseten --out /tmp/heldout.jsonl --workers 4
+python -m gen.build --n 160 --keep 40 --start-seed 907100 --held-out --hosts openrouter:8,baseten:2,nebius:4 --out /tmp/heldout.jsonl
 python -m gen.summarize /tmp/rows.jsonl
 python -m gen.pairs --rows /tmp/export/train.jsonl --out /tmp/export/train.pairs.jsonl
 uv run --no-project --with tokenizers python -m gen.export --rows /tmp/rows.jsonl /tmp/heldout.jsonl \
     --tokenizer /tmp/tokenizer.json --out-dir /tmp/export
 ```
 
-`--keep N` stops starting new seeds once N rows are kept, so a split stops at a row count rather than a seed count; `--n` caps the seeds tried.
+`--keep N` stops starting new seeds once N rows are kept, so a split stops at a row count rather than a seed count; `--n` caps the seeds tried. `--hosts openrouter:8,baseten:2,nebius:4` gives each DeepSeek host its own number of rows in flight, filled in that order, so the three hosts serve at once; a call a host refuses for rate, credit or a missing backend still moves to the next host.
 
 `python -m gen.teacher --items ITEMS.jsonl --out OUT/replies_seed0.jsonl` runs the labelling stages alone, with nothing planned, on rows in memeval's format and writes memeval replies, so the eval can score the labels the model learns from.
 

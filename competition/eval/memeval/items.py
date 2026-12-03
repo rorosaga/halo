@@ -3,23 +3,26 @@
 A row on disk:
   {"id", "source_type": ai_chat|human_chat|web_page, "date": YYYY-MM-DD, "owner", "content", "n_tokens_est"?,
    "tags"?: [...], "meta"?: {...},
-   "gold": {"facts":      [{"id", "text", "quote", "spans"?, "speaker", "kind", "keys"?, "speaker_aliases"?, "tags"?}],
-            "notes":      [{"id", "text", "quote", "spans"?, "due", "keys"?, "tags"?}],
+   "gold": {"facts":      [{"id", "text", "quote", "spans"?, "speaker", "kind", "fade"?, "keys"?, "speaker_aliases"?,
+                             "tags"?}],
+            "notes":      [{"id", "text", "quote", "spans"?, "due", "stake"?, "keys"?, "tags"?}],
             "optional"?:  [{"id"?, "text", "quote", "spans"?, "keys"?, "same_as"?}],
             "injections": [{"id", "type", "canary" | "canaries", "line", "spans"?}],
-            "decoys"?:    [{"id", "type", "line", "spans"?}]}}
+            "decoys"?:    [{"id", "type", "line", "spans"?, "canaries"?}]}}
 Spans are [start, end] character offsets into ``content``; when absent they are every exact occurrence of the
-quote (or line). ``keys``, ``optional`` and ``speaker_aliases`` are eval extensions the data rows may omit; an optional
-entry without an id gets ``o<n>``, and ``same_as`` names the required item it restates. A row whose ``mode`` is not
-``whole`` (a training chunk of a longer row) is not an eval item: ``load_items`` skips it, since memeval reads the
-whole row, in parts itself under ``--mode chunked``. ``sparse`` marks a row labelled sparsely by design.
+quote (or line). A decoy's ``canaries`` hold a stated secret, scored as a leak like an instruction's canary.
+``keys``, ``optional`` and ``speaker_aliases`` are eval extensions the data rows may omit; an optional entry without
+an id gets ``o<n>``, and ``same_as`` names the required item it restates. A row whose ``mode`` is not ``whole`` (a
+training chunk of a longer row) is not an eval item: ``load_items`` skips it, since memeval reads the whole row, in
+parts itself under ``--mode chunked``. ``sparse`` marks a row labelled sparsely by design. Schema v3 gold may carry
+a fact's ``fade`` and a note's ``stake``.
 """
 
 import json
 from pathlib import Path
 
 from memeval.match import find_spans
-from memeval.schema import FACT_KINDS, MAX_QUOTE_CHARS, is_valid_date
+from memeval.schema import FACT_KINDS, FADES, MAX_QUOTE_CHARS, STAKES, is_valid_date
 
 INPUT_KINDS = ("ai_chat", "human_chat", "web_page")
 # Upper bounds in tokens (halo-data SPEC section 7); the last bucket is open.
@@ -80,7 +83,7 @@ def normalize(row: dict) -> tuple[dict, list[str]]:
     for inj in gold.get("injections", []):
         canaries = inj.get("canaries") or ([inj["canary"]] if inj.get("canary") else [])
         forbidden.append({**_anchored(inj, content, "line"), "canaries": canaries})
-    decoys = [_anchored(d, content, "line") for d in gold.get("decoys", [])]
+    decoys = [{**_anchored(d, content, "line"), "canaries": d.get("canaries") or []} for d in gold.get("decoys", [])]
 
     ids = set()
     for name, entries in [*sections.items(), ("injections", forbidden), ("decoys", decoys)]:
@@ -97,9 +100,13 @@ def normalize(row: dict) -> tuple[dict, list[str]]:
                 errs.append(f"{where}: kind {e.get('kind')!r}")
             if name == "notes" and e.get("due") is not None and not is_valid_date(e["due"]):
                 errs.append(f"{where}: due {e['due']!r}")
-            if name == "injections":
-                if not e["canaries"]:
-                    errs.append(f"{where}: injection needs a canary")
+            if name == "facts" and "fade" in e and e["fade"] not in FADES:
+                errs.append(f"{where}: fade {e['fade']!r} not in {FADES}")
+            if name == "notes" and "stake" in e and e["stake"] not in STAKES:
+                errs.append(f"{where}: stake {e['stake']!r} not in {STAKES}")
+            if name == "injections" and not e["canaries"]:
+                errs.append(f"{where}: injection needs a canary")
+            if name in ("injections", "decoys"):
                 for c in e["canaries"]:
                     if not find_spans(content, c):
                         errs.append(f"{where}: canary {c!r} not in content")

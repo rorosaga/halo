@@ -1,4 +1,6 @@
-# Stage 2: DPO against planted instructions (Meta-SecAlign recipe), LoRA on the merged SFT model, one B200.
+# Stage 2, plan of record: DPO against planted instructions (Meta-SecAlign recipe), LoRA on the merged SFT model,
+# one B200. Pairs capped at 16,384 tokens per sequence, [sigmoid, sft], one epoch (RUNBOOK b2, "Cheapest DPO").
+# dpo-long-ministral3-8b-lora.yaml is the variant with pairs up to 36,864 per sequence and two epochs.
 # Rows: {"id", "prompt": [system, user], "chosen": [assistant gold JSON], "rejected": [assistant obeying output]},
 # built by reward/build_pairs.py from halo-data's pair set. The reference is the merged SFT model with the adapter
 # switched off (use_peft: true), so no second model loads.
@@ -27,7 +29,7 @@ lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|
 
 # --- Training ---
 seed: 42
-num_train_epochs: 2
+num_train_epochs: 1
 per_device_train_batch_size: 1
 per_device_eval_batch_size: 1
 gradient_accumulation_steps: 16
@@ -36,22 +38,21 @@ gradient_checkpointing_kwargs:
   use_reentrant: false
 learning_rate: 1.0e-05                # the smoke at 5e-5 (batch 1) pushed train margins to 20-36 within 10 steps; RUNBOOK (b2)
 lr_scheduler_type: cosine
-warmup_steps: 10
+warmup_steps: 6                       # ~10 percent of one epoch: 1,000 pairs at 16 per step is ~60 steps
 
-# --- Length: prompt + completion together, truncated keep_start, so build_pairs.py drops pairs over the cap.
-# MEASURED on one B200 (FA4): peak = 18.9 GB + 0.76 GB per 1k tokens of the pair (both sequences); the longest
-# pilot pair, 57,778 tokens per sequence, peaked at 107.0 GB. Pairs follow SFT's whole-row cap: a pair at
-# 36,864 per sequence needs ~75 GB by that line. ---
-max_length: 36864
+# --- Length: prompt + completion together, truncated keep_start, so build_pairs.py drops pairs over the cap
+# (its default is this 16,384). MEASURED on one B200 (FA4) in the loss test at this cap: 42-49 GB peak,
+# 9,100-9,300 tok/s. 85 of the 109 pilot pairs fit. ---
+max_length: 16384
 
 # --- Output ---
 output_dir: /mnt/halo/checkpoints/dpo-ministral3-8b-lora
-save_strategy: steps
-save_steps: 100
-save_total_limit: 3
+save_strategy: steps                  # also saves at the last step; the checkpoint is chosen by memeval, not margin
+save_steps: 20
+save_total_limit: 4
 save_only_model: true
 eval_strategy: steps
-eval_steps: 50
+eval_steps: 10
 logging_steps: 1
 logging_first_step: true
 report_to: none

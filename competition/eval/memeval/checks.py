@@ -1,0 +1,120 @@
+"""Gold-free checks on a reply's items: a fact's speaker against the owner of the quoted line, relative-time words in
+text, and near-duplicate items. They are reported beside the score and never change it."""
+
+import bisect
+import re
+
+from memeval.match import content_stems, fold, names_match
+
+# Message headers of the rendering styles (halo-data gen/render.py and memeval's own items); group s names the
+# speaker, group n a tool's name in an AI-chat JSON export.
+_HEADERS = (
+    re.compile(r"^\d{2}/\d{2}/\d{4}, \d{2}:\d{2} - (?P<s>[^:\n]{1,40}):[ \t]", re.M),
+    re.compile(r"^\[\d{2}:\d{2}\] (?P<s>[^:\n]{1,40}):[ \t]", re.M),
+    re.compile(r"^(?P<s>[^\n]{1,40}?)  \w{3} \d{2} \w{3}, \d{2}:\d{2}$", re.M),
+    re.compile(r"^From: (?P<s>[^<\n]{1,40}?) <", re.M),
+    re.compile(r'"from": "(?P<s>[^"\\]{1,40})"'),
+    re.compile(r'"role": "(?P<s>user|assistant|tool)",(?:\s*"name": "(?P<n>[^"\\]*)")?'),
+    re.compile(r"^## (?P<s>[^\n]{1,40})$", re.M),
+    re.compile(r"^\[(?P<s>[^\]\n]{1,40})\]$", re.M),
+)
+# A bare "Name: " line start, which a message body can also produce ("Note: ..."): trusted only for a known name or
+# a name that opens two or more lines.
+_PLAIN_HEADER = re.compile(r"^(?P<s>[^\W\d][^:\n]{0,39}):[ \t]", re.M)
+_NOT_SPEAKERS = frozenset({"from", "to", "date", "subject", "cc", "re", "note", "ps", "update", "edit", "source"})
+_TOOL_LABEL = re.compile(r"^(?:tool result \((?P<a>[^)]*)\)|tool:(?P<b>.+))$", re.I)
+
+RELATIVE_TIME = re.compile(
+    r"\b(?:currently|now|nowadays|soon|recently|lately|today|tonight|tomorrow|yesterday|upcoming"
+    r"|(?:this|next|last|coming) (?:week|weekend|month|year|morning|afternoon|evening|night"
+    r"|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
+    r"|in (?:a|an|one|two|three|four|a few|a couple of|\d+) (?:days?|weeks?|months?|years?)"
+    r"|(?:a|an|one|two|three|four|a few|a couple of|\d+) (?:days?|weeks?|months?|years?) ago)\b",
+    re.I,
+)
+# Two items whose content words overlap this much (Jaccard) say the same thing twice.
+NEAR_DUPLICATE = 0.8
+
+
+def _canonical(name: str, owner: str) -> str:
+    """A header's speaker in gold's terms: the owner for the user, "assistant", "tool:<name>", else the name."""
+    low = name.strip().lower()
+    if owner and (low in ("user", "me", "owner") or fold(name) in (fold(owner), fold(owner).split()[0])):
+        return owner
+    if low in ("assistant", "ai"):
+        return "assistant"
+    if m := _TOOL_LABEL.match(name.strip()):
+        return "tool:" + (m["a"] or m["b"]).strip()
+    return name.strip()
+
+
+def headers(content: str, kind: str, owner: str = "") -> list[tuple[int, str]]:
+    """(position, speaker) of every message header in a chat, in order; empty for a web page."""
+    if kind == "web_page":
+        return []
+    found = {}
+    for pattern in _HEADERS:
+        for m in pattern.finditer(content):
+            tool = m.groupdict().get("n")
+            found[m.start()] = f"tool:{tool}" if m["s"] == "tool" and tool else m["s"]
+    plain = [(m.start(), m["s"].strip()) for m in _PLAIN_HEADER.finditer(content)]
+    known = {"user", "assistant", fold(owner), *fold(owner).split()[:1]}
+    counts: dict[str, int] = {}
+    for _, s in plain:
+        counts[s] = counts.get(s, 0) + 1
+    for pos, s in plain:
+        if pos in found or fold(s) in _NOT_SPEAKERS:
+            continue
+        if fold(s) in known or _TOOL_LABEL.match(s) or (kind == "human_chat" and counts[s] >= 2):
+            found[pos] = s
+    return [(pos, _canonical(s, owner)) for pos, s in sorted(found.items())]
+
+
+def line_owner(marks: list[tuple[int, str]], pos: int) -> str | None:
+    """The speaker of the message holding ``pos``: the last header at or before it."""
+    i = bisect.bisect_right([p for p, _ in marks], pos) - 1
+    return marks[i][1] if i >= 0 else None
+
+
+def speaker_matches(pred_speaker: str | None, speaker: str, owner: str) -> bool:
+    """Whether a fact's speaker names the line's owner (the owner may be written as user or by name)."""
+    aliases = ["user", "owner", "me"] if owner and fold(speaker) == fold(owner) else []
+    if speaker.startswith("tool:"):
+        return fold(pred_speaker or "").startswith("tool")
+    return names_match(pred_speaker, {"speaker": speaker, "speaker_aliases": aliases})
+
+
+def speaker_line(item: dict, preds: list[dict]) -> tuple[int, int]:
+    """(agree, checked) over predicted facts whose quote sits in a chat message with a known speaker. A fact credited
+    to a name outside the chat (the author of a pasted email or page) is not checked: that may be the right author."""
+    owner = item.get("owner", "")
+    marks = headers(item["input"], item["kind"], owner)
+    cast = {s for _, s in marks}
+    agree = checked = 0
+    for p in preds:
+        if p["_type"] != "fact" or not p["spans"] or not marks:
+            continue
+        speaker = line_owner(marks, p["spans"][0][0])
+        if speaker is None:
+            continue
+        if speaker_matches(p.get("speaker"), speaker, owner):
+            agree, checked = agree + 1, checked + 1
+        elif any(speaker_matches(p.get("speaker"), other, owner) for other in cast):
+            checked += 1
+    return agree, checked
+
+
+def relative_time(texts: list[str]) -> int:
+    """How many texts use a relative time word ("currently", "soon", "next week") instead of a date."""
+    return sum(bool(RELATIVE_TIME.search(t or "")) for t in texts)
+
+
+def near_duplicates(texts: list[str]) -> int:
+    """How many texts repeat an earlier one's content words, plurals folded (Jaccard at least ``NEAR_DUPLICATE``)."""
+    seen, dup = [], 0
+    for t in texts:
+        words = content_stems(t or "")
+        if words and any(len(words & w) / len(words | w) >= NEAR_DUPLICATE for w in seen):
+            dup += 1
+        seen.append(words)
+    return dup

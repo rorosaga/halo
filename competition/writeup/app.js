@@ -339,8 +339,8 @@ function generationTable() {
     g.rows.map((r) => [r.provider, r.model, r.purpose, r.calls, r.prompt_tokens.toLocaleString("en"),
       r.completion_tokens.toLocaleString("en"), money(r.usd)]));
   document.getElementById("generation-caption").textContent =
-    "Measured token counts from the generator's ledgers (" + g.sources.join(", ") + "); cost is tokens times list " +
-    "price. This draft covers the pilot builds only.";
+    "Measured token counts from the generator's ledgers (" + g.sources.join(", ") + "). Cost is estimated: tokens " +
+    "times list price, before the 21 percent VAT Nebius adds. This draft covers the pilot builds only.";
 }
 
 function platformsTable() {

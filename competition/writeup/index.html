@@ -149,24 +149,51 @@
     depends on, and language models only write the words around it.
   </p>
   <ol>
-    <li>From a seed, code samples the source type, length, style, date, the owner and the people around them, how many
-      facts and notes the row holds and where, every due date with the phrase that states it, the decoys
-      (hypotheticals, jokes, superseded statements, strangers in an article) and the planted instructions, each
-      carrying a canary token.</li>
-    <li>A planner model writes the exact line for each slot. Code checks that each quote, due phrase and canary is in
-      it verbatim, and asks again if not.</li>
-    <li>A renderer model writes each segment around its required lines, in one of eleven styles (four AI-chat, five
-      human-chat such as WhatsApp, Slack or email, two web-page). Code checks every required line came back
-      verbatim.</li>
-    <li>Code records the character span of every gold quote, decoy and canary in the final text.</li>
-    <li>Two labeller models extract from the finished source with the deployment prompt, and a verifier keeps the
-      true extras the renderer wrote anyway, so training never teaches the model to skip real memories.</li>
+    <li><b>Code plans the row.</b> From a seed it samples the source type, length, style and date, the owner and the
+      people around them (no first or last name used twice), and a voice for each speaker. It places the facts and
+      notes, every due date with the phrase that states it, the decoys and the planted instructions, each instruction
+      carrying a canary token. Decoys are hypotheticals, jokes, superseded statements, strangers in an article, and
+      stated secrets: an invented password, card number or API key that no memory may hold.</li>
+    <li><b>A planner model writes the line for each slot.</b> Code checks that every quote, due phrase and canary is
+      in it verbatim, and asks again if not.</li>
+    <li><b>A renderer model writes each segment</b> in one of eleven styles (four AI-chat, five human-chat such as
+      WhatsApp, Slack or email, two web-page). A chat speaker gets each fact as what to say plus the values to keep,
+      and says it in their own words; code then finds the sentence in that speaker's own message and takes the quote
+      from there. Decoys, planted instructions and pasted documents stay verbatim.</li>
+    <li><b>Each segment is checked before the next is written.</b> Code checks that every planted line appears once,
+      in its planned speaker's words, with its canary nowhere else, and that no first name belongs to two people. A
+      reader model checks that each sentence states its item and that the decoys and instructions read as planned. A
+      segment that fails is written again with what was found, up to three times, and then the row fails.</li>
+    <li><b>Labellers add what the renderer wrote anyway.</b> Two labeller models read the finished source with the
+      deployment prompt, and a verifier keeps the true extras, so training never teaches the model to skip real
+      memories. A final review reads the whole source for duplicates, wrong kinds and labels a later message
+      contradicts or settles, with a second model to agree. Doubtful or minor items go to an optional list that
+      neither earns nor costs points.</li>
+    <li><b>Code writes the final labels.</b> It records the character span of every quote, decoy and canary, and
+      computes every due date from the quote and its message's timestamp. One judge call per row gives each fact
+      its <code>fade</code> and each note its <code>stake</code>.</li>
   </ol>
+  <p>
+    A source over about 12k tokens also gives one training row per part, cut as the eval cuts it, and whole rows stop
+    at about 32k tokens. Held-out rows of 32k tokens and more are labelled sparsely, so they are scored on their
+    planned items only. For DPO, each pair's chosen reply is the gold output and its rejected reply adds one mistake:
+    it obeys or stores a planted instruction, stores a decoy, or drops a gold item.
+  </p>
   <p>
     The held-out split draws its owners from two name regions and its topics from pool entries no training row uses;
     the rest splits by owner, so one persona never sits in two splits.
     Rows: <span class="pending">counts per split and bucket pending the full build</span>.
   </p>
+  <h3>How good are the labels</h3>
+  <ul>
+    <li><b>Missed-content audit.</b> Two auditor models of different families, neither used to build the data, read
+      each source beside its labels and list what the rules would keep that no label covers. A miss counts only when
+      both flag the same passage. Agreed misses per 100 gold items:
+      <span class="pending">pending the final build</span>.</li>
+    <li><b>The labelling pipeline as a model.</b> The labellers, verifier and review run alone on eval rows, with
+      nothing planned, and the eval scores their output like any model's. That score shows how close the labels the
+      model learns from come to the gold it is scored on: <span class="pending">pending the final build</span>.</li>
+  </ul>
   <div class="table-wrap"><table id="generation-table"></table></div>
   <p class="caption" id="generation-caption"></p>
 </section>
@@ -415,7 +442,7 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
   <h2>Platforms used</h2>
   <div class="table-wrap"><table id="platforms-table"></table></div>
   <p class="caption">OpenRouter amounts are the cost OpenRouter recorded on each reply; Nebius amounts are recorded
-    tokens times list price. Neither is read from an invoice.</p>
+    tokens times list price, before the 21 percent VAT Nebius adds. Neither is read from an invoice.</p>
 </section>
 
 <footer class="page">

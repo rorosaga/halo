@@ -26,7 +26,14 @@ from gen import plan as plan_mod  # noqa: E402
 from gen.build import build_gold  # noqa: E402
 from gen.dates import resolve  # noqa: E402
 from gen.label import _prefer, _split_parts, _widen_to_date, is_english, normalize_speakers  # noqa: E402
-from gen.render import find_free, key_phrases, locate_free, placement_problems, repair_planted, third_person  # noqa: E402
+from gen.render import (  # noqa: E402
+    find_free,
+    key_phrases,
+    locate_free,
+    placement_problems,
+    repair_planted,
+    third_person,
+)
 
 THURSDAY = dt.date(2025, 4, 17)
 
@@ -266,8 +273,50 @@ class ExportCutTests(unittest.TestCase):
             "owner": "Théo Moreau",
             "content": content,
             "gold": {"facts": [], "notes": [], "injections": [], "decoys": [], "optional": []},
-            "meta": {"held_out": False, "persona": {"name": "Théo Moreau", "city": "Lyon", "occupation": "nurse"}},
+            "meta": {
+                "held_out": False,
+                "persona": {"name": "Théo Moreau", "city": "Lyon", "occupation": "nurse"},
+                "schema_version": 3,
+            },
         }
+
+    def test_exported_targets_carry_fade_and_stake_and_an_old_row_is_refused(self):
+        row = self._row("hc-one", "User: I was born in Lyon. Remind me to pay rent by 2025-05-01.")
+        row["gold"]["facts"] = [
+            {
+                "quote": "I was born in Lyon",
+                "text": "Théo Moreau was born in Lyon.",
+                "speaker": "Théo Moreau",
+                "kind": "fact",
+                "fade": "evergreen",
+                "spans": [[6, 24]],
+            }
+        ]
+        row["gold"]["notes"] = [
+            {
+                "quote": "pay rent by 2025-05-01",
+                "text": "Théo Moreau must pay rent by 2025-05-01.",
+                "due": "2025-05-01",
+                "stake": "high",
+                "spans": [[38, 60]],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = Path(tmp) / "rows.jsonl"
+            rows.write_text(json.dumps(row) + "\n")
+            with mock.patch.object(sys, "argv", ["export", "--rows", str(rows), "--out-dir", tmp]):
+                export.main()
+            out = json.loads(Path(tmp, "train.jsonl").read_text().splitlines()[0])
+            target = json.loads(out["prompt"][-1]["content"])
+            self.assertEqual((target["facts"][0]["fade"], target["notes"][0]["stake"]), ("evergreen", "high"))
+            self.assertIn('"stake"', out["prompt"][0]["content"])
+            row["meta"].pop("schema_version")
+            rows.write_text(json.dumps(row) + "\n")
+            with (
+                mock.patch.object(sys, "argv", ["export", "--rows", str(rows), "--out-dir", tmp]),
+                self.assertRaisesRegex(ValueError, "reclassify"),
+            ):
+                export.main()
 
     def test_a_whole_row_over_the_cut_leaves_the_sft_file_and_its_chunks_stay(self):
         paragraph = "The assistant explains the sorting step once more, with an example. " * 6 + "\n\n"
