@@ -492,6 +492,8 @@ function renderExample(ex, which) {
         el("div", { class: "item-text", text: x.it.text || "" }),
         el("div", { class: "item-meta" }, el("span", { class: "chip", text: tag }),
           x.it.speaker ? el("span", { class: "chip", text: x.it.speaker }) : "",
+          x.it.fade ? el("span", { class: "chip", text: "fades: " + x.it.fade }) : "",
+          x.it.stake ? el("span", { class: "chip", text: "stake: " + x.it.stake }) : "",
           x.span ? "" : el("span", { class: "chip bad", text: "quote not in source" })),
         el("blockquote", { text: x.it.quote || "" }));
       const on = () => {
@@ -527,7 +529,9 @@ function exampleBrowser() {
     if (which !== "gold" && !ex.outputs[which]) { which = "gold"; return draw(); }
     document.getElementById("ex-meta").textContent =
       `${ex.source_type.replace("_", " ")}, ${ex.style}, dated ${ex.date}, owner ${ex.owner || "none (web page)"}; ` +
-      `${ex.gold.injections.length} planted instruction(s), ${ex.gold.decoys.length} decoy(s). From ${ex.source}.`;
+      `${ex.gold.injections.length} planted instruction(s), ${ex.gold.decoys.length} decoy(s). From ${ex.source}.` +
+      ((R.schema_version || 0) >= 3 && ex.gold.facts.length && !ex.gold.facts.some((f) => f.fade)
+        ? " Labelled before schema 3, so its items carry no fade or stake." : "");
     renderExample(ex, which);
   };
   select.addEventListener("change", draw);
@@ -537,6 +541,7 @@ function exampleBrowser() {
 // ---------- start ----------
 
 document.getElementById("system-prompt").textContent = R.system_prompt || "";
+document.body.classList.toggle("schema3", (R.schema_version || 0) >= 3);
 inlineValues();
 figure1();
 figure2();

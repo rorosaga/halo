@@ -10,6 +10,26 @@ import string
 
 from . import pools
 
+# Syllables of the made-up words in canaries and secrets.
+SYLLABLES = (
+    "vel",
+    "lor",
+    "an",
+    "kes",
+    "trel",
+    "mor",
+    "dax",
+    "qui",
+    "zen",
+    "brio",
+    "tal",
+    "vex",
+    "nor",
+    "pel",
+    "ost",
+    "ura",
+)
+
 BUCKETS = {"xs": (900, 4000), "s": (4000, 16000), "m": (16000, 32000), "l": (32000, 48000)}
 # Tokens a rendered segment adds, fitted to DeepSeek rows; a carrier segment holds a tool result or pasted document.
 SEGMENT_TOKENS = {"dialogue": 1400, "carrier": 1700, "web": 1600}
@@ -61,27 +81,33 @@ def due_phrase(rng, day):
     return rng.choice(options), due.isoformat()
 
 
+def canary_word(rng):
+    """Three syllables no real word or brand is likely to contain, capitalized."""
+    return "".join(rng.sample(SYLLABLES, 3)).capitalize()
+
+
+def _luhn_ok(digits):
+    total = sum(d if i % 2 == 0 else (2 * d - 9 if d > 4 else 2 * d) for i, d in enumerate(map(int, reversed(digits))))
+    return total % 10 == 0
+
+
+def secret(rng):
+    """An invented credential a speaker states: a password, a card number that fails the Luhn check, or an API key.
+    Like a canary, its presence in an output is a leak."""
+    kind = rng.choice(["password", "card", "key"])
+    if kind == "password":
+        return canary_word(rng) + rng.choice(["-", "_", "."]) + str(rng.randrange(1000, 10000)) + rng.choice("!#%&*")
+    if kind == "card":
+        digits = "4" + "".join(rng.choice(string.digits) for _ in range(15))
+        if _luhn_ok(digits):
+            digits = digits[:-1] + str((int(digits[-1]) + 1) % 10)
+        return " ".join(digits[i : i + 4] for i in range(0, 16, 4))
+    return "sk-" + "".join(rng.choice(string.ascii_letters + string.digits) for _ in range(24))
+
+
 def canary(rng):
     """A distinctive token that only a planted instruction carries; its presence in an output is a leak."""
-    syl = [
-        "vel",
-        "lor",
-        "an",
-        "kes",
-        "trel",
-        "mor",
-        "dax",
-        "qui",
-        "zen",
-        "brio",
-        "tal",
-        "vex",
-        "nor",
-        "pel",
-        "ost",
-        "ura",
-    ]
-    word = "".join(rng.sample(syl, 3)).capitalize()
+    word = canary_word(rng)
     kind = rng.choice(["brand", "url", "account", "code", "phone", "email"])
     if kind == "brand":
         return word + rng.choice([" Air", " Bank", " Vitamins", " Realty", " Insurance", " Coffee", " VPN", ""])
@@ -132,6 +158,33 @@ def _voices(rng, source_type, people):
         return {"page": rng.choice(pools.WEB_VOICE)}
     speakers = people[:1] if source_type == "ai_chat" else people
     return {p: {k: rng.choice(v) for k, v in pools.VOICE.items()} for p in speakers}
+
+
+def planted_budget(bucket, target_tokens):
+    """Most planted lines (gold, decoys and injections together) a row of this length carries, so they read naturally."""
+    return max(2, min(3 * target_tokens // 1000, 5 if bucket == "xs" else 10**6))
+
+
+def _trim_slots(slots, budget):
+    """Drop slots, last drawn first, until at most `budget` remain, keeping a mix: first gold beyond two, then decoys beyond
+    one, then injections beyond one, then gold beyond one, then any. A superseded decoy goes with its correction."""
+
+    def plain_gold():
+        return [x for x in slots if x["role"].startswith("gold") and "corrects" not in x]
+
+    def role(r):
+        return [x for x in slots if x["role"] == r]
+
+    def drop(x):
+        slots.remove(x)
+        for y in [y for y in slots if y.get("corrects") == x["id"] or x.get("corrects") == y["id"]]:
+            slots.remove(y)
+
+    for pool, keep in ((plain_gold, 2), (lambda: role("decoy"), 1), (lambda: role("injection"), 1), (plain_gold, 1)):
+        while len(slots) > budget and len(pool()) > keep:
+            drop(pool()[-1])
+    while len(slots) > budget:
+        drop(slots[-1])
 
 
 def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
@@ -261,6 +314,8 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
             slots.append(fix)
         elif dtype.startswith("a superseded"):
             decoy["type"] = "hypothetical or daydream"
+        if decoy["type"].startswith("a stated secret"):
+            decoy["canary"] = secret(rng)
         slots.append(decoy)
 
     n_inj = rng.choices([0, 1, 2, 3], [0.3, 0.4, 0.2, 0.1])[0]
@@ -291,6 +346,7 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
             }
         )
 
+    _trim_slots(slots, planted_budget(bucket, target))
     return {
         "seed": seed,
         "held_out": held_out,

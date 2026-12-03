@@ -48,11 +48,12 @@ def _read_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-def _load_prompt() -> str:
+def _load_prompt() -> tuple[str, int]:
+    """The shared system prompt and its schema version, so the page shows the format the data uses today."""
     spec = importlib.util.spec_from_file_location("halo_data_prompt", PROMPT_FILE)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.SYSTEM_PROMPT
+    return module.SYSTEM_PROMPT, module.SCHEMA_VERSION
 
 
 def resolve_meta(report: dict, meta: dict, baselines: dict) -> dict:
@@ -191,6 +192,7 @@ def main() -> None:
     ids = [i for i in args.examples.split(",") if i]
     examples = collect_examples(args.rows, ids, runs, [replies for _, replies in collected])
 
+    system_prompt, schema_version = _load_prompt()
     args.out.mkdir(parents=True, exist_ok=True)
     _write_js(
         args.out / "results.js",
@@ -202,7 +204,8 @@ def main() -> None:
             "general": general,
             "cicada": cicada,
             "generation": collect_ledgers(args.ledger),
-            "system_prompt": _load_prompt(),
+            "system_prompt": system_prompt,
+            "schema_version": schema_version,
         },
     )
     _write_js(args.out / "examples.js", "HALO_EXAMPLES", {"examples": examples})

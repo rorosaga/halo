@@ -22,8 +22,10 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | `reward/sample_completions.py` | N completions per prompt with vLLM (runs in Halo's vLLM image) |
 | `reward/combine_rewards.py` | code reward (halo-eval's `score_item`) + 0.3 × White Circle → offline GRPO rows (stdlib) |
 
-`build_rows.py` and `combine_rewards.py` were run on one toy item: a gold reply scored 1.4, an unsupported
-one 0.15, and a completion without a White Circle score was dropped. The GPU runs are in section 8.
+`build_rows.py` and `combine_rewards.py` were run on the 14 items of `eval/items/smoke_plus_fresh.jsonl`
+(**measured**): each gold reply scored 1.4 and an empty one 0.15. An earlier toy run showed that a completion
+without a White Circle score is dropped. Both read items through memeval's `load_items`. The GPU runs are in
+section 8.
 
 ## 0. Facts that shape every run
 
@@ -78,7 +80,7 @@ one 0.15, and a completion without a White Circle score was dropped. The GPU run
 ## 1. Data layout
 
 **SFT row.** halo-data's rows already carry the full conversation, assistant turn included, in a `prompt`
-column (`halo-data/gen/build.py`), so they train as is with `conversation_field: prompt`. The file Halo reads
+column (`data/gen/build.py`), so they train as is with `conversation_field: prompt`. The file Halo reads
 should hold only `id` and that column: the nested `gold` and `meta` columns go through Arrow schema inference
 when Halo loads the JSONL (`load_dataset("json")`), where a field that changes type between rows fails the
 load (**unverified for these rows**; stripping them removes the question). `build_rows.py sft` writes the same
@@ -87,15 +89,23 @@ shape from eval-format items under the same `prompt` name:
 ```json
 {"id": "hc-000123",
  "prompt": [
-   {"role": "system", "content": "<memeval SYSTEM_PROMPT v0>"},
+   {"role": "system", "content": "<SYSTEM_PROMPT from data/gen/prompt.py>"},
    {"role": "user", "content": "Input type: chat between people\nDate: 2026-11-30\n\n<input>\n...\n</input>"},
    {"role": "assistant", "content": "{\"facts\": [...], \"notes\": [...]}"}]}
 ```
 
 `python reward/build_rows.py sft items.jsonl sft.jsonl [--max_chars N]` writes these from halo-eval's item
-format, with the assistant turn = the gold facts and notes in output format v0. Rendered, a row is
+format, with the assistant turn = the gold facts and notes in the current schema. Rendered, a row is
 `<s>[SYSTEM_PROMPT]…[/SYSTEM_PROMPT][INST]…[/INST]{json}</s>`; only `{json}</s>` carries loss. Set
 `log_decoded_samples: true` (both SFT configs do) and read `<output_dir>/log/train_sample.txt` after the smoke.
+
+**Schema version.** SFT rows carry schema version 3 once halo-data sets `SCHEMA_VERSION = 3` in
+`data/gen/prompt.py`: facts `{quote, text, speaker, kind, fade}`, notes `{quote, text, due, stake}`. Neither
+writer here owns that list. halo-data's export takes the target from `build_target` (`data/gen/build.py`), and
+`build_rows.py sft` takes it from memeval's `gold_reply`, so the rows follow when those two do. `build_pairs.py`
+copies chosen and rejected replies as they are and parses them only to check quotes, so `fade` and `stake`
+pass through (checked on one pair carrying both). SFT files exported before v3 lack the two fields: export again after halo-data's backfill
+(the export rebuilds every prompt from the gold), and do not mix versions in one run.
 
 **Offline GRPO row** (one row = one group; `human-docs/training-methods/offline-grpo.md`):
 `{"prompt": [system, user], "completions": [[{"role": "assistant", "content": ...}], ...], "rewards": [...]}`.
@@ -501,8 +511,8 @@ no GGUF or MLX path of its own.
 
 ## 7. Open questions for the coordinator
 
-1. Prompt and schema: settled in halo-data's `competition/data/gen/prompt.py`; schema v2 (quote first, D2) is
-   pending from halo-data. `build_rows.py` and `build_pairs.py` follow it (quote order does not affect them).
+1. Prompt and schema: owned by halo-data's `competition/data/gen/prompt.py`; schema v3 adds `fade` and
+   `stake` (section 1, Schema version). `build_rows.py` and `build_pairs.py` follow it.
 2. White Circle: ~$0.0025 per checked event (coordinator, from one event; estimate). Whether one completion
    checked against three policies is one event or three decides $16 vs $48 per scoring pass: score 10
    completions first and read the balance.

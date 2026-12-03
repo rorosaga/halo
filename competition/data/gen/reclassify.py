@@ -1,0 +1,54 @@
+"""Backfill schema 3's fade and stake into rows already built, with the classification step alone, and rewrite each
+row's prompt and target to schema 3.
+
+usage: python -m gen.reclassify --rows IN.jsonl --out OUT.jsonl [--budget 1] [--deepseek openrouter]
+"""
+
+import argparse
+import json
+import logging
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from .build import DEEPSEEK, VERIFIER, build_target, hosted
+from .classify import classify
+from .llm import Ledger, call_context
+from .prompt import SCHEMA_VERSION, build_messages
+
+logger = logging.getLogger(__name__)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--rows", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--budget", type=float, default=1.0)
+    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--deepseek", choices=sorted(DEEPSEEK), default="openrouter")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+    ledger = Ledger(args.budget, args.out + ".ledger.jsonl")
+    with open(args.rows) as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+
+    def one(row):
+        call_context.row = row["id"]
+        sk = {k: row[k] for k in ("source_type", "date", "owner")}
+        row["meta"]["classes"] = classify(ledger, sk, row["content"], row["gold"], hosted(VERIFIER, args.deepseek))
+        row["meta"]["schema_version"] = SCHEMA_VERSION
+        target = json.dumps(build_target(row["gold"]), ensure_ascii=False)
+        row["prompt"] = build_messages(row["source_type"], row["date"], row["owner"], row["content"]) + [
+            {"role": "assistant", "content": target}
+        ]
+        return row
+
+    with ThreadPoolExecutor(args.workers) as ex, open(args.out, "w") as f:
+        for row in ex.map(one, rows):
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            logger.info("%s %s", row["id"], row["meta"]["classes"])
+    logger.info("spent %.3f dollars on %d calls", ledger.spent, ledger.calls)
+
+
+if __name__ == "__main__":
+    main()

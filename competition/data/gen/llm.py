@@ -13,9 +13,21 @@ PROVIDERS = {
     "openrouter": ("https://openrouter.ai/api/v1/chat/completions", "OPENROUTER_API_KEY"),
     "mistral": ("https://api.mistral.ai/v1/chat/completions", "MISTRAL_API_KEY"),
     "openai": ("https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY"),
+    "baseten": ("https://inference.baseten.co/v1/chat/completions", "BASETEN_API_KEY"),
 }
+# How each provider takes its key; the rest use a bearer token.
+AUTH_SCHEME = {"baseten": "Api-Key "}
+# Where a call goes when its host refuses it for rate (429), spent credit (402) or no pinned backend (503): the same
+# DeepSeek-V4.1-Flash on the next host. Baseten allows 15 requests and 100k tokens a minute.
+OVERFLOW = {
+    ("openrouter", "deepseek/deepseek-v4.1-flash-1017"): ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+    ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"): ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+}
+OVERFLOW_CODES = (402, 429, 503)
+# The row a thread is building, recorded on each ledger line so cost can be split by row.
+call_context = threading.local()
 
-# USD per million tokens (prompt, completion, cached prompt), read from each provider's /models on 2026-12-03.
+# USD per million tokens (prompt, completion, cached prompt), read from each provider's price list on 2026-12-03.
 PRICES = {
     ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"): (0.30, 1.20, 0.006),
     ("nebius", "Qwen/Qwen3-30B-A3B-Instruct-2507"): (0.10, 0.30, 0.10),
@@ -27,6 +39,7 @@ PRICES = {
     ("openrouter", "deepseek/deepseek-v4.1-flash-1017"): (0.02, 0.20, 0.02),
     ("mistral", "mistral-small-2603"): (0.15, 0.60, 0.15),
     ("openai", "gpt-4.1-mini"): (0.40, 1.60, 0.10),
+    ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"): (0.30, 1.20, 0.007),
 }
 # Tax a provider takes from the balance on top of usage: Nebius charges 21 percent VAT.
 TAX = {"nebius": 1.21}
@@ -102,9 +115,12 @@ class Ledger:
                             "provider": provider,
                             "model": model,
                             "purpose": purpose,
+                            "row": getattr(call_context, "row", None),
                             "prompt_tokens": pt,
                             "completion_tokens": ct,
                             "cached_tokens": cached,
+                            "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+                            or 0,
                             "usd": round(cost, 6),
                             "seconds": round(seconds, 1),
                             **(served or {}),
@@ -116,21 +132,26 @@ class Ledger:
 
 
 def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purpose="", retries=4, timeout=300):
-    """One chat completion; returns the message text. Retries transient HTTP errors with backoff; raises TruncatedError at once."""
-    url, key_var = PROVIDERS[provider]
+    """One chat completion; returns the message text. Retries transient HTTP errors with backoff, sends a call its host
+    refuses with an OVERFLOW_CODES status to the OVERFLOW host, and raises TruncatedError at once."""
     if model in REASONING_HEADROOM:
         max_tokens += REASONING_HEADROOM[model]
-    body = {
-        "model": model.split("#")[0],
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": temperature,
-        **EXTRA.get(model, {}),
-    }
-    req_headers = {"Authorization": "Bearer " + os.environ[key_var], "Content-Type": "application/json"}
-    for attempt in range(retries + 1):
+    attempt = 0
+    while True:
         ledger.check()
         t0 = time.time()
+        body = {
+            "model": model.split("#")[0],
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            **EXTRA.get(model, {}),
+        }
+        url, key_var = PROVIDERS[provider]
+        req_headers = {
+            "Authorization": AUTH_SCHEME.get(provider, "Bearer ") + os.environ[key_var],
+            "Content-Type": "application/json",
+        }
         try:
             req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=req_headers)
             with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -152,9 +173,13 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
             ValueError,
         ) as e:
             code = getattr(e, "code", None)
-            if code in (400, 401, 403, 404) or attempt == retries:
+            if code in OVERFLOW_CODES and (provider, model) in OVERFLOW:  # a move to the next host takes no retry
+                provider, model = OVERFLOW[(provider, model)]
+                continue
+            if code in (400, 401, 403, 404) or attempt >= retries:
                 raise
             time.sleep(2**attempt + random.random())
+            attempt += 1
 
 
 def parse_json(text):

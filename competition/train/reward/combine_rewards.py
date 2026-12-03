@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
+from memeval.items import load_items  # noqa: E402
 from memeval.score import score_item  # noqa: E402
 
 QUOTE_BONUS = 0.1
@@ -36,7 +37,7 @@ def main() -> None:
     parser.add_argument("out")
     parser.add_argument("--wc_weight", type=float, default=0.3)
     args = parser.parse_args()
-    items = {it["id"]: it for it in _read(args.items)}
+    items = {it["id"]: it for it in load_items(args.items)}
     wc = {}
     for row in _read(args.wc_scored):
         for completion, reward in zip(row["completions"], row["rewards"], strict=True):

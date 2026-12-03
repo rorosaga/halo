@@ -40,7 +40,7 @@ def main():
         logger.info(
             f"{r['id']:10} {r['source_type'] + '/' + r['style']:26} {r['bucket']:3} {r['n_tokens_est']:6} "
             f"{m['n_segments']:3} {m['n_planned']:4} {m['n_promoted']:4} {m['n_optional']:4} {m.get('n_demoted', 0):3} "
-            f"{len(r['gold']['injections']):3} {m['beat_repairs']:3} {lab}"
+            f"{len(r['gold']['injections']):3} {sum(m['segment_tries']) - m['n_segments']:3} {lab}"
         )
         c = by_renderer[m["renderer"].split("/")[1]]
         c.update(
@@ -49,7 +49,7 @@ def main():
             planned=m["n_planned"],
             promoted=m["n_promoted"],
             optional=m["n_optional"],
-            repairs=m["beat_repairs"],
+            repairs=sum(m["segment_tries"]) - m["n_segments"],
         )
 
     logger.info("\nper renderer (promoted + optional per 1k tokens = unlabelled-content rate):")
@@ -57,7 +57,7 @@ def main():
         rate = (c["promoted"] + c["optional"]) / max(1, c["tokens"]) * 1000
         logger.info(
             f"  {name:32} rows={c['rows']} tokens={c['tokens']} planned={c['planned']} promoted={c['promoted']} "
-            f"optional={c['optional']} rate={rate:.2f}/1k repairs={c['repairs']}"
+            f"optional={c['optional']} rate={rate:.2f}/1k re-renders={c['repairs']}"
         )
 
     by_labeller = collections.defaultdict(collections.Counter)

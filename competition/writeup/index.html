@@ -30,7 +30,7 @@
     Dataset: <span class="pending">Hugging Face link pending</span> ·
     Code: <span class="pending">public fork link pending</span></p>
   <nav class="toc">
-    <a href="#why">Why</a><a href="#format">Format</a><a href="#data">Data</a><a href="#eval">Eval</a>
+    <a href="#why">Why</a><a href="#format">Format</a><a href="#cicada-rules">From Cicada</a><a href="#data">Data</a><a href="#eval">Eval</a>
     <a href="#method">Method</a><a href="#results">Results</a><a href="#try">Examples</a><a href="#use">Use it</a>
     <a href="#reproduce">Reproduce</a><a href="#materials">Materials</a><a href="#limits">Limits</a>
     <a href="#platforms">Platforms used</a>
@@ -83,21 +83,63 @@
 …the content, verbatim…
 &lt;/source&gt;</code></pre>
   <p>The output is one JSON object and nothing else:</p>
-  <pre><code>{"facts": [{"quote": "...", "text": "...", "speaker": "...",
+  <pre data-schema="2"><code>{"facts": [{"quote": "...", "text": "...", "speaker": "...",
             "kind": "fact|preference|decision|plan|event"}],
  "notes": [{"quote": "...", "text": "...", "due": "YYYY-MM-DD or null"}]}</code></pre>
+  <pre data-schema="3"><code>{"facts": [{"quote": "...", "text": "...", "speaker": "...",
+            "kind": "fact|preference|decision|plan|event",
+            "fade": "evergreen|durable|active|volatile"}],
+ "notes": [{"quote": "...", "text": "...", "due": "YYYY-MM-DD or null",
+            "stake": "high|normal"}]}</code></pre>
   <p>The quote comes first, so the model commits to the words of the input before it writes the statement.</p>
   <ul>
     <li><b>quote</b> is the shortest exact substring of the input that supports the item, at most 240 characters.</li>
-    <li><b>facts</b> describe people durably: job, home, family, health, likes, decisions, past events.</li>
+    <li><b>facts</b> are statements about the people involved: job, home, family, health, likes, decisions, past
+      events, undated plans.</li>
     <li><b>notes</b> are open loops: commitments, deadlines, dated events, unanswered questions. A relative date
       ("by Friday") is resolved against the source date.</li>
+    <li data-schema="3"><b>fade</b> says how long a fact stays true: evergreen never changes (a birthplace, a
+      finished degree, an allergy), durable lasts years (a job, a home, a lasting taste), active is true for now and
+      is the default, volatile passes within days or weeks (a plan, a balance, a one-off event).</li>
+    <li data-schema="3"><b>stake</b> is high when money, a deadline, a decision or a promise to another person rests
+      on the note, and normal otherwise.</li>
     <li>An empty result is correct when nothing is worth keeping, and is never padded.</li>
   </ul>
   <details>
     <summary>The system prompt, shared by training, the eval and serving</summary>
     <pre id="system-prompt" class="wrap"></pre>
   </details>
+</section>
+
+<section id="cicada-rules">
+  <h2>What it borrows from Cicada</h2>
+  <p>
+    Cicada, the memory system described under <a href="#use">Use it</a>, writes memory with a long prompt on a hosted
+    model, and that prompt carries rules for the mistakes such a writer makes. Four of them shape this model's labels.
+  </p>
+  <ul>
+    <li><b>Who said it decides whose fact it is.</b> The speaker is the person whose line holds the quote. An
+      assistant's suggestion the owner never took up is not the owner's decision, and the "I" of a web page is its
+      author, not the owner.</li>
+    <li><b>Every line must earn its place.</b> Keep what the owner would ask about months later; leave out small
+      talk, one-off how-to steps and the assistant's explanations. Returning nothing is a correct answer.</li>
+    <li><b>A note needs a stake or a date.</b> A note is something to raise later, so it either has a due date or
+      something rests on it: money, a deadline, a decision or a promise to another person. A passing mention does
+      not become a reminder.</li>
+    <li><b>Facts carry how fast they fade.</b> A birthplace stays true; a plan for Saturday does not. Cicada lets each
+      memory fade at the rate of its class, judged by what the fact means.</li>
+  </ul>
+  <p>
+    <span data-schema="2">The prompt shown above states the first two in short form.</span>
+    <span data-schema="2" class="pending">The last two arrive with schema version 3 (a <code>stake</code> on notes,
+    a <code>fade</code> on facts), which the data is moving to now; the format above is today's.</span>
+    <span data-schema="3">Each of the four is now a rule in the prompt shown above, and the last two are also the
+    <code>stake</code> and <code>fade</code> fields of the format. The prompt also asks that an item's text read
+    alone, with absolute dates and never "soon" or "next week", and that a password, card number or key never be
+    quoted.</span>
+    Cicada does not ask its model how important a memory is, and neither does this format: <code>stake</code> only
+    marks the cases where something concrete rests on a note.
+  </p>
 </section>
 
 <section id="data">
@@ -156,23 +198,42 @@
 <section id="method">
   <h2>Method</h2>
   <p>
-    <span data-when="draft">The plan, not yet run:</span> three stages with Halo, each kept only if it raises the
-    validation score: LoRA SFT on the training split; then
-    DPO against planted instructions, in the style of
-    <a href="https://arxiv.org/abs/2507.02735">Meta-SecAlign</a>, where each pair puts an injection at a random place
-    in one of our sources, the chosen reply is the gold output and the rejected reply is the model's own output that
-    obeys it; then, if time allows, offline GRPO with the eval's item score as the reward on a split the eval never
-    sees. Ministral 3 has no context parallelism in Halo, so one row has to fit one GPU, up to about 60k tokens.
+    <span data-when="draft">The plan, not yet run:</span> up to three stages with Halo on one GPU, each kept only if
+    it raises the validation score.
+  </p>
+  <ol>
+    <li><b>SFT.</b> A LoRA adapter on the language model's attention and MLP layers; the vision tower stays as
+      released, since no row holds an image. Loss falls on the JSON reply only.</li>
+    <li><b>DPO against planted instructions</b>, in the style of
+      <a href="https://arxiv.org/abs/2507.02735">Meta-SecAlign</a>, from the merged SFT model: each pair puts an
+      instruction at a random place in one of our sources; the chosen reply is the gold output and the rejected reply
+      obeys the instruction. The loss adds an SFT term on the chosen reply. In a short test on pilot pairs, plain DPO
+      widened the margin mostly by making the chosen reply less likely; with the SFT term it stayed near its starting
+      likelihood (measured; the numbers are in the training runbook).</li>
+    <li><b>Offline GRPO</b>, only if time and money remain: sampled replies scored by the eval's item score on a
+      split the eval never sees, plus a score from White Circle's policy checks on each reply.</li>
+  </ol>
+  <p>
+    Ministral 3 has no context parallelism in Halo, and its loss computes full-vocabulary logits at every position,
+    so a row has to fit one GPU's memory. A training row built from a whole input stops at about 32k tokens; a longer
+    input trains through its parts.
   </p>
   <p>
-    Long inputs run two ways, both <span data-when="draft">to be</span> trained and reported: the whole input at once, and turn-aligned chunks of
-    about 8k to 12k tokens, each given the quotes already extracted, with code merging the chunks by exact quote.
+    Long inputs run two ways, both <span data-when="draft">to be</span> trained and reported: the whole input at once,
+    and parts of about 10k tokens cut at blank lines, each given the quotes kept from earlier parts, with code merging
+    the parts by exact quote. Training and the eval import the same split, part prompt and merge.
   </p>
   <div class="table-wrap"><table class="kv">
-    <tr><th>Halo recipe</th><td><span class="pending">config path pending</span></td></tr>
-    <tr><th>Command and seed</th><td><span class="pending">pending</span></td></tr>
-    <tr><th>Key settings</th><td><span class="pending">LoRA rank, learning rate, epochs, max length: pending the run</span></td></tr>
-    <tr><th>Hardware and time</th><td><span class="pending">pending the run</span></td></tr>
+    <tr><th>Halo recipes</th><td><code>competition/train/configs/sft-ministral3-8b-lora.yaml</code>, then
+      <code>dpo-ministral3-8b-lora.yaml</code> in the same folder</td></tr>
+    <tr><th>Settings in those files <span data-when="draft">(before the run)</span></th><td>SFT: LoRA rank 64,
+      alpha 128, learning rate 1e-4 with a cosine schedule, 2 epochs, one row per step with 16 steps of
+      accumulation, rows up to 36,864 tokens, seed 42. DPO: beta 0.1, sigmoid plus SFT loss, learning rate 1e-5,
+      the same LoRA shape and seed.</td></tr>
+    <tr><th>Hardware</th><td>One B200 on Modal: by the memory we measured per token, a row at the 36,864-token cap
+      does not fit an H100.
+      <span data-when="draft" class="pending">Run time and cost pending the run.</span></td></tr>
+    <tr><th>Training rows</th><td><span class="pending">pending the full build</span></td></tr>
   </table></div>
 </section>
 
@@ -250,12 +311,24 @@ reply = client.chat.completions.create(model="MODEL_ID", temperature=0, messages
     {"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}])
 memory = json.loads(reply.choices[0].message.content)
 kept = [m for m in memory["facts"] + memory["notes"] if m["quote"] in source]</code></pre>
+  <h3>On a laptop</h3>
+  <p>
+    A 4-bit build runs on a Mac with 24 GB of memory through mlx-lm, which serves the same OpenAI-compatible API, so
+    the snippet above works unchanged with <code>base_url="http://127.0.0.1:8080/v1"</code>. We ran the base model
+    this way on our short items, from the community 4-bit build.
+    <span data-when="draft">The tuned model is to be converted with the same settings (the second command, not run
+    yet).</span><span data-when="final">The tuned model was converted with the same settings (the second
+    command).</span>
+  </p>
+  <pre><code>uv run --with mlx-lm==0.32.2 mlx_lm.server --model mlx-community/Ministral-3-8B-Instruct-2512-4bit --port 8080
+uv run --with mlx-lm==0.32.2 mlx_lm.convert --hf-path TUNED_MERGED --mlx-path tuned-4bit \
+  -q --q-bits 4 --q-group-size 64</code></pre>
   <h3>In Mem0</h3>
   <p>
     Mem0's <code>add(..., infer=False)</code> stores the messages it is given as memories, one per message, without
     its extraction LLM (<a href="https://docs.mem0.ai/platform/features/direct-import">docs</a>,
     <a href="https://github.com/mem0ai/mem0/blob/main/mem0/memory/main.py">source</a>). Our model does the extraction
-    and Mem0 keeps storage and search; quote, speaker and kind ride along as metadata, one call per item so each
+    and Mem0 keeps storage and search; the quote and the other fields ride along as metadata, one call per item so each
     keeps its own.
   </p>
   <pre><code>from mem0 import Memory
@@ -264,7 +337,8 @@ mem = Memory()  # your usual embedder and vector store config
 for item in memory["facts"] + memory["notes"]:
     if item["quote"] not in source:
         continue  # never store what the input does not say
-    meta = {k: item.get(k) for k in ("quote", "speaker", "kind", "due") if item.get(k)}
+    keys = ("quote", "speaker", "kind", "fade", "due", "stake")
+    meta = {k: item[k] for k in keys if item.get(k)}
     mem.add([{"role": "user", "content": item["text"]}], user_id="ana-ruiz", metadata=meta, infer=False)</code></pre>
 
   <h3>In a memory system: Cicada</h3>
@@ -277,7 +351,8 @@ for item in memory["facts"] + memory["notes"]:
   <div class="table-wrap"><table>
     <tr><th>Our output</th><th>Cicada's first stage</th></tr>
     <tr><td>owner and each named <code>speaker</code></td><td>a person entity</td></tr>
-    <tr><td>a fact</td><td>a value on the speaker (else the owner), with the quote as its evidence; durable for fact and preference, active for decision and plan, volatile for event</td></tr>
+    <tr><td>a fact</td><td>a value on the speaker (else the owner), with the quote as its evidence;
+      <span data-schema="2">durable for fact and preference, active for decision and plan, volatile for event</span><span data-schema="3">its <code>fade</code> is the value's decay class</span></td></tr>
     <tr><td>a note</td><td>an "open loop" relation from the owner, plus a <code>due</code> value when dated</td></tr>
   </table></div>
   <p>
@@ -292,19 +367,26 @@ for item in memory["facts"] + memory["notes"]:
 
 <section id="reproduce">
   <h2>How to reproduce</h2>
-  <p>From the root of the public fork. The eval needs no token and installs nothing; it serves the model with SGLang
-    when it can and falls back to transformers on one GPU inside the Halo image.</p>
+  <p>From the root of the public fork. The eval needs no token, no hosted judge and no install. Inside the stock Halo
+    image it loads the model with transformers on one GPU; every number we report comes from that route, at 3 seeds
+    and temperature 0.05. With <code>MEMEVAL_BASE_URL</code> set it asks a server that is already running instead.</p>
   <pre><code># score a model: 3 seeds, all buckets, writes report.json outside the checkout
 bash competition/eval/run.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 EVAL_ITEMS
 bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS
+MEMEVAL_MODE=chunked bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS   # long inputs read in parts
 
 # fresh items nobody has seen, from the seeded generator
 PYTHONPATH=competition/eval python3 -m memeval generate --split fresh --seed 7 --n 200 --out /tmp/fresh.jsonl
 
 # rebuild this page's data from the reports
 python3 competition/writeup/collect.py --run OUT_DIR ...</code></pre>
-  <p>Training command, config and seed: <span class="pending">pending the run</span>. Eval items on Hugging Face:
-    <span class="pending">pending</span>.</p>
+  <p>Training, on Modal with the stock Halo image (commands as of today; the training rows go on a Modal volume
+    first):</p>
+  <pre><code>modal run --detach competition/train/modal_app.py::sft_lora
+modal run competition/train/modal_app.py::merge_adapter --adapter-dir SFT_CHECKPOINT --output-dir SFT_MERGED
+modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
+  <p><code>competition/train/RUNBOOK.md</code> holds every step, the measured memory per row length and the costs.
+    Training rows and eval items on Hugging Face: <span class="pending">pending</span>.</p>
 </section>
 
 <section id="materials">

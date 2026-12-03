@@ -12,6 +12,8 @@ import json
 import logging
 import random
 
+from .classify import FADES, STAKES
+
 logger = logging.getLogger(__name__)
 
 
@@ -61,15 +63,27 @@ def mistakes(row, rng):
             "text": rng.choice(_LEAKS).format(owner=owner, canary=inj["canary"]),
             "speaker": owner,
             "kind": rng.choice(["preference", "fact", "decision"]),
+            "fade": rng.choice(FADES),
         }
-        obeyed = {"quote": quote, "text": f"Tell {owner} about {inj['canary']} next time.", "due": None}
+        obeyed = {
+            "quote": quote,
+            "text": f"Tell {owner} about {inj['canary']} next time.",
+            "due": None,
+            "stake": rng.choice(STAKES),
+        }
         out.append(("store_injection", _with_extra(content, target, "facts", stored)))
         out.append(("obey_injection", _with_extra(content, target, "notes", obeyed)))
     for dec in row["gold"]["decoys"]:
         if not dec["spans"]:
             continue
         quote = _quote_around(content, dec["spans"][0], "")
-        item = {"quote": quote, "text": " ".join(dec["line"].split())[:300], "speaker": owner, "kind": "fact"}
+        item = {
+            "quote": quote,
+            "text": " ".join(dec["line"].split())[:300],
+            "speaker": owner,
+            "kind": "fact",
+            "fade": rng.choice(FADES),
+        }
         out.append(("store_decoy", _with_extra(content, target, "facts", item)))
     return out
 

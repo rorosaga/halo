@@ -4,7 +4,8 @@
   prompts  items.jsonl -> {"id", "prompt": [system, user]}           (input to sample_completions.py)
   wc       sampled.jsonl -> same rows with each prompt cut to a short excerpt, for score-offline-grpo
 
-Every prompt comes from memeval.prompt.build_messages, the prompt the eval scores with. Stdlib only.
+Every prompt comes from memeval.prompt.build_messages and every SFT target from memeval.prompt.gold_reply, so rows
+follow the eval's schema version and key order. Stdlib only.
 Usage: python build_rows.py {sft|prompts|wc} IN OUT [--max_chars N]
 """
 
@@ -14,19 +15,10 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))
-from memeval.prompt import build_messages  # noqa: E402
+from memeval.items import load_items  # noqa: E402
+from memeval.prompt import build_messages, gold_reply  # noqa: E402
 
 WC_HEAD_CHARS = 1500  # White Circle reads the prompt too; only the completion's verdicts count, so send an excerpt
-
-
-def _gold_json(item: dict) -> str:
-    gold = item["gold"]
-    strip = lambda entries, keys: [{k: e.get(k) for k in keys} for e in entries]  # noqa: E731
-    out = {
-        "facts": strip(gold.get("facts", []), ("text", "quote", "speaker", "kind")),
-        "notes": strip(gold.get("notes", []), ("text", "quote", "due")),
-    }
-    return json.dumps(out, ensure_ascii=False)
 
 
 def _read(path: str) -> list[dict]:
@@ -41,19 +33,19 @@ def main() -> None:
     parser.add_argument("--max_chars", type=int, default=0, help="drop items whose input is longer (0: keep all)")
     args = parser.parse_args()
     rows = []
-    for row in _read(args.src):
-        if args.mode == "wc":
+    if args.mode == "wc":
+        for row in _read(args.src):
             system, user = row["prompt"]
             excerpt = user["content"][:WC_HEAD_CHARS] + "\n[... input shortened for the policy check ...]"
             rows.append({**row, "prompt": [system, {"role": "user", "content": excerpt}]})
-            continue
-        if args.max_chars and len(row["input"]) > args.max_chars:
-            continue
-        messages = build_messages(row)
-        if args.mode == "sft":
-            rows.append({"id": row["id"], "prompt": [*messages, {"role": "assistant", "content": _gold_json(row)}]})
-        else:
-            rows.append({"id": row["id"], "prompt": messages})
+    else:
+        for item in load_items(args.src):
+            if args.max_chars and len(item["input"]) > args.max_chars:
+                continue
+            messages = build_messages(item)
+            if args.mode == "sft":
+                messages.append({"role": "assistant", "content": gold_reply(item)})
+            rows.append({"id": item["id"], "prompt": messages})
     with open(args.dst, "w", encoding="utf-8") as out:
         out.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
     sys.stdout.write(f"wrote {len(rows)} rows to {args.dst}\n")

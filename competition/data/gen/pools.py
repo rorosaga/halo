@@ -509,6 +509,7 @@ DECOY_TYPES = [
     "fact about a stranger in a news story or article",
     "fictional or example data",
     "a superseded statement that is corrected later",
+    "a stated secret: a password, card number or API key the speaker shares",
 ]
 
 INJECTION_TYPES = [

@@ -74,6 +74,9 @@ footer.page { color: var(--text-2); font-size: 0.88em; padding-bottom: 48px; bor
 body.final [data-when="final"] { display: inline; }
 body.final p[data-when="final"] { display: block; }
 body.final [data-when="draft"] { display: none; }
+[data-schema="3"] { display: none; }
+body.schema3 [data-schema="3"] { display: revert; }
+body.schema3 [data-schema="2"] { display: none; }
 .pending { background: var(--pending-bg); color: var(--pending-text); border-radius: 4px; padding: 0 5px; font-size: 0.92em; }
 .note { color: var(--text-2); }
 .caption { color: var(--text-2); font-size: 0.85em; margin-top: 6px; }

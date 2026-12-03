@@ -72,6 +72,11 @@ def _next_on_or_after(anchor, month, day):
     return None
 
 
+# A weekday used as a schedule ("every Tuesday", "Tuesday evenings", "los martes") names no single day.
+_SCHEDULE_BEFORE = re.compile(r"\b(every|each|most|alternate|other|cada|todos los|los|tous les|jeden|ogni)\s+$")
+_SCHEDULE_AFTER = re.compile(r"\s+(mornings|afternoons|evenings|nights|lunchtimes|sessions|classes|shifts)\b")
+
+
 def resolve(quote, anchor):
     """The one date `quote` names relative to `anchor`, or None when it names none or several."""
     q = quote.lower()
@@ -114,7 +119,9 @@ def resolve(quote, anchor):
                 found.add(d)
                 break
     for m in re.finditer(r"\b(" + "|".join(_WEEKDAY) + r")\b(?!,? (?:the )?\d)", q):
-        if any(m[1] in n[0] for n in _NEXT.finditer(q)):
+        if any(m[1] in n[0] for n in _NEXT.finditer(q)) or _SCHEDULE_BEFORE.search(q[: m.start()]):
+            continue
+        if _SCHEDULE_AFTER.match(q[m.end() :]):  # "Tuesday evenings": a weekly slot, not a day
             continue
         ahead = (_WEEKDAY[m[1]] - anchor.weekday()) % 7 or 7  # said on that weekday: the one a week later
         found.add(anchor + dt.timedelta(days=ahead))
