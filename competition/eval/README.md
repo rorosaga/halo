@@ -105,6 +105,7 @@ The headline is agreed major misses per 100 gold items, per length bucket. `rows
 ## Where a judge is unavoidable
 
 - Unmatched predictions. The headline counts a prediction that matches no gold as wrong. On rendered data some are true minor facts the gold missed, so deterministic precision is a lower bound. Measure the gap once with a judge on a sample, asking whether its quote supports it and whether it is worth keeping, and report it beside the headline.
+- Gold labels. `memeval.judge.judge_support_keep` asks two questions of each labelled item, separately: does its quote state it (supported), and is it worth keeping under the rules (keep). The support check of the gold and the data build's own check both use it, so a rejected label says which fix it needs. Its prompt hash (`SUPPORT_KEEP_SHA`) follows the extraction rules and is recorded with every result.
 - Swapped relations and flipped polarity. Keys and anchors catch a wrong value. "Ana's sister is a nurse" against "Ana is a nurse", or "is not a pharmacist", needs an entailment check (MiniCheck, HHEM) or a judge. A word rule for negation would refuse idioms such as "can't stand coriander" for "dislikes coriander". A flipped statement scores no higher than the correct one, so RL gains nothing from it.
 - Paraphrases the keys do not list. "Mom" for "mum", "twenty nineteen" for "2019" and "pictures" for "photos" fail. The data generator writes keys with alternatives (`mum|mother|mom`), and a judge covers the rest.
 

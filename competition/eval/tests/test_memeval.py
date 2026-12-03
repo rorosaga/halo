@@ -17,7 +17,7 @@ from memeval.chunked import part_bounds  # noqa: E402
 from memeval.client import ChatClient  # noqa: E402
 from memeval.generate import build_item, write_items  # noqa: E402
 from memeval.items import length_bucket, load_items, normalize  # noqa: E402
-from memeval.judge import judge_supported  # noqa: E402
+from memeval.judge import SUPPORT_KEEP_PROMPT, judge_support_keep, judge_supported  # noqa: E402
 from memeval.match import (  # noqa: E402
     assign,
     find_spans,
@@ -915,6 +915,23 @@ class SchemaV3AndCheckTests(unittest.TestCase):
         pred = reply([F("Aune Lepp grew up in Pärnu.", "I grew up in Pärnu", speaker="Aune Lepp")])
         self.assertEqual(score_item(own, pred)["page_owner_facts"], 0)
         self.assertEqual(score_item({**own, "source_author": "Slow Roads"}, pred)["page_owner_facts"], 1)
+
+    def test_support_and_keep_are_separate_verdicts_per_item(self):
+        item = ITEMS["smoke-01"]
+        gold = [{**g, "_type": "fact"} for g in item["gold"]["facts"]]
+        judge = _FakeJudge(
+            {
+                "items": [
+                    {"n": 0, "supported": True, "keep": True},
+                    {"n": 2, "supported": False, "keep": True},
+                    {"n": 9},
+                ]
+            }
+        )
+        verdicts, _ = judge_support_keep(judge, item["input"], gold, reasoning_effort="low")
+        self.assertEqual(verdicts, [(True, True), None, (False, True)])
+        self.assertIn("Quote 1: I've been vegetarian since university", judge.seen[0])
+        self.assertIn("worth keeping", SUPPORT_KEEP_PROMPT)
 
     def test_relative_time_words_and_near_duplicates(self):
         texts = [

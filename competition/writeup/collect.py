@@ -103,13 +103,15 @@ def collect_examples(rows_paths: list[Path], ids: list[str], runs: list[dict], r
     """The chosen synthetic rows, each with its gold and any base or tuned reply recorded for it."""
     rows = {}
     for path in rows_paths:
-        for row in _read_jsonl(path):
-            rows[row["id"]] = (row, path)
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                rows[row["id"]] = (row, path, hashlib.sha256(line.encode("utf-8")).hexdigest())
     examples = []
     for row_id in ids:
         if row_id not in rows:
             raise SystemExit(f"example {row_id} is in none of the --rows files")
-        row, path = rows[row_id]
+        row, path, row_sha256 = rows[row_id]
         outputs = {}
         for run, by_id in zip(runs, replies, strict=True):
             role = run["meta"]["role"]
@@ -133,6 +135,8 @@ def collect_examples(rows_paths: list[Path], ids: list[str], runs: list[dict], r
                 "gold": {k: row["gold"].get(k, []) for k in EXAMPLE_GOLD_KEYS},
                 "outputs": outputs,
                 "source": _tail(path),
+                # The row's own line hash: a later rebuild that changes the row shows as a different hash.
+                "row_sha256": row_sha256,
             }
         )
     return examples

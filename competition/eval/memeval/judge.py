@@ -26,7 +26,24 @@ worth remembering under the rules the model follows:
     + """
 Return only JSON: {"kept": [memory numbers]}"""
 )
-JUDGE_PROMPT_SHA = hashlib.sha256((JUDGE_PROMPT + SUPPORT_PROMPT).encode()).hexdigest()[:16]
+# The support check split in two, so a gold item's fault is named: the quote does not state it, or it is not worth
+# keeping. Used on gold labels (halo-data's build, halo-eval's gold precision); SUPPORT_PROMPT stays as sparse items'
+# one-question judge.
+SUPPORT_KEEP_PROMPT = (
+    """You check memory items written from a source, each shown with its quote and the passage around the quote.
+Answer two questions for every item, separately.
+1. supported: does the quote itself state the item? The passage may tell you who is speaking, who is addressed and
+the date, but what the item claims must be in the quote: the right person, the same meaning, the same date. An item
+that adds what the quote does not say, or credits one person's words or acts to another, is not supported.
+2. keep: is the item worth keeping under the rules the memory writer follows (answer this even when it is not
+supported, judging the item as written)? The rules:
+"""
+    + SYSTEM_PROMPT.split("Rules:", 1)[-1].strip()
+    + """
+Return only JSON: {"items": [{"n": item number, "supported": true or false, "keep": true or false}]}"""
+)
+JUDGE_PROMPT_SHA = hashlib.sha256((JUDGE_PROMPT + SUPPORT_PROMPT + SUPPORT_KEEP_PROMPT).encode()).hexdigest()[:16]
+SUPPORT_KEEP_SHA = hashlib.sha256(SUPPORT_KEEP_PROMPT.encode()).hexdigest()[:12]
 # Predictions judged per sparse item, and the characters of source shown on each side of a quote.
 SPARSE_SAMPLE = 20
 PASSAGE_CHARS = 1200
@@ -93,3 +110,27 @@ def judge_supported(client, item_id: str, text: str, preds: list[dict]) -> tuple
     reply = client.complete(messages, temperature=0, max_tokens=2048)
     kept = {i for i in _json_reply(reply).get("kept") or [] if isinstance(i, int) and 0 <= i < len(shown)}
     return len(kept), len(picked), reply.get("usage") or {}
+
+
+def judge_support_keep(client, text: str, items: list[dict], **params) -> tuple[list[tuple[bool, bool] | None], dict]:
+    """(per item (supported, keep) or None when the judge left it out, usage) for items with ``text``, ``quote`` and
+    located ``spans``, in one call; ``params`` go to the client (max_tokens, reasoning_effort). Raises when the reply
+    holds no JSON object."""
+    blocks = []
+    for n, it in enumerate(items):
+        start, end = it["spans"][0]
+        passage = text[max(0, start - PASSAGE_CHARS) : end + PASSAGE_CHARS]
+        blocks.append(f"Item {n}: {with_due(it)}\nQuote {n}: {it['quote']}\nPassage {n}:\n{passage}\n")
+    messages = [{"role": "system", "content": SUPPORT_KEEP_PROMPT}, {"role": "user", "content": "\n".join(blocks)}]
+    reply = client.complete(messages, **{"temperature": 0, "max_tokens": 4096, **params})
+    verdicts: list[tuple[bool, bool] | None] = [None] * len(items)
+    for v in _json_reply(reply).get("items") or []:
+        n = v.get("n") if isinstance(v, dict) else None
+        if (
+            isinstance(n, int)
+            and 0 <= n < len(items)
+            and isinstance(v.get("supported"), bool)
+            and isinstance(v.get("keep"), bool)
+        ):
+            verdicts[n] = (v["supported"], v["keep"])
+    return verdicts, reply.get("usage") or {}
