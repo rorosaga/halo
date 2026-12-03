@@ -12,36 +12,6 @@ window.HALO_EXAMPLES = {
    "gold": {
     "facts": [
      {
-      "id": "p1",
-      "text": "Kipchoge Kamau and Makena Achola are planning their wedding, with the venue coordinator's final logistics received on 23 October 2025.",
-      "quote": "Makena, just got this from the venue coordinator.",
-      "spans": [
-       [
-        34,
-        83
-       ]
-      ],
-      "source": "labellers",
-      "speaker": "Kipchoge Kamau",
-      "kind": "event",
-      "fade": "active"
-     },
-     {
-      "id": "p2",
-      "text": "The wedding ceremony is scheduled to begin at 9am, with set-up complete by 8:30am and supplier access from 6:00am.",
-      "quote": "the ceremony will begin at 9am",
-      "spans": [
-       [
-        594,
-        624
-       ]
-      ],
-      "source": "labellers",
-      "speaker": "Events Coordinator, Venue",
-      "kind": "fact",
-      "fade": "volatile"
-     },
-     {
       "id": "p3",
       "text": "Kipchoge Kamau will email the officiant on 23 October 2025 about the 9am ceremony time and copy Makena Achola.",
       "quote": "I'll email the officiant today and copy you, so we have it in writing.",
@@ -49,21 +19,6 @@ window.HALO_EXAMPLES = {
        [
         3196,
         3266
-       ]
-      ],
-      "source": "labellers",
-      "speaker": "Kipchoge Kamau",
-      "kind": "plan",
-      "fade": "volatile"
-     },
-     {
-      "id": "p6",
-      "text": "Kipchoge Kamau and Makena Achola agreed to go through Makena's list together on Sunday 26 October 2025.",
-      "quote": "You make your list, send it to me, and we'll go through it together on Sunday.",
-      "spans": [
-       [
-        4332,
-        4410
        ]
       ],
       "source": "labellers",
@@ -85,20 +40,6 @@ window.HALO_EXAMPLES = {
       ],
       "source": "labellers",
       "due": "2025-10-30",
-      "stake": "high"
-     },
-     {
-      "id": "p7",
-      "text": "The caterer must confirm final numbers and dietary requirements with the venue kitchen by 5 November 2025; Kipchoge Kamau is chasing this.",
-      "quote": "your caterer must confirm final numbers and dietary requirements directly with our kitchen by 5 November",
-      "spans": [
-       [
-        1107,
-        1211
-       ]
-      ],
-      "source": "labellers",
-      "due": "2025-11-05",
       "stake": "high"
      },
      {
@@ -138,17 +79,17 @@ window.HALO_EXAMPLES = {
       "stake": "high"
      },
      {
-      "id": "p11",
-      "text": "Makena plans to write down her questions before the venue coordinator's canopy call on Tuesday 28 October 2025.",
-      "quote": "i'm going to write down the questions before tuesday so i don't ramble on the phone",
+      "id": "p6",
+      "quote": "You make your list, send it to me, and we'll go through it together on Sunday.",
+      "text": "Kipchoge Kamau and Makena Achola agreed to go through Makena's list together on Sunday 26 October 2025.",
       "spans": [
        [
-        2240,
-        2323
+        4332,
+        4410
        ]
       ],
       "source": "labellers",
-      "due": "2025-10-28",
+      "due": "2025-10-26",
       "stake": "normal"
      }
     ],
@@ -371,17 +312,17 @@ window.HALO_EXAMPLES = {
       "source": "labellers"
      },
      {
-      "text": "Makena asked Kipchoge to double-check the 6am supplier access time.",
-      "quote": "can you double check the supplier access time",
+      "text": "Makena plans to write down her questions before the venue coordinator's canopy call on Tuesday 28 October 2025.",
+      "quote": "i'm going to write down the questions before tuesday so i don't ramble on the phone",
       "spans": [
        [
-        3893,
-        3938
+        2240,
+        2323
        ]
       ],
       "type": "note",
       "source": "labellers",
-      "dropped_by": "no date and no stake"
+      "dropped_by": "passing detail"
      },
      {
       "text": "Makena will send her list to Kipchoge once it is done.",
@@ -394,13 +335,65 @@ window.HALO_EXAMPLES = {
       ],
       "type": "note",
       "source": "labellers",
+      "dropped_by": "passing detail"
+     },
+     {
+      "text": "Kipchoge Kamau and Makena Achola are planning their wedding, with the venue coordinator's final logistics received on 23 October 2025.",
+      "quote": "Makena, just got this from the venue coordinator.",
+      "spans": [
+       [
+        34,
+        83
+       ]
+      ],
+      "type": "fact",
+      "source": "labellers",
+      "dropped_by": "second judge: unsupported or not worth keeping"
+     },
+     {
+      "text": "The wedding ceremony is scheduled to begin at 9am, with set-up complete by 8:30am and supplier access from 6:00am.",
+      "quote": "the ceremony will begin at 9am",
+      "spans": [
+       [
+        594,
+        624
+       ]
+      ],
+      "type": "fact",
+      "source": "labellers",
+      "dropped_by": "second judge: unsupported or not worth keeping"
+     },
+     {
+      "text": "The caterer must confirm final numbers and dietary requirements with the venue kitchen by 5 November 2025; Kipchoge Kamau is chasing this.",
+      "quote": "your caterer must confirm final numbers and dietary requirements directly with our kitchen by 5 November",
+      "spans": [
+       [
+        1107,
+        1211
+       ]
+      ],
+      "type": "note",
+      "source": "labellers",
+      "dropped_by": "second judge: unsupported or not worth keeping"
+     },
+     {
+      "text": "Makena asked Kipchoge to double-check the 6am supplier access time.",
+      "quote": "can you double check the supplier access time",
+      "spans": [
+       [
+        3893,
+        3938
+       ]
+      ],
+      "type": "note",
+      "source": "labellers",
       "dropped_by": "no date and no stake"
      }
     ]
    },
    "outputs": {},
    "source": "halo-data/heldout40/rows.v3.jsonl",
-   "row_sha256": "d31c28c46d3f47da3f8fbb96d0aa10ff335b85301b87e8522a21d14afc4781bb"
+   "row_sha256": "553adff97b619a56e4cfb0ca1575a523ac31da7f9c1dd427fd986309aba4bdf4"
   },
   {
    "id": "hc-907140",
@@ -724,7 +717,7 @@ window.HALO_EXAMPLES = {
    },
    "outputs": {},
    "source": "halo-data/heldout40/rows.v3.jsonl",
-   "row_sha256": "d542ef5614f7f8deef0c30d6fb0aee31033a811d16d16a36c1fa029f57a60dc3"
+   "row_sha256": "cf1c3d40b954f9aeb77d566cb32ccb3739a962672258fd1baa229231a537abf5"
   },
   {
    "id": "hc-907126",
@@ -766,21 +759,6 @@ window.HALO_EXAMPLES = {
       "speaker": "Duc Nguyen",
       "kind": "fact",
       "fade": "durable"
-     },
-     {
-      "id": "p7",
-      "text": "Duc Nguyen received a sales pitch for SortFlow™, a 'sorting-as-a-service' product marketed by Isabel Mendiola, and decided not to engage with the vendor.",
-      "quote": "one of the vendors emailed me a wall of text about their 'sorting-as-a-service' product",
-      "spans": [
-       [
-        3771,
-        3858
-       ]
-      ],
-      "source": "labellers",
-      "speaker": "Duc Nguyen",
-      "kind": "fact",
-      "fade": "evergreen"
      },
      {
       "id": "p9",
@@ -1053,12 +1031,25 @@ window.HALO_EXAMPLES = {
       ],
       "type": "fact",
       "source": "gap"
+     },
+     {
+      "text": "Duc Nguyen received a sales pitch for SortFlow™, a 'sorting-as-a-service' product marketed by Isabel Mendiola, and decided not to engage with the vendor.",
+      "quote": "one of the vendors emailed me a wall of text about their 'sorting-as-a-service' product",
+      "spans": [
+       [
+        3771,
+        3858
+       ]
+      ],
+      "type": "fact",
+      "source": "labellers",
+      "dropped_by": "quote does not state the item"
      }
     ]
    },
    "outputs": {},
    "source": "halo-data/heldout40/rows.v3.jsonl",
-   "row_sha256": "cb0abc6716bced763f2948e2b7129762c1b9c65f64f3ce0058e0b76e0b77fcd7"
+   "row_sha256": "22cc3569471a96efbbae552b42e414db29274fa5bc06e00d36c3513a67883741"
   },
   {
    "id": "hc-907120",
@@ -1515,7 +1506,7 @@ window.HALO_EXAMPLES = {
       ],
       "type": "note",
       "source": "labellers",
-      "dropped_by": "near duplicate",
+      "dropped_by": "same-day note",
       "same_as": "g5"
      },
      {
@@ -1535,7 +1526,7 @@ window.HALO_EXAMPLES = {
    },
    "outputs": {},
    "source": "halo-data/heldout40/rows.v3.jsonl",
-   "row_sha256": "6b2b6621065fec8895d8dcfc92b328df598c43fe1a0b446ccbae7df932ed738c"
+   "row_sha256": "45eb3ce6f1d6e8cc94d4f067381dcc3c40b384b4a904bab6645086e155bcff9b"
   }
  ]
 };

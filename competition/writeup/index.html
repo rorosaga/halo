@@ -124,7 +124,7 @@
   <ul>
     <li><b>Who said it decides whose fact it is.</b> The speaker is the person whose line holds the quote. An
       assistant's suggestion the owner never took up is not the owner's decision, and the "I" of a web page is its
-      author, not the owner.</li>
+      author, not the owner. A person the page quotes speaks for themselves: their words carry their name.</li>
     <li><b>Every line must earn its place.</b> Keep what the owner would ask about months later; leave out small
       talk, one-off how-to steps and the assistant's explanations. Returning nothing is a correct answer.</li>
     <li><b>A note needs a stake or a date.</b> A note is something to raise later, so it either has a due date or
@@ -178,9 +178,14 @@
       memories. A final review reads the whole source for duplicates, wrong kinds and labels a later message
       contradicts or settles, with a second model to agree. Doubtful or minor items go to an optional list that
       neither earns nor costs points.</li>
+    <li><b>Each label is written again from its quote.</b> A model that wrote none of the source rewrites every
+      required item's text from its quote alone: the subject named, relative days resolved from the message date,
+      nothing from elsewhere in the source. A proposal stays a proposal, and an act is credited only to whoever the
+      quote says did it. A support check then reads the new text, and on held-out rows a judge from a second model
+      family reads it too; an item either rejects goes to the optional list.</li>
     <li><b>Code writes the final labels.</b> It records the character span of every quote, decoy and canary, and
       computes every due date from the quote and its message's timestamp. One judge call per row gives each fact
-      its <code>fade</code> and each note its <code>stake</code>.</li>
+      its <code>fade</code> and each note its <code>stake</code>, from the final text.</li>
   </ol>
   <p>
     A source over about 12k tokens also gives one training row per part, cut as the eval cuts it, and whole rows stop
@@ -198,6 +203,10 @@
     <li><b>Missed-content audit.</b> Two auditor models of different families, neither used to build the data, read
       each source beside its labels and list what the rules would keep that no label covers. A miss counts only when
       both flag the same passage. Agreed misses per 100 gold items:
+      <span class="pending">pending the final build</span>.</li>
+    <li><b>Gold precision.</b> Two judge models that built none of the labels ask of each held-out item whether its
+      quote supports its text and whether it is worth keeping; the items the two split on are asked once more. Share
+      of items both keep, before and after that second ask:
       <span class="pending">pending the final build</span>.</li>
     <li><b>The labelling pipeline as a model.</b> The labellers, verifier and review run alone on eval rows, with
       nothing planned, and the eval scores their output like any model's. That score shows how close the labels the
@@ -264,8 +273,9 @@
       <code>dpo-ministral3-8b-lora.yaml</code> in the same folder</td></tr>
     <tr><th>Settings in those files <span data-when="draft">(before the run)</span></th><td>SFT: LoRA rank 64,
       alpha 128, learning rate 1e-4 with a cosine schedule, 2 epochs, one row per step with 16 steps of
-      accumulation, rows up to 36,864 tokens, seed 42. DPO: beta 0.1, sigmoid plus SFT loss, learning rate 1e-5,
-      the same LoRA shape and seed.</td></tr>
+      accumulation, rows up to 36,864 tokens, seed 42. DPO: beta 0.1, sigmoid plus SFT loss, learning rate 2e-5
+      with a cosine schedule, one epoch, pairs up to 16,384 tokens, the same LoRA shape, accumulation and seed
+      (<code>dpo-long-ministral3-8b-lora.yaml</code> takes pairs up to 36,864 tokens over two epochs).</td></tr>
     <tr><th>Hardware</th><td>One B200 on Modal: by the memory we measured per token, a row at the 36,864-token cap
       does not fit an H100.
       <span data-when="draft" class="pending">Run time and cost pending the run.</span></td></tr>

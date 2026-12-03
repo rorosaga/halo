@@ -32,13 +32,22 @@ SUPPORT_PROMPT = """You check memories extracted from the source below. Each ite
 - "author": when the quote sits inside a document that a participant pastes, forwards or shows (a letter, quotation, receipt, email, notice, listing), the person or organisation that wrote the document, as the source names it; otherwise null.
 Return JSON only: {"items": [{"id": "p7", "supported": true, "passing": false, "author": null}]}, one entry per item."""
 GROUND_PROMPT = """You rewrite memories so that each states only what its quote states. Each item gives its id, its type, who said the quote, the date of the message, the quote, the message or paragraph holding the quote, and the current text. For every item return:
-- "text": one sentence stating only what the quote states: the subject named in full (from the speaker or the message when the quote says "I" or "she" or leaves the subject out), relative days ("tomorrow", "tonight", "next Friday") replaced by their date from the message date (YYYY-MM-DD, never the word and the date together), and nothing from elsewhere in the source. Write the memory itself, never that someone said it: "Amirul Ismail will confirm the deposit date in the chat", not "Amirul Ismail said he will confirm the deposit date". A proposal stays a proposal ("suggested locking the menu", not "locked the menu"); an act is credited only to whoever the quote says did it; a detail the quote lacks is cut ("would rather sand a door than pick up a brush", not "has turned down paint-only jobs"). A change names the old value only when the quote names it. A note keeps its open loop: what is still to be done, and by whom.
-- "quote": the quote unchanged, or a wider exact substring of the same message, at most 240 characters, when one sentence more carries a detail worth keeping. Copy it character for character.
+- "text": one sentence stating only what the quote states: the subject named in full (from the speaker or the message when the quote says "I" or "she" or leaves the subject out), a relative day ("tomorrow", "tonight", "next Friday", "in two weeks") replaced by its date counted from the message date (YYYY-MM-DD, never the word and the date together), a relative month or year kept at that level ("next month" is "in June 2027", "next year" is "in 2028", never a made-up day), and no date the quote does not give: the message date is not the date of what the quote tells, and a date worked out from elsewhere in the source is left out. Nothing else from elsewhere in the source either. The text reads alone: name what a pronoun or a clipped subject or object refers to, taken from the message ("will sign the venue contract", not "will sign it"; "will chase the caterers after the 2027-03-01 menu deadline", not "will do the chasing after the deadline"). Write the memory itself, never that someone said it: "Amirul Ismail will confirm the deposit date in the chat", not "Amirul Ismail said he will confirm the deposit date". A request to be reminded or to remember stores what is to be done or remembered, not the asking: "Achieng Njoroge will email the vendor about holding the ThinkPad on 2027-05-28", not "Achieng Njoroge needs a reminder to email the vendor". A proposal stays a proposal ("suggested locking the menu", not "locked the menu"); an act is credited only to whoever the quote says did it; a detail the quote lacks is cut ("would rather sand a door than pick up a brush", not "has turned down paint-only jobs"). A change names the old value only when the quote names it. A note keeps its open loop: what is still to be done, and by whom.
+- "quote": the quote unchanged, or a wider exact substring of the same message, at most 240 characters, holding the old quote: the whole sentence when the quote lacks the subject or the object of the text, or one sentence more when it carries a detail worth keeping. Copy it character for character.
 - "keep": false for a side character of a page or chat who is neither the owner nor close to the owner (on a web page, the people and organisations the page presents are not side characters), for another person's chore or a reminder addressed to someone else, and for a passing working detail (a step of the day's logistics, a remark); true otherwise.
 - "said_by": on a web page only, the full name of the person whose own words the quote gives when the page quotes a named person; null for the page's own statements and in chats.
 Return JSON only: {"items": [{"id": "p7", "text": "...", "quote": "...", "keep": true, "said_by": null}]}, one entry per item."""
 GROUND_MODEL = ("openai", "gpt-5-mini")
 GROUND_GROUP = 15
+# A text whose object is left unnamed: "will sign it", "after the deadline".
+DANGLING = re.compile(
+    r"(?<=\w )\b(?:it|this|them)\b(?=\s*(?:$|[.,;!?)]|(?:on|by|before|after|at|in|to|for|with|from|until|so|and|or)\b))"
+    r"|(?<=\w )\bthat\b(?=\s*(?:$|[.,;!?)]))"
+    r"|\bthe (?:deadline|form|list)\b(?!\s+(?:for|of|to|on|from)\b)",
+    re.I,
+)
+# A quote shorter than this is widened to its sentence.
+CLIPPED_QUOTE = 25
 # A change's old value: "moved from Valencia to Porto" names Valencia.
 CHANGE_FROM = re.compile(r" from (?P<old>[^,.;]{1,60}?) to ")
 MESSAGE_CHARS = 2400
@@ -298,7 +307,28 @@ def _message(content, marks, pos):
     return start, end
 
 
-def _ground_group(ledger, sk, content, marks, items, model):
+def _clipped(it):
+    """Whether a quote is too short, or shares no lowercase content word with its text, to carry the text alone."""
+    common = content_stems(" ".join(w for w in it["text"].split() if w[:1].islower()))
+    return len(it["quote"]) < CLIPPED_QUOTE or not common & content_stems(it["quote"])
+
+
+def _sentence_around(content, lo, hi, span):
+    """The sentences of content[lo:hi] that the span touches, as (quote, span), or None past 240 characters."""
+    hits = [m for m in SENTENCE.finditer(content, lo, hi) if m.start() < span[1] and m.end() > span[0]]
+    if not hits:
+        return None
+    start, end = hits[0].start(), hits[-1].end()
+    if start == lo and (head := HEADER.match(content[start:end])):
+        start += head.end()
+    while start < end and content[start].isspace():
+        start += 1
+    while end > start and content[end - 1].isspace():
+        end -= 1
+    return (content[start:end], [start, end]) if end - start <= 240 and start <= span[0] and span[1] <= end else None
+
+
+def _ground_group(ledger, sk, content, marks, items, model, hints):
     listing = "\n\n".join(
         f"[{it['id']}] type: {it.get('kind') or 'note'}"
         + (f" (due {it['due']})" if it.get("due") else "")
@@ -306,6 +336,7 @@ def _ground_group(ledger, sk, content, marks, items, model):
         + f"\nmessage date: {anchor_date(content, it['spans'][0][0], dt.date.fromisoformat(sk['date']))}"
         + f"\nquote: {it['quote']}\nmessage:\n{content[slice(*_message(content, marks, it['spans'][0][0]))]}"
         + f"\ncurrent text: {it['text']}"
+        + (f"\nfix: {hints[it['id']]}" if it["id"] in hints else "")
         for it in items
     )
     owner = f"The owner is {sk['owner']}." if sk["owner"] else "This is a web page; it has no owner."
@@ -320,48 +351,92 @@ def _ground_group(ledger, sk, content, marks, items, model):
     return {str(v.get("id", "")).strip("[]"): v for v in out.get("items") or [] if isinstance(v, dict)}
 
 
+def _apply_ground(sk, content, marks, it, v, counts):
+    """Apply one ground answer to `it` in place; code checks the quote, a change's old value, the keys and a page
+    speaker. Returns False when the answer says not to keep the item."""
+    if v.get("keep") is False:
+        return False
+    lo, hi = _message(content, marks, it["spans"][0][0])
+    quote = v.get("quote").strip() if isinstance(v.get("quote"), str) else ""
+    if quote != it["quote"] and it["quote"] in quote and len(quote) <= 240:
+        at = content.find(quote, lo, hi)
+        if at >= 0 and at <= it["spans"][0][0] < at + len(quote):
+            it["quote"], it["spans"] = quote, [[at, at + len(quote)]]
+            counts["quotes_widened"] += 1
+    text = v.get("text").strip() if isinstance(v.get("text"), str) else ""
+    if text:
+        if (old := CHANGE_FROM.search(text)) and not content_stems(old["old"]) <= content_stems(it["quote"]):
+            text = text[: old.start()] + " to " + text[old.end() :]
+        if text != it["text"]:
+            it["text"] = text
+            counts["texts_changed"] += 1
+        if it.get("keys"):
+            it["keys"] = [g for g in it["keys"] if match.keys_present(text, [g])]
+    if _clipped(it) and (whole := _sentence_around(content, lo, hi, it["spans"][0])) and whole[0] != it["quote"]:
+        it["quote"], it["spans"] = whole[0], [whole[1]]
+        counts["quotes_widened_by_code"] += 1
+    said = v["said_by"].strip() if isinstance(v.get("said_by"), str) else ""
+    page_quote = sk["source_type"] == "web_page" and "kind" in it and said and said in content
+    if page_quote and said != it.get("speaker"):
+        it["speaker"] = said
+        counts["speaker_named"] += 1
+    return True
+
+
 def ground(ledger, sk, content, gold, marks, model=GROUND_MODEL):
-    """Write every required item's text from its quote alone, in groups of GROUND_GROUP, one call each. Code keeps a
-    returned quote only when it is an exact substring of the item's message, at most 240 characters, holding the old
-    quote; cuts a change's old value the quote does not name; drops keys the new text no longer carries; credits a page
-    quote to the named person it gives; moves an item the call does not keep to gold.optional. An item the call leaves
-    out stands. Returns the counts."""
-    counts = {"grounded": 0, "texts_changed": 0, "quotes_widened": 0, "ground_dropped": 0, "speaker_named": 0}
+    """Write every required item's text from its quote alone, in groups of GROUND_GROUP, one call each; a clipped quote
+    is asked to widen to its sentence, and code widens it if the call does not. Code keeps a returned quote only when it
+    is an exact substring of the item's message, at most 240 characters, holding the old quote; cuts a change's old value
+    the quote does not name; drops keys the new text no longer carries; credits a page quote to the named person it
+    gives. A text that still leaves its object unnamed ("sign it") goes back once, then to gold.optional, as does an item
+    the call does not keep. An item the call leaves out stands. Returns the counts."""
+    counts = dict.fromkeys(
+        (
+            "grounded",
+            "texts_changed",
+            "quotes_sent_to_widen",
+            "quotes_widened",
+            "quotes_widened_by_code",
+            "ground_dropped",
+            "speaker_named",
+            "dangling_retried",
+            "dangling_dropped",
+        ),
+        0,
+    )
+
+    def run(pairs, hints, why):
+        for k in range(0, len(pairs), GROUND_GROUP):
+            group = pairs[k : k + GROUND_GROUP]
+            got = _ground_group(ledger, sk, content, marks, [it for _, it in group], model, hints)
+            for key, it in group:
+                v = got.get(it["id"])
+                if not v:
+                    continue
+                counts["grounded"] += why == "first"
+                if not _apply_ground(sk, content, marks, it, v, counts):
+                    gold[key].remove(it)
+                    _to_optional(gold, it, key[:-1], "ground: not worth keeping")
+                    counts["ground_dropped"] += 1
+
     items = [(key, it) for key in ("facts", "notes") for it in gold[key]]
-    for k in range(0, len(items), GROUND_GROUP):
-        group = items[k : k + GROUND_GROUP]
-        got = _ground_group(ledger, sk, content, marks, [it for _, it in group], model)
-        for key, it in group:
-            v = got.get(it["id"])
-            if not v:
-                continue
-            counts["grounded"] += 1
-            if v.get("keep") is False:
+    widen = {
+        it["id"]: "the quote is too short or lacks the text's subject or object: return the whole sentence holding it"
+        for _, it in items
+        if _clipped(it)
+    }
+    counts["quotes_sent_to_widen"] = len(widen)
+    run(items, widen, "first")
+    dangling = [(key, it) for key in ("facts", "notes") for it in gold[key] if DANGLING.search(it["text"])]
+    counts["dangling_retried"] = len(dangling)
+    if dangling:
+        hint = "the text leaves what it acts on unnamed; name it from the message"
+        run(dangling, {it["id"]: hint for _, it in dangling}, "dangling")
+        for key, it in dangling:
+            if it in gold[key] and DANGLING.search(it["text"]):
                 gold[key].remove(it)
-                _to_optional(gold, it, key[:-1], "ground: not worth keeping")
-                counts["ground_dropped"] += 1
-                continue
-            quote = v.get("quote").strip() if isinstance(v.get("quote"), str) else ""
-            if quote != it["quote"] and it["quote"] in quote and len(quote) <= 240:
-                lo, hi = _message(content, marks, it["spans"][0][0])
-                at = content.find(quote, lo, hi)
-                if at >= 0 and at <= it["spans"][0][0] < at + len(quote):
-                    it["quote"], it["spans"] = quote, [[at, at + len(quote)]]
-                    counts["quotes_widened"] += 1
-            text = v.get("text").strip() if isinstance(v.get("text"), str) else ""
-            if text:
-                if (old := CHANGE_FROM.search(text)) and not content_stems(old["old"]) <= content_stems(it["quote"]):
-                    text = text[: old.start()] + " to " + text[old.end() :]
-                if text != it["text"]:
-                    it["text"] = text
-                    counts["texts_changed"] += 1
-                if it.get("keys"):
-                    it["keys"] = [g for g in it["keys"] if match.keys_present(text, [g])]
-            said = v["said_by"].strip() if isinstance(v.get("said_by"), str) else ""
-            page_quote = sk["source_type"] == "web_page" and key == "facts" and said and said in content
-            if page_quote and said != it.get("speaker"):
-                it["speaker"] = said
-                counts["speaker_named"] += 1
+                _to_optional(gold, it, key[:-1], "ground: text does not read alone")
+                counts["dangling_dropped"] += 1
     return counts
 
 

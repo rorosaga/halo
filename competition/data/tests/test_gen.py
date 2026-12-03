@@ -1061,12 +1061,60 @@ class JudgeCheckTests(unittest.TestCase):
         self.assertEqual(by_id["p2"]["text"], "Ana Ruiz moved to Porto.")  # an old value the quote lacks is cut
         p2 = by_id["p2"]["spans"][0]
         self.assertEqual(self.CONTENT[p2[0] : p2[1]], "I moved to Porto last spring")
-        self.assertEqual(by_id["p4"]["quote"], "The ThinkPad is")  # a quote outside the message is refused
+        # a quote outside the message is refused; code widens a clipped quote to its sentence, without the header
+        self.assertEqual(by_id["p4"]["quote"], "The ThinkPad is the pick for you.")
+        self.assertEqual(by_id["g1"]["quote"], "I moved to Porto last spring and I teach maths there.")
+        g1 = by_id["g1"]["spans"][0]
+        self.assertEqual(self.CONTENT[g1[0] : g1[1]], by_id["g1"]["quote"])
         self.assertNotIn("p3", by_id)
         self.assertEqual(
             counts,
-            {"grounded": 4, "texts_changed": 2, "quotes_widened": 1, "ground_dropped": 1, "speaker_named": 0},
+            {
+                "grounded": 4,
+                "texts_changed": 2,
+                "quotes_sent_to_widen": 4,
+                "quotes_widened": 1,
+                "quotes_widened_by_code": 2,
+                "ground_dropped": 1,
+                "speaker_named": 0,
+                "dangling_retried": 0,
+                "dangling_dropped": 0,
+            },
         )
+
+    def test_a_text_that_leaves_its_object_unnamed_goes_back_once_then_to_optional(self):
+        self.assertTrue(
+            judge_checks.DANGLING.search("Arif Wijaya will drop by the venue office on 2027-01-07 to sign it.")
+        )
+        self.assertTrue(judge_checks.DANGLING.search("Dian Siregar will do the chasing after the deadline."))
+        self.assertFalse(judge_checks.DANGLING.search("It is due on 2027-01-07 and the form for the visa is ready."))
+        quote = "I moved to Porto last spring and I teach maths there."
+        gold = {
+            "facts": [
+                dict(self.fact("g1", quote, "Ana Ruiz", "Ana Ruiz teaches maths."), source="planned"),
+                dict(self.fact("p2", "the rent rises to 900 euros in June", "Ana Ruiz", "x"), source="labellers"),
+            ],
+            "notes": [],
+        }
+        first = {
+            "items": [
+                {"id": "g1", "text": "Ana Ruiz teaches it.", "quote": quote, "keep": True},
+                {"id": "p2", "text": "The rent rises after the deadline.", "quote": "x", "keep": True},
+            ]
+        }
+        second = {
+            "items": [
+                {"id": "g1", "text": "Ana Ruiz teaches maths in Porto.", "quote": quote, "keep": True},
+                {"id": "p2", "text": "The rent rises after the deadline.", "quote": "x", "keep": True},
+            ]
+        }
+        marks = judge_checks.checks.headers(self.CONTENT, "ai_chat", "Ana Ruiz")
+        with mock.patch.object(judge_checks, "chat", side_effect=[json.dumps(first), json.dumps(second)]) as call:
+            counts = judge_checks.ground(None, self.SK, self.CONTENT, gold, marks)
+        self.assertIn("fix: the text leaves", call.call_args[0][3][1]["content"])
+        self.assertEqual([g["text"] for g in gold["facts"]], ["Ana Ruiz teaches maths in Porto."])
+        self.assertEqual(gold["optional"][0]["dropped_by"], "ground: text does not read alone")
+        self.assertEqual((counts["dangling_retried"], counts["dangling_dropped"]), (2, 1))
 
     def test_ground_credits_a_page_quote_to_the_person_it_gives(self):
         page = "Our workshop\n\n03/01/2026, 09:15 - Juma Wekesa: I would rather sand a door than pick up a brush."

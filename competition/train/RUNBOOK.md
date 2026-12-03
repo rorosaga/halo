@@ -100,13 +100,15 @@ format, with the assistant turn = the gold facts and notes in the current schema
 `<s>[SYSTEM_PROMPT]…[/SYSTEM_PROMPT][INST]…[/INST]{json}</s>`; only `{json}</s>` carries loss. Set
 `log_decoded_samples: true` (both SFT configs do) and read `<output_dir>/log/train_sample.txt` after the smoke.
 
-**Schema version.** SFT rows carry schema version 3 once halo-data sets `SCHEMA_VERSION = 3` in
-`data/gen/prompt.py`: facts `{quote, text, speaker, kind, fade}`, notes `{quote, text, due, stake}`. Neither writer
-here owns that list. halo-data's export takes the target from `build_target` (`data/gen/build.py`), and
-`build_rows.py sft` takes it from memeval's `gold_reply`, so the rows follow when those two do. `build_pairs.py`
-copies chosen and rejected replies as they are and parses them only to check quotes, so `fade` and `stake` pass
-through (checked on one pair carrying both). SFT files exported before v3 lack the two fields: export again after
-halo-data's backfill (the export rebuilds every prompt from the gold), and do not mix versions in one run.
+**Schema version.** The prompt and schema are frozen at commit a4025886 (coordinator, 10:58); export SFT rows
+there. SFT rows carry schema version 3: facts `{quote, text, speaker, kind, fade}`, notes `{quote, text, due,
+stake}`. Neither writer here owns that list. halo-data's export takes the target from `build_target`
+(`data/gen/build.py`), and `build_rows.py sft` takes it from memeval's `gold_reply`. `build_pairs.py` copies chosen
+and rejected replies as they are and parses them only to check quotes, so `fade` and `stake` pass through (checked
+on one pair carrying both). Export dry run on halo-data's first 30 regular rows (**measured**): 51 SFT rows, every
+target in the v3 key order. The 4 whole rows over 36,000 row tokens (export's `MAX_SFT_TOKENS`, 36.3k–39.8k here)
+leave the SFT file and their chunk rows stay; the longest whole row kept is 32,023. Do not mix schema versions in
+one run.
 
 **Offline GRPO row** (one row = one group; `human-docs/training-methods/offline-grpo.md`):
 `{"prompt": [system, user], "completions": [[{"role": "assistant", "content": ...}], ...], "rewards": [...]}`.
