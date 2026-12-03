@@ -31,10 +31,11 @@ learning_rate: 1.0e-04
 lr_scheduler_type: cosine
 warmup_steps: 10
 
-# --- Length. 65,536 is an ESTIMATE of what one B200 holds with LoRA: the full-vocabulary logits (131,072 wide,
-# no chunked loss on mistral3) dominate. If step 1 runs out of memory, drop to 49152 and pre-split longer inputs.
+# --- Length. Rows built whole stop at about 32k tokens and halo-data's export keeps whole rows up to 36k; longer
+# inputs train through their chunk rows (RUNBOOK section 1). MEASURED on one B200: peak = 17.6 GB + 1.74 GB per
+# 1k tokens, so a 36,864-token row needs ~82 GB.
 # Rows above max_length are dropped silently except for a "Filtered out N/M" line: pre-filter the data instead. ---
-max_length: 65536
+max_length: 36864
 packing: false
 
 # --- Output ---

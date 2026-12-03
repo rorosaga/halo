@@ -1,0 +1,49 @@
+# DPO loss test: sigmoid against [sigmoid, sft] on the same pairs, from the merged SFT smoke checkpoint
+# (RUNBOOK section 2, b2, "Keeping margins from saturating"). modal_app.py::dpo_losstest runs this file as is for
+# the sigmoid arm and with loss_type [sigmoid, sft] for the other; every other field is shared.
+# Same lr and beta as the smoke, where the chosen reply's likelihood collapsed, so a difference between the arms
+# shows within one epoch. Pairs: halo-data's pilot pairs that fit 16,384 tokens per sequence (build_pairs.py).
+# --- Model: the merged stage-1 smoke checkpoint on the Volume ---
+model_name_or_path: /mnt/halo/checkpoints/smoke-ministral3-8b-merged
+use_liger_kernel: false               # Liger has no applier for mistral3; the DPO trainer turns TRL's flag off anyway
+
+# --- Dataset: 10 percent held out, scored once at the end for held-out rewards/chosen and accuracy ---
+dataset:
+- /mnt/halo/data/hc-dpo-losstest.jsonl
+test_size: 0.1
+generate_eval_examples: false
+
+# --- DPO ---
+beta: 0.1
+loss_type: sigmoid
+
+# --- LoRA, as in stage 1 and the real DPO config ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training: one epoch, 4 pairs per step ---
+seed: 42
+num_train_epochs: 1
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 4
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 5.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 2
+max_length: 16384
+
+# --- Output: the job sets output_dir per arm ---
+save_strategy: epoch
+save_only_model: true
+eval_strategy: epoch
+logging_steps: 1
+logging_first_step: true
+report_to: none
+enable_efficiency_metrics: true
+dataloader_num_workers: 2

@@ -6,15 +6,18 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from memeval import locomo, native, pools  # noqa: E402
+from memeval import audit, locomo, native, pools  # noqa: E402
 from memeval import prompt as prompt_module  # noqa: E402
 from memeval.chunked import part_bounds  # noqa: E402
+from memeval.client import ChatClient  # noqa: E402
 from memeval.generate import build_item, write_items  # noqa: E402
 from memeval.items import length_bucket, load_items, normalize  # noqa: E402
+from memeval.judge import judge_supported  # noqa: E402
 from memeval.match import (  # noqa: E402
     assign,
     find_spans,
@@ -31,6 +34,7 @@ from memeval.schema import parse_output  # noqa: E402
 from memeval.score import across_seeds, aggregate, breakdown, score_item  # noqa: E402
 
 ITEMS = {it["id"]: it for it in load_items(ROOT / "items" / "smoke.jsonl")}
+RAW = {r["id"]: r for r in map(json.loads, (ROOT / "items" / "smoke.jsonl").read_text().splitlines()) if r}
 
 
 def reply(facts=(), notes=()):
@@ -687,6 +691,124 @@ class RepetitionAndJudgeTests(unittest.TestCase):
         self.assertEqual((row["judge_matched"], row["judge_n_texts"]), (1, 2))
         self.assertIn("Petra Haldane eats late.", judge.seen[0])
         self.assertEqual(aggregate([row])["judge_precision"], 0.5)
+
+
+def _row(**gold_changes):
+    """smoke-01 as a data-pipeline row, its gold changed by ``gold_changes``."""
+    row = json.loads(json.dumps(RAW["smoke-01"]))
+    row["gold"].update(gold_changes)
+    return row
+
+
+class DataRowTests(unittest.TestCase):
+    def test_optional_entries_without_id_load_and_chunk_rows_are_skipped(self):
+        row = _row(optional=[{"text": "Petra Haldane likes Sundays.", "quote": "Sundays are good."}])
+        chunk = {**_row(), "id": "smoke-01-c1", "mode": "chunk"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "rows.jsonl"
+            path.write_text(json.dumps(row) + "\n" + json.dumps(chunk) + "\n")
+            (item,) = load_items(path)
+        self.assertEqual([o["id"] for o in item["gold"]["optional"]], ["o1"])
+
+    def test_a_restatement_marked_same_as_earns_its_required_items_recall(self):
+        twin = {"text": "Petra Haldane usually eats at odd hours.", "quote": "usually eat at odd hours"}
+        pred = reply([F("Petra Haldane usually eats at odd hours.", "usually eat at odd hours")])
+        plain, _ = normalize(_row(optional=[twin]))
+        linked, _ = normalize(_row(optional=[{**twin, "same_as": "f1"}]))
+        a, b = score_item(plain, pred), score_item(linked, pred)
+        self.assertEqual((a["matched_facts"], a["matched_optional"], a["n_correct"]), (0, 1, 1))
+        self.assertEqual((b["matched_facts"], b["matched_optional"], b["n_correct"]), (1, 0, 1))
+        self.assertNotIn("f1", b["missed"])
+
+    def test_sparse_items_stay_out_of_the_headline_and_report_planned_recall(self):
+        facts = [
+            {**f, "source": "planned" if f["id"] == "f1" else "labellers"} for f in RAW["smoke-01"]["gold"]["facts"]
+        ]
+        sparse, _ = normalize({**_row(facts=facts), "id": "sparse-01", "meta": {"sparse": True}})
+        dense = ITEMS["smoke-01"]
+        only_f1 = reply(
+            [F("Petra Haldane is a hospital pharmacist.", "I'm a hospital pharmacist, so I work long shifts")]
+        )
+        totals = aggregate([score_item(dense, PERFECT_01), score_item(sparse, only_f1)])
+        self.assertEqual((totals["n_items"], totals["recall"], totals["score"]), (1, 1.0, 100.0))
+        self.assertEqual((totals["sparse_n_items"], totals["sparse_planned_recall"]), (1, 1.0))
+        self.assertIsNone(totals["sparse_judge_precision"])
+
+    def test_l_rows_from_the_data_pipeline_are_sparse_unless_meta_says(self):
+        facts = [{**f, "source": "planned"} for f in RAW["smoke-01"]["gold"]["facts"]]
+        long_row = {**_row(facts=facts), "n_tokens_est": 40_000}
+        self.assertTrue(normalize(long_row)[0]["sparse"])
+        self.assertFalse(normalize({**long_row, "meta": {"sparse": False}})[0]["sparse"])
+        self.assertFalse(normalize({**_row(), "n_tokens_est": 40_000})[0]["sparse"])
+
+    def test_sparse_judge_counts_an_unfound_quote_as_not_kept_without_asking(self):
+        item = ITEMS["smoke-01"]
+        preds = [
+            {"text": "Petra Haldane is a pharmacist.", "spans": find_spans(item["input"], "hospital pharmacist")},
+            {"text": "Petra Haldane owns a boat.", "spans": []},
+            {"text": "Petra Haldane dislikes coriander.", "spans": find_spans(item["input"], "stand coriander")},
+        ]
+        judge = _FakeJudge({"kept": [0, 5]})
+        kept, sampled, _ = judge_supported(judge, item["id"], item["input"], preds)
+        self.assertEqual((kept, sampled), (1, 3))
+        self.assertIn("Memory 1: Petra Haldane dislikes coriander.", judge.seen[0])
+        self.assertNotIn("boat", judge.seen[0])
+
+
+class ClientTests(unittest.TestCase):
+    def test_a_reset_connection_is_retried(self):
+        class Reply:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self):
+                return json.dumps({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}).encode()
+
+        attempts = [ConnectionResetError(54, "reset by peer"), Reply()]
+
+        def urlopen(*args, **kwargs):
+            got = attempts.pop(0)
+            if isinstance(got, Exception):
+                raise got
+            return got
+
+        with mock.patch("urllib.request.urlopen", urlopen), mock.patch("time.sleep"):
+            out = ChatClient("http://127.0.0.1:1/v1", "m", None, retries=2).complete([])
+        self.assertEqual((out["content"], out["error"]), ("ok", None))
+
+
+class AuditTests(unittest.TestCase):
+    TEXT = "aaaa\n\nAna: I start at the bakery on Monday.\n\nAna: My sister Lia lives in Porto."
+
+    def test_window_keeps_found_uncovered_quotes_with_absolute_spans(self):
+        start = self.TEXT.index("Ana")
+        covered = find_spans(self.TEXT, "My sister Lia lives in Porto.")
+        missing = [
+            {"quote": "I start at the bakery on Monday.", "text": "Ana starts at the bakery.", "severity": "major"},
+            {"quote": "I start at the bank", "text": "invented", "severity": "major"},
+            {"quote": "sister Lia", "text": "Ana's sister is Lia.", "severity": "minor"},
+        ]
+        got = audit.audit_window(
+            {"content": json.dumps({"missing": missing})}, self.TEXT, start, len(self.TEXT), covered
+        )
+        self.assertEqual((len(got["kept"]), got["invalid"], got["covered"]), (1, 1, 1))
+        self.assertEqual(got["kept"][0]["spans"], find_spans(self.TEXT, "I start at the bakery on Monday."))
+        self.assertTrue(got["kept"][0]["major"])
+
+    def test_a_cut_off_or_unparsed_reply_is_a_failure_not_an_empty_list(self):
+        cut = audit.audit_window({"content": "{", "finish_reason": "length"}, self.TEXT, 0, len(self.TEXT), [])
+        prose = audit.audit_window({"content": "nothing missing"}, self.TEXT, 0, len(self.TEXT), [])
+        self.assertIn("failed", cut)
+        self.assertIn("failed", prose)
+
+    def test_agreement_needs_overlapping_text_and_major_needs_both(self):
+        a = [{"text": "x", "major": True, "spans": [(10, 30)]}, {"text": "y", "major": True, "spans": [(50, 60)]}]
+        b = [{"text": "x2", "major": False, "spans": [(25, 40)]}, {"text": "z", "major": True, "spans": [(70, 80)]}]
+        (only,) = audit.agree(a, b)
+        self.assertEqual((only["text"], only["major"], only["major_either"], only["other"]), ("x", False, True, "x2"))
 
 
 class NativeReaderTests(unittest.TestCase):

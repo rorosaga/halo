@@ -19,6 +19,10 @@ import modal
 HALO_TAG = "1.3.0"
 HERE = Path(__file__).resolve().parent
 WORK = HERE  # competition/train: configs/ and reward/ ride along with every job
+REPO = HERE.parents[1]
+EVAL_REPO = "/opt/hc/repo"  # memeval and the training prompt it imports, at their repo paths (run.sh checks them)
+EVAL_ITEMS = f"{EVAL_REPO}/competition/eval/items/smoke_plus_fresh.jsonl"
+DPO_LOSS_TYPES = {"sigmoid": "sigmoid", "sft": "[sigmoid, sft]"}
 
 ENV = {
     "PYTHONPATH": "/workspace",
@@ -44,6 +48,9 @@ def halo_image(arch: str) -> modal.Image:
 
 hopper = halo_image("hopper")
 blackwell = halo_image("blackwell")
+eval_image = hopper.add_local_dir(
+    REPO / "competition/eval", f"{EVAL_REPO}/competition/eval", ignore=["**/__pycache__"]
+).add_local_dir(REPO / "competition/data/gen", f"{EVAL_REPO}/competition/data/gen", ignore=["**/__pycache__"])
 volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 app = modal.App("halo-hc-ministral3")
 # The model and image are public, so training needs no token. The White Circle key rides along only when the
@@ -111,14 +118,14 @@ def sft_pilot() -> int:
     return _sft("sft-pilot-ministral3-8b-lora.yaml", "sft-pilot", [])
 
 
-# (b) Real SFT: LoRA on one B200 (180 GB: room for 32k-64k rows; FA4 on Blackwell).
+# (b) Real SFT: LoRA on one B200 (rows up to 36k need ~82 GB, measured line; FA4 on Blackwell).
 @app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=10 * 3600)
 def sft_lora(max_steps: int = -1) -> int:
     extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
     return _sft("sft-ministral3-8b-lora.yaml", "sft-lora", extra)
 
 
-# Stage 2: DPO against planted instructions, LoRA on the merged SFT model, one B200 (pairs up to 64k per sequence).
+# Stage 2: DPO against planted instructions, LoRA on the merged SFT model, one B200 (pairs up to 36k per sequence).
 @app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=8 * 3600)
 def dpo_lora(max_steps: int = -1) -> int:
     extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
@@ -136,6 +143,28 @@ def dpo_smoke(max_length: int = -1, log_name: str = "dpo-smoke", probe: bool = F
     return _run(
         ["halo", "launch", "dpo", "/opt/hc/configs/dpo-smoke-ministral3-8b-lora.yaml", "-n", "1", *extra], log_name
     )
+
+
+# DPO loss test (RUNBOOK b2): one arm per call, `sigmoid` or `sft` ([sigmoid, sft]); everything else is shared.
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=9 * 60)
+def dpo_losstest(arm: str) -> int:
+    _prepare()
+    text = Path("/opt/hc/configs/dpo-losstest-ministral3-8b-lora.yaml").read_text()
+    config = Path(f"/mnt/halo/tmp/dpo-losstest-{arm}.yaml")
+    config.write_text(text.replace("loss_type: sigmoid\n", f"loss_type: {DPO_LOSS_TYPES[arm]}\n", 1))
+    out = f"--output_dir=/mnt/halo/checkpoints/dpo-losstest-{arm}"
+    return _run(["halo", "launch", "dpo", str(config), "-n", "1", out], f"dpo-losstest-{arm}")
+
+
+# memeval on merged checkpoints (comma-separated), one seed, greedy, on the stock image's transformers route.
+@app.function(image=eval_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=12 * 60)
+def memeval_models(models: str, run: str, items: str = EVAL_ITEMS) -> int:
+    rc = 0
+    for model in models.split(","):
+        name = Path(model).name
+        argv = ["env", "SEEDS=0", "TEMPERATURE=0", "bash", f"{EVAL_REPO}/competition/eval/run.sh", model, items]
+        rc = max(rc, _run([*argv, f"/mnt/halo/evals/{run}/{name}"], f"memeval-{run}-{name}"))
+    return rc
 
 
 # Merge the LoRA adapter into the composite (base read from adapter_config.json), for sampling, evals and export.

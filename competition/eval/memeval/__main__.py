@@ -8,6 +8,7 @@ From the repository root, with PYTHONPATH=competition/eval:
   python -m memeval score    --items ITEMS --replies OUT/replies_seed0.jsonl
   python -m memeval validate competition/eval/items/smoke.jsonl
   python -m memeval locomo   --data PATH/locomo10.json --base-url URL --model NAME --out OUT [--judge-model M]
+  python -m memeval audit    --rows ROWS.jsonl --env-file .env --out OUT   missed content, two outside auditors
   python -m memeval generate --split fresh --seed 7 --n 120 --out /tmp/memeval/fresh_seed7.jsonl
 """
 
@@ -16,6 +17,7 @@ import json
 import sys
 from pathlib import Path
 
+from memeval.audit import WINDOW_CHARS, format_audit, run_audit
 from memeval.generate import write_items
 from memeval.items import load_items
 from memeval.locomo import run_locomo
@@ -113,6 +115,16 @@ def _parser() -> argparse.ArgumentParser:
     lo.add_argument("--price-out", type=float, default=None)
     lo.add_argument("--out", required=True)
 
+    a = sub.add_parser("audit", help="missed-content audit of data rows by two outside auditors (Nebius)")
+    a.add_argument("--rows", required=True, nargs="+", help="rows jsonl in the data format, gold included")
+    a.add_argument("--env-file", default=None)
+    a.add_argument("--api-key-env", default="NEBIUS_API_KEY")
+    a.add_argument("--window-chars", type=int, default=WINDOW_CHARS)
+    a.add_argument("--max-usd", type=float, required=True, help="stop sending calls past this spend")
+    a.add_argument("--concurrency", type=int, default=6, help="rows audited at once")
+    a.add_argument("--limit", type=int, default=0)
+    a.add_argument("--out", required=True)
+
     g = sub.add_parser("generate", help="write fresh items from the seeded template generator")
     g.add_argument("--split", choices=("eval", "fresh", "train"), default="fresh")
     g.add_argument("--seed", type=int, required=True)
@@ -157,6 +169,12 @@ def main(argv=None) -> int:
         print(format_comparison([json.loads(Path(p).read_text()) for p in args.reports]))
     elif args.cmd == "locomo":
         print(json.dumps(run_locomo(args)["per_seed"], indent=2))
+    elif args.cmd == "audit":
+        if args.env_file:
+            load_env_file(args.env_file)
+        report = run_audit(args)
+        rows = [json.loads(line) for line in (Path(args.out) / "rows.jsonl").read_text().splitlines()]
+        print(format_audit(report, rows))
     elif args.cmd == "generate":
         n = write_items(args.out, split=args.split, seed=args.seed, n=args.n, buckets=tuple(args.buckets))
         print(f"wrote {n} items to {args.out}")

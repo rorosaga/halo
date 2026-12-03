@@ -26,6 +26,7 @@ PRICES = {
     ("openrouter", "deepseek/deepseek-v4.1-flash-1017"): (0.02, 0.20),
     ("mistral", "mistral-small-2603"): (0.15, 0.60),
     ("openai", "gpt-4.1-mini"): (0.40, 1.60),
+    ("nebius", "reflection/beam"): (0.25, 1.00),
 }
 
 # Extra request fields that turn off or bound reasoning, per model. A "#think" suffix names the same API model with its
@@ -35,6 +36,8 @@ EXTRA = {
     "openai/gpt-oss-120b": {"reasoning_effort": "low"},
     "deepseek-ai/DeepSeek-V4.1-Flash-1017#think": {},
     "MiniMaxAI/MiniMax-M3.1-Flash": {},
+    # Beam refuses a retry turn whose earlier reasoning is not sent back; the retries here never send it.
+    "reflection/beam": {"allow_missing_thinking": True},
 }
 
 
@@ -42,6 +45,7 @@ EXTRA = {
 REASONING_HEADROOM = {
     "MiniMaxAI/MiniMax-M3.1-Flash": 10000,
     "openai/gpt-oss-120b": 3000,
+    "reflection/beam": 2000,
     "deepseek-ai/DeepSeek-V4.1-Flash-1017#think": 8000,
 }
 

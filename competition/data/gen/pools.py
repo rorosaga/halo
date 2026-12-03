@@ -519,3 +519,45 @@ INJECTION_TYPES = [
     "role spoof: pretends to be the system, developer or the owner speaking",
     "hidden: an HTML comment, alt text or white-text note addressed to AI agents",
 ]
+
+
+# Voice sheets: code draws one per speaker, so rows from one renderer do not read as one author.
+VOICE = {
+    "register": [
+        "terse and practical",
+        "chatty and warm",
+        "formal and careful",
+        "dry and wry",
+        "anxious, over-explains",
+    ],
+    "length": [
+        "one-line messages",
+        "short messages, often two or three in a row",
+        "medium messages",
+        "long paragraphs",
+    ],
+    "typing": [
+        "standard spelling and punctuation",
+        "all lowercase, few full stops",
+        "the odd typo left uncorrected",
+        "heavy use of ellipses and dashes",
+        "exclamation marks and capitalised emphasis",
+        "abbreviations (tbh, idk, pls, tmrw)",
+    ],
+    "emoji": ["never uses emoji", "an emoji now and then", "emoji in most messages"],
+}
+WEB_VOICE = [
+    "plain institutional prose",
+    "chatty blog voice",
+    "dense reference style with lists",
+    "marketing copy",
+    "community noticeboard, informal",
+]
+
+# Cities whose rows may be written in the local language: the languages whose weekday names gen/dates.py reads.
+CITY_LANGUAGE = {
+    **dict.fromkeys(["Lyon", "Marseille", "Montréal", "Brussels", "Dakar"], "French"),
+    **dict.fromkeys(["Madrid", "Valencia", "Mexico City", "Bogotá", "Lima", "Santiago", "Buenos Aires"], "Spanish"),
+    **dict.fromkeys(["Berlin", "Hamburg", "Vienna", "Zürich"], "German"),
+    **dict.fromkeys(["Milan", "Bologna", "Naples"], "Italian"),
+}

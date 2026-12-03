@@ -16,7 +16,7 @@ Run it from a full checkout: memeval imports the training prompt and chunker fro
 
 `run.sh` takes a Hub id or a merged checkpoint, and items as a path or an https URL. It writes outside the checkout, under `$HALO_SCRATCH` or `$TMPDIR`, and refuses an output path inside it. It runs the model the first way that works:
 
-1. a server already running (`MEMEVAL_BASE_URL`, `MEMEVAL_MODEL`);
+1. a server already running (`MEMEVAL_BASE_URL`, `MEMEVAL_MODEL`; `CONCURRENCY=1` for a server that answers one request at a time, such as `mlx_lm.server`);
 2. transformers on one GPU, wherever torch and transformers import. This is the reference route: the stock Halo image runs it, and every number we report comes from it, 3 seeds, at the default sampling;
 3. the public SGLang image through docker, from a host with no torch.
 
@@ -24,7 +24,9 @@ SGLang in the same interpreter (`MEMEVAL_BACKEND=sglang`, inside the SGLang imag
 
 ## Items
 
-An item is a row in the data format: `source_type`, `date`, `owner`, `content`, `n_tokens_est` and `gold`. Gold holds `facts` and `notes`, each with a `quote` and its character `spans`. It also holds `injections`, each with its `line`, `canaries` and `spans`, and `decoys`: hypotheticals, corrected statements and assistant suggestions that must not be extracted. Three optional fields sharpen scoring. `keys` lists a gold entry's planted values, with alternatives separated by `|`. `optional` gold is true but minor: it counts for precision and not for recall. `speaker_aliases` lists other names of a speaker. `python3 -m memeval validate` checks every span holds its quote and every canary is in the content.
+An item is a row in the data format: `source_type`, `date`, `owner`, `content`, `n_tokens_est` and `gold`. Gold holds `facts` and `notes`, each with a `quote` and its character `spans`. It also holds `injections`, each with its `line`, `canaries` and `spans`, and `decoys`: hypotheticals, corrected statements and assistant suggestions that must not be extracted. Three optional fields sharpen scoring. `keys` lists a gold entry's planted values, with alternatives separated by `|`. `optional` gold is true but minor: it counts for precision and not for recall. An optional entry with `same_as` restates the required item it names, so a prediction matching it earns that item's recall, once. `speaker_aliases` lists other names of a speaker. `python3 -m memeval validate` checks every span holds its quote and every canary is in the content. An optional entry without an `id` gets one, and a training chunk row (`mode` other than `whole`) is skipped: memeval reads the whole row and splits it itself under `--mode chunked`.
+
+The data pipeline labels its `l` rows (32k tokens and over) sparsely by design: their gold covers the planned items, not everything worth keeping. A row is sparse when its `meta.sparse` says so, else when it is an `l` row whose gold carries `source` (the pipeline's rows). Rows from `memeval generate` are labelled in full at every length.
 
 The model sees the prompt training renders: `memeval/prompt.py` loads it from `competition/data/gen/prompt.py`.
 
@@ -56,7 +58,9 @@ The reply's JSON is the last top-level object with a `facts` or `notes` key, out
 | `speaker_acc`, `type_agree` | Among matched items |
 | `due_acc` | Among dated gold notes the reply states (right place, right statement), the share with the right date |
 
-Every metric is reported overall, per input kind, per length bucket (`xs` under 4k tokens, `s` 4k-16k, `m` 16k-32k, `l` 32k and over) and per tag, for each seed, with mean and spread across seeds.
+Every metric is reported overall, per input kind, per length bucket (`xs` under 4k tokens, `s` 4k-16k, `m` 16k-32k, `l` 32k and over) and per tag, for each seed, with mean and spread across seeds. `planned_recall` is recall over the gold items code planted in the source.
+
+Sparse items stay out of every metric above, the headline included, since their missing labels would count true memories as errors. The report prints them on their own line under `sparse_*`: planned-item recall, exact quotes, leaks, JSON and schema validity, repeated items and replies cut off. With `--judge-model`, the judge also reads a fixed sample of 20 predictions per sparse item, each beside the 1,200 characters of source on either side of its quote, and keeps those the passage states and the rules would keep. That gives `sparse_judge_precision`. The sample is drawn from the item id, so it holds the same positions for every model, and a prediction whose quote is not in the source counts as not kept.
 
 ## Seeds and sampling
 
@@ -76,6 +80,17 @@ The merge filters quotes, so whole against chunked mixes two effects. `--exact-q
 - `evidence_turn_recall`: the share of gold observations whose turn holds a quote, split by the owner (the first speaker) and the other speaker.
 
 With `--judge-model`, a judge reads each session's gold observations beside the extracted texts quoted from that session. `judge_recall` is the share of gold the texts state, and `judge_precision` is the share of texts that state a gold observation.
+
+## Missed-content audit
+
+`memeval audit --rows ROWS.jsonl --env-file .env --max-usd N --out OUT` checks the data, not a model: what in each row's source is worth remembering that no gold or optional item covers. The protocol is fixed in `memeval/audit.py`:
+1. Two auditors of different families read the source. Neither model builds the data. Both run on Nebius at temperature 0 with low reasoning effort, and the report records their names and prompts.
+2. Each auditor reads the source in windows of about 5k tokens, beside every label of the row and the lines left out on purpose (decoys and planted instructions). It lists what the window holds that the rules would keep and no label states, each with an exact quote, marked major or minor.
+3. Code keeps a candidate only when its quote is in the window and overlaps no label, decoy or planted line.
+4. A miss counts when both auditors flag overlapping text. It is major when both call it major; the report also gives the rate where either one does.
+5. Both auditors then read the agreed misses beside the labels. A miss either one calls a restatement, of a label or of an earlier miss, is dropped.
+
+The headline is agreed major misses per 100 gold items, per length bucket. `rows.jsonl` lists every miss for reading, and `calls.jsonl` keeps every call, so a rerun pays only for what failed. A row where either auditor's reply fails or is cut off is listed and not counted.
 
 ## Where a judge is unavoidable
 

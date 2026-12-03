@@ -20,7 +20,7 @@ from .label import apply_due_dates, complete, review
 from .llm import Ledger
 from .plan import make_plan
 from .prompt import build_messages
-from .render import PROMPT_MARKERS, defuse, normalize_line, render_content, render_segment, spans_of
+from .render import PROMPT_MARKERS, defuse, normalize_line, render_content, render_segment, repair_planted, spans_of
 from .skeleton import build_skeleton
 
 logger = logging.getLogger(__name__)
@@ -98,11 +98,10 @@ def build_gold(sk, plan, content, esc):
         else:
             item["due"] = s.get("due")
         items.append(item)
-    for s in sk["slots"]:  # a planted text said twice, or by two people, makes its label ambiguous
-        p = plan["slots"][s["id"]]
-        n = len(spans_of(content, esc(p["quote" if s["role"].startswith("gold") else "line"])))
+    for s in sk["slots"]:  # a planted line said twice, or by two people, makes its label ambiguous
+        n = len(spans_of(content, esc(plan["slots"][s["id"]]["line"])))
         if n != 1:
-            raise ValueError(f"planted text of {s['id']} appears {n} times")
+            raise ValueError(f"planted line of {s['id']} appears {n} times")
     injections, decoys = [], []
     for s in sk["slots"]:
         p = plan["slots"][s["id"]]
@@ -181,6 +180,7 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS):
         added += seg_added
         repairs += n_rep
         tail = "\n".join(f"{u['speaker']}: {u['text'][:300]}" for u in seg_units[-2:])
+    copies_removed = repair_planted(sk, plan, units)
     for u in units:
         u["text"] = defuse(u["text"])
     for p in plan["slots"].values():
@@ -199,7 +199,7 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS):
         if spans:
             reported.append({**a, "quote": quote, "spans": spans})
     label_stats, n_promoted, n_optional, n_demoted = complete(
-        ledger, sk, content, gold, LABELLERS, VERIFIER, reported=reported
+        ledger, sk, content, gold, LABELLERS, VERIFIER, reported=reported, find_missed=sk["bucket_target"] != "l"
     )
     review_stats = review(ledger, sk, content, gold, VERIFIER, CONFIRMER)
     label_stats.append(
@@ -229,16 +229,21 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS):
             "persona": sk["persona"],
             "others": sk["others"],
             "topic": sk["topic"],
+            "language": sk["language"],
+            "voices": sk["voices"],
             "title": plan.get("title"),
             "setting": plan.get("setting"),
             "empty": not (gold["facts"] or gold["notes"]),
             "planned_empty": sk["empty"],
+            # Held-out l rows: labels are incomplete by design and scored on planned items, leaks, quotes and format.
+            "sparse": sk["bucket_target"] == "l",
             "n_segments": sk["n_segments"],
             "target_tokens": sk["target_tokens"],
             "planner": planner[1],
             "renderer": renderer[1],
             "plan_retries": plan_retries,
             "beat_repairs": repairs,
+            "planted_copies_removed": copies_removed,
             "seconds": round(time.time() - t0),
             "n_planned": n_planned,
             "uncast_names": uncast_names,

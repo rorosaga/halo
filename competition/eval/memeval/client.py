@@ -1,11 +1,12 @@
 """A minimal OpenAI-compatible chat client on the standard library, so the eval installs nothing."""
 
+import http.client
 import json
 import time
 import urllib.error
 import urllib.request
 
-RETRY_STATUS = (408, 409, 425, 429, 500, 502, 503, 504)
+RETRY_STATUS = (408, 409, 425, 429, 500, 502, 503, 504, 529)
 
 
 class ChatClient:
@@ -42,7 +43,8 @@ class ChatClient:
                 last_err = f"HTTP {exc.code}: {detail}"
                 if exc.code not in RETRY_STATUS:
                     break
-            except (urllib.error.URLError, TimeoutError, KeyError, IndexError, json.JSONDecodeError) as exc:
+            # OSError covers a refused or reset connection (a one-request-at-a-time server resets the others).
+            except (OSError, http.client.HTTPException, KeyError, IndexError, json.JSONDecodeError) as exc:
                 last_err = f"{type(exc).__name__}: {exc}"
             time.sleep(min(60, 2**attempt * 2))
         return {

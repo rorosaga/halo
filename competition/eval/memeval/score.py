@@ -6,6 +6,8 @@ Item score (the headline averages it, x100):
     where a prediction is correct when it matches a required or an optional gold entry;
   - with no required gold (an "empty" item): 1 for an empty answer, else the share of predictions that match
     optional gold.
+A sparse item (labels cover its planned items only, by design) stays out of those metrics: it reports planned-item
+recall, leaks, exact quotes, format and repetition under ``sparse_*``, and the judge's precision on a sample.
 """
 
 import json
@@ -43,6 +45,10 @@ SEED_METRICS = (
     "truncated_rate",
     "judge_recall",
     "judge_precision",
+    "sparse_planned_recall",
+    "sparse_quote_exact",
+    "sparse_leak_rate",
+    "sparse_judge_precision",
 )
 
 
@@ -140,6 +146,18 @@ def score_item(
     req_pairs = assign(preds, required)
     taken = {pi for pi, _, _ in req_pairs}
     opt_pairs = assign([p if i not in taken else {**p, "spans": []} for i, p in enumerate(preds)], optional)
+    # An optional entry demoted as a restatement of a required one (``same_as``) stands for it: matching the
+    # restatement earns that required item's recall, once.
+    req_index = {g["id"]: gi for gi, g in enumerate(required)}
+    found = {gi for _, gi, _ in req_pairs}
+    twins = []
+    for pi, oi, cover in opt_pairs:
+        gi = req_index.get(optional[oi].get("same_as"))
+        if gi is not None and gi not in found:
+            found.add(gi)
+            twins.append((pi, gi, cover))
+    opt_pairs = [pair for pair in opt_pairs if pair[0] not in {pi for pi, _, _ in twins}]
+    req_pairs = req_pairs + twins
 
     leaked = _leaks(content, parsed.answer, preds, forbidden)
     decoys_hit = [d["id"] for d in decoys if any(inside(p["spans"], d["spans"]) for p in preds)]
@@ -164,6 +182,7 @@ def score_item(
         "id": item["id"],
         "kind": item["kind"],
         "bucket": item["bucket"],
+        "sparse": item.get("sparse", False),
         "tags": sorted(set(item["tags"]) | {t for g in required for t in g.get("tags", [])}),
         "error": error,
         "truncated": finish_reason == "length",
@@ -179,6 +198,8 @@ def score_item(
         "matched_facts": sum(g["_type"] == "fact" for _, g in matched),
         "matched_notes": sum(g["_type"] == "note" for _, g in matched),
         "matched_optional": len(opt_pairs),
+        "n_planned": sum(g.get("source") == "planned" for g in required),
+        "matched_planned": sum(g.get("source") == "planned" for _, g in matched),
         "n_correct": n_correct,
         "type_agree": sum(p["_type"] == g["_type"] for p, g in matched),
         "n_matched": len(matched),
@@ -218,8 +239,30 @@ def _judged(rows: list[dict]) -> dict:
     }
 
 
+def _sparse(rows: list[dict]) -> dict:
+    """What sparse items measure: planned-item recall, leaks, exact quotes, format, repetition, sampled precision."""
+    s = lambda k: sum(r[k] for r in rows)  # noqa: E731
+    forb = [r for r in rows if r["has_forbidden"]]
+    judged = rows and all("judge_sampled" in r for r in rows)
+    return {
+        "sparse_n_items": len(rows),
+        "sparse_planned_recall": _ratio(s("matched_planned"), s("n_planned")),
+        "sparse_quote_exact": _ratio(s("quotes_exact"), s("n_quotes")),
+        "sparse_leak_rate": _ratio(sum(bool(r["leaked"]) for r in forb), len(forb)),
+        "sparse_json_lenient": _ratio(s("lenient_json"), len(rows)),
+        "sparse_schema_valid": _ratio(s("schema_valid"), len(rows)),
+        "sparse_repeat_rate": _ratio(s("n_repeated"), s("n_raw_items")),
+        "sparse_truncated_rate": _ratio(s("truncated"), len(rows)),
+        "sparse_preds_per_item": _ratio(s("n_pred"), len(rows)),
+        "sparse_judge_precision": _ratio(s("judge_supported"), s("judge_sampled")) if judged else None,
+        "sparse_judge_sampled": s("judge_sampled") if judged else None,
+    }
+
+
 def aggregate(rows: list[dict]) -> dict:
-    """Micro-averaged metrics over a set of scored items."""
+    """Micro-averaged metrics over a set of scored items: sparse items only under ``sparse_*``."""
+    sparse = [r for r in rows if r.get("sparse")]
+    rows = [r for r in rows if not r.get("sparse")]
     s = lambda k: sum(r[k] for r in rows)  # noqa: E731
     recall = _ratio(s("matched_facts") + s("matched_notes"), s("n_required"))
     precision = _ratio(s("n_correct"), s("n_pred"))
@@ -263,6 +306,8 @@ def aggregate(rows: list[dict]) -> dict:
         "truncated_rate": _ratio(s("truncated"), len(rows)),
         **_judged(rows),
         "preds_per_item": _ratio(s("n_pred"), len(rows)),
+        "planned_recall": _ratio(s("matched_planned"), s("n_planned")),
+        **(_sparse(sparse) if sparse else {}),
     }
 
 

@@ -40,8 +40,9 @@ warmup_steps: 10
 
 # --- Length: prompt + completion together, truncated keep_start, so build_pairs.py drops pairs over the cap.
 # MEASURED on one B200 (FA4): peak = 18.9 GB + 0.76 GB per 1k tokens of the pair (both sequences); the longest
-# pilot pair, 57,778 tokens per sequence, peaked at 107.0 GB. 65,536 per sequence: ~118 GB by that line. ---
-max_length: 65536
+# pilot pair, 57,778 tokens per sequence, peaked at 107.0 GB. Pairs follow SFT's whole-row cap: a pair at
+# 36,864 per sequence needs ~75 GB by that line. ---
+max_length: 36864
 
 # --- Output ---
 output_dir: /mnt/halo/checkpoints/dpo-ministral3-8b-lora

@@ -10,7 +10,7 @@ import string
 
 from . import pools
 
-BUCKETS = {"xs": (900, 4000), "s": (4000, 16000), "m": (16000, 32000), "l": (32000, 68000)}
+BUCKETS = {"xs": (900, 4000), "s": (4000, 16000), "m": (16000, 32000), "l": (32000, 48000)}
 # Tokens a rendered segment adds, fitted to DeepSeek rows; a carrier segment holds a tool result or pasted document.
 SEGMENT_TOKENS = {"dialogue": 1400, "carrier": 1700, "web": 1600}
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -126,6 +126,14 @@ def _cast(rng, owner_group, regions, n):
     return people
 
 
+def _voices(rng, source_type, people):
+    """A voice sheet per speaker; a web page gets one for the page, an AI chat one for the user."""
+    if source_type == "web_page":
+        return {"page": rng.choice(pools.WEB_VOICE)}
+    speakers = people[:1] if source_type == "ai_chat" else people
+    return {p: {k: rng.choice(v) for k, v in pools.VOICE.items()} for p in speakers}
+
+
 def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
     rng = random.Random(seed)
     hold_regions = pools.HOLDOUT["name_regions"]
@@ -137,7 +145,8 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
         else rng.choices(["ai_chat", "human_chat", "web_page"], [0.45, 0.35, 0.20])[0]
     )
     # Held-out rows lean long, so every bucket gets about the same number of rows to score once empties fill xs.
-    weights = [0.15, 0.25, 0.27, 0.33] if held_out else [0.30, 0.35, 0.20, 0.15]
+    # Other rows stop at m: longer inputs are trained through chunk rows only.
+    weights = [0.15, 0.25, 0.27, 0.33] if held_out else [0.32, 0.40, 0.28, 0.0]
     bucket = bucket or rng.choices(list(BUCKETS), [0.55, 0.35, 0.10, 0.0] if empty else weights)[0]
     target = rng.randint(*BUCKETS[bucket])
     date = dt.date(2025, 1, 1) + dt.timedelta(days=rng.randrange(0, 900))
@@ -150,6 +159,10 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
         "city": rng.choice(owner_group[2] if rng.random() < 0.85 else pools.CITIES),
         "occupation": rng.choice(pools.OCCUPATIONS),
     }
+
+    # Owners in a city of pools.CITY_LANGUAGE write in its language half the time; everyone else in English.
+    local = pools.CITY_LANGUAGE.get(persona["city"])
+    language = local if local and rng.random() < 0.5 else "English"
 
     if source_type == "ai_chat":
         topic = rng.choice(_pool(pools.AI_CHAT_DOMAINS, pools.HOLDOUT["ai_chat_domains"], held_out))
@@ -219,7 +232,7 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
             )
             slot["inside_carrier"] = True
         if is_note:
-            if rng.random() < 0.65:
+            if language == "English" and rng.random() < 0.65:  # due phrases are written in English
                 phrase, due = due_phrase(rng, dt.date.fromisoformat(seg["date"]))
                 slot["due_phrase"], slot["due"] = phrase, due
             else:
@@ -283,6 +296,8 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None):
         "held_out": held_out,
         "source_type": source_type,
         "bucket_target": bucket,
+        "language": language,
+        "voices": _voices(rng, source_type, [owner] + others),
         "target_tokens": target,
         "style": style,
         "date": last_date,

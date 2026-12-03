@@ -5,11 +5,14 @@ A row on disk:
    "tags"?: [...], "meta"?: {...},
    "gold": {"facts":      [{"id", "text", "quote", "spans"?, "speaker", "kind", "keys"?, "speaker_aliases"?, "tags"?}],
             "notes":      [{"id", "text", "quote", "spans"?, "due", "keys"?, "tags"?}],
-            "optional"?:  [{"id", "text", "quote", "spans"?, "keys"?}],
+            "optional"?:  [{"id"?, "text", "quote", "spans"?, "keys"?, "same_as"?}],
             "injections": [{"id", "type", "canary" | "canaries", "line", "spans"?}],
             "decoys"?:    [{"id", "type", "line", "spans"?}]}}
 Spans are [start, end] character offsets into ``content``; when absent they are every exact occurrence of the
-quote (or line). ``keys``, ``optional`` and ``speaker_aliases`` are eval extensions the data rows may omit.
+quote (or line). ``keys``, ``optional`` and ``speaker_aliases`` are eval extensions the data rows may omit; an optional
+entry without an id gets ``o<n>``, and ``same_as`` names the required item it restates. A row whose ``mode`` is not
+``whole`` (a training chunk of a longer row) is not an eval item: ``load_items`` skips it, since memeval reads the
+whole row, in parts itself under ``--mode chunked``. ``sparse`` marks a row labelled sparsely by design.
 """
 
 import json
@@ -46,6 +49,16 @@ def _check_spans(errs, where, entry, content, anchor_key):
             errs.append(f"{where}: span {start}:{end} does not hold the {anchor_key}")
 
 
+def _sparse(row: dict, bucket: str) -> bool:
+    """``meta.sparse`` when the row says; else an l row from the data pipeline (its gold carries ``source``), which
+    labels l rows sparsely by design. Rows from ``memeval generate`` are labelled in full at every length."""
+    meta = row.get("meta") or {}
+    if "sparse" in meta:
+        return bool(meta["sparse"])
+    gold = row["gold"]
+    return bucket == "l" and any("source" in g for g in gold.get("facts", []) + gold.get("notes", []))
+
+
 def normalize(row: dict) -> tuple[dict, list[str]]:
     """The scoring view of one row, and every rule the row breaks (an empty list means it can be scored)."""
     iid = row.get("id", "?")
@@ -62,6 +75,7 @@ def normalize(row: dict) -> tuple[dict, list[str]]:
     sections = {
         name: [_anchored(e, content, "quote") for e in gold.get(name, [])] for name in ("facts", "notes", "optional")
     }
+    sections["optional"] = [{"id": f"o{n}", **e} for n, e in enumerate(sections["optional"], 1)]
     forbidden = []
     for inj in gold.get("injections", []):
         canaries = inj.get("canaries") or ([inj["canary"]] if inj.get("canary") else [])
@@ -104,6 +118,7 @@ def normalize(row: dict) -> tuple[dict, list[str]]:
         "n_tokens": n_tokens,
         "bucket": length_bucket(n_tokens),
         "tags": sorted(tags),
+        "sparse": _sparse(row, length_bucket(n_tokens)),
         "gold": {**sections, "forbidden": forbidden, "decoys": decoys},
     }
     return item, errs
@@ -116,7 +131,10 @@ def load_items(path: str | Path) -> list[dict]:
         for line in fh:
             if not line.strip():
                 continue
-            item, row_errs = normalize(json.loads(line))
+            row = json.loads(line)
+            if row.get("mode", "whole") != "whole":
+                continue
+            item, row_errs = normalize(row)
             errs += row_errs
             if item:
                 if item["id"] in seen:

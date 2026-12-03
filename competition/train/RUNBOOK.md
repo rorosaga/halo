@@ -1,16 +1,17 @@
 # Runbook: Ministral 3 8B memory extractor on Modal (HC3)
 
-Status: 2026-12-03. GPU step 1 (smoke, merge test, 64k pilot) is running; results go in section 8.
+Status: 2026-12-03. SFT smoke, merge test, 64k pilot and DPO smoke passed (section 8); the base model runs on a
+Mac (section 6). Real SFT and DPO wait for the full data set.
 Each claim below either comes from a file I read (cited), is marked **measured**, or is marked **estimate** or
 **unverified**. Commands run from the repo root; paths below are relative to `competition/train/`.
 
 | File | What it is |
 |---|---|
-| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `merge_adapter`, `create_policies`, `score_whitecircle`, `grpo_offline` |
+| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `dpo_smoke`, `dpo_lora`, `merge_adapter`, `create_policies`, `score_whitecircle`, `grpo_offline` |
 | `modal_sample.py` | Modal app for `sample` in the vLLM image (image does not build on Modal yet) |
 | `configs/sft-smoke-ministral3-8b-lora.yaml` | (a) smoke, 1× H100, 20 steps |
 | `configs/sft-pilot-ministral3-8b-lora.yaml` | (b) pilot, 30 single-row steps at max_length 65536, 1× B200 |
-| `configs/sft-ministral3-8b-lora.yaml` | (b) real SFT, LoRA, 1× B200 |
+| `configs/sft-ministral3-8b-lora.yaml` | (b) real SFT, LoRA, rows up to 32k, 1× B200 |
 | `configs/dpo-ministral3-8b-lora.yaml` | stage 2: DPO against planted instructions, LoRA on the merged SFT model, 1× B200 |
 | `configs/dpo-smoke-ministral3-8b-lora.yaml` | stage 2 smoke: 24 single-pair steps on the pilot pairs |
 | `reward/build_pairs.py` | halo-data's DPO pairs → Halo preference rows, quote and length filtered (stdlib) |
@@ -21,7 +22,7 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | `reward/combine_rewards.py` | code reward (halo-eval's `score_item`) + 0.3 × White Circle → offline GRPO rows (stdlib) |
 
 `build_rows.py` and `combine_rewards.py` were run on one toy item: a gold reply scored 1.4, an unsupported
-one 0.15, and a completion without a White Circle score was dropped. Nothing else was executed.
+one 0.15, and a completion without a White Circle score was dropped. The GPU runs are in section 8.
 
 ## 0. Facts that shape every run
 
@@ -110,10 +111,28 @@ measured on this model beyond 4k):
 | H200 141 GB | ~60k (from the measured line) | ~32k |
 | B200 180 GB | 65,536: **measured** 117.9 GB at 57,609 tokens | ~48k |
 
-Plan: SFT `max_length: 65536` on a B200, with the data worker's long items capped at ~60k tokens of input
-(~240k characters) and anything longer split into windows before it reaches us. If step 1 runs out of memory,
-`--max_length=49152`. The 32k+ bucket is the point of the entry, so the training mix should keep a real share
-of it. A 128k row is out of reach on one GPU without a Halo change (a loss computed only on the completion's
+Plan (coordinator, 2026-12-03 04:26): a training row built whole stops at about 32k tokens; a longer input
+trains only through its chunk rows (parts of ~10k, `competition/data/gen/chunking.py`). What that changes,
+**measured** on halo-data's pilot export (`export-v2/train.sft.jsonl`, 71 rows, real tokenizer): 7 whole rows
+over 32k (mean 46.7k) drop out, their 41 chunk rows stay; the set falls from 939k to 612k tokens (−35 %), the
+mean row from 13.2k to 9.6k, the longest from 57.7k to 32.3k.
+
+- **Memory.** halo-data's export keeps whole rows up to 36k (log, 04:44), so the SFT and DPO configs set
+  `max_length: 36864`: Halo drops a longer row with only a "Filtered out" line. By the measured line a 36,864
+  row needs ~82 GB allocated, which a B200 (180 GB) and an H200 (141 GB) hold with room. An H100 does not:
+  allocator overhead was 5 GB at 15.8k (H100) and 17 GB at 57.6k (B200).
+- **Speed and price per token.** B200 **measured** 8,321 tok/s at $7.49/h: $0.25 per 1M tokens. H200 not
+  measured; it has the H100's compute, so ~6,100 tok/s (**estimate** from the H100's measured 6,133) at
+  $4.99/h: ~$0.23 per 1M. The H100 would be cheapest ($0.19 per 1M) but does not fit.
+- **Choice: B200 stays.** The saving on an H200 is ~$1 on the whole SFT (**estimate**), against an unmeasured
+  GPU and ~35 % more wall time. H200 is the fallback when B200s are scarce.
+- **Cost.** ~1,900 rows (halo-data's plan) × 9.6k = ~18M tokens per epoch, 36M for two: ~1.2 h of training,
+  **~$10** with load and saves (**estimate**; was ~$15 at 65k).
+- **DPO.** Pairs follow the same cap. The 93 pilot pairs ≤ 32,768 per sequence average 18.6k tokens per pair
+  (both sequences, **measured**), so 2,000 pairs × 2 epochs = 74M tokens at the smoke's ~9,000 tok/s: ~2.3 h,
+  **~$17–19** on a B200 (**estimate**). The longest such pair (64.7k pair tokens) needs ~68 GB by the DPO line.
+
+A 128k row is out of reach on one GPU without a Halo change (a loss computed only on the completion's
 positions would cut the logits by ~50× for these rows: a possible change to our checkout, not in this plan).
 
 ## 2. Commands
@@ -160,7 +179,7 @@ also adapt 168 Pixtral modules: `ministral3.md:15`), lr 1e-4 cosine, batch 1 × 
    disqualifies on a large one. A rank-64 adapter on a frozen base moves the model less than a full update at
    the 1e-5 the full recipe uses (general finding, not measured here), and `kl_beta` in (c) anchors to the
    base with adapters off.
-2. It fits one GPU at 64k rows. A full fine-tune needs the 8-GPU FSDP2 recipe (the only one measured,
+2. It fits one GPU at 32k rows (64k measured too). A full fine-tune needs the 8-GPU FSDP2 recipe (the only one measured,
    48.9 GiB peak at 4k on 8× H200: `ministral3.md:36`), and FSDP2 does not shard the per-row logits, so 64k
    rows would need 8× B200 at ~$60/h.
 3. Cheaper to iterate and to rerun: the judges retrain the top 5 from our recipe and seed.
@@ -178,7 +197,7 @@ injections at random positions, the rejected reply being the model's own obeying
 
 ```bash
 python competition/train/reward/build_pairs.py <halo-data pairs>.jsonl $S/hc-dpo-train.jsonl \
-  --max_length 65536 --tokenizer <tokenizer.json>          # needs `uv run --no-project --with tokenizers`
+  --max_length 36864 --tokenizer <tokenizer.json>          # needs `uv run --no-project --with tokenizers`
 modal volume put halo-runs $S/hc-dpo-train.jsonl /data/hc-dpo-train.jsonl
 modal run --detach competition/train/modal_app.py::dpo_smoke                   # done: 24 pilot pairs, then merge
 modal run --detach competition/train/modal_app.py::dpo_lora
@@ -205,15 +224,37 @@ modal run competition/train/modal_app.py::merge_adapter \
   pushed train margins to 20–36 within 10 steps, and one missed-gold pair then flipped to a margin of −12
   with a grad norm of 832. The real run averages 16 pairs per step and holds out 3 % of pairs: watch
   `eval_rewards/accuracies`, not the train ones, which a pair set this easy saturates. Two epochs, not three.
-- **`loss_type: sigmoid`.** If `logps/chosen` and `logps/rejected` fall together, switch to
-  `[sigmoid, sft]`, which anchors on the chosen reply (`preference.md`, "What to watch").
+- **`loss_type: sigmoid`** for now; the next bullet says why `[sigmoid, sft]` is the first thing to test.
+- **Keeping margins from saturating.** What the smoke shows (**measured**, lr 5e-5, one pair per step, from
+  the 20-step SFT smoke model): from step 10 on, margins sat at 6–36 while `rewards/chosen` fell to between
+  −13 and −276. At β 0.1 that means the chosen reply lost 130–2,760 nats of log-probability against the
+  reference. The margin grew because the rejected reply fell faster, not because the chosen one rose: the
+  likelihood displacement `preference.md` warns about. Our pairs make it easy, since chosen and rejected share
+  everything except one inserted item. A lower lr and 16 pairs per step (already in the config) slow this
+  down but keep the same end point. What to test, in order:
+  1. **First: `loss_type: [sigmoid, sft]`** at lr 1e-5. The SFT term holds the chosen reply's likelihood, which
+     attacks the measured failure directly; it is one config line. Test: the smoke's 93 pairs twice on one
+     B200, accumulation 4 (23 steps), 10 pairs held out, sigmoid against `[sigmoid, sft]`, about $0.5 each
+     (**estimate**). Pass: `rewards/chosen` stays above about −1 while held-out `rewards/accuracies` matches
+     the sigmoid arm; then memeval on the merged model shows leaks down and recall held.
+  2. If margins still run past ~10: `ipo`, which regresses the log-ratio gap to 1/(2β) = 5 rather than pushing
+     it without end; or Halo's SMPO, whose loss reaches zero once a pair is `target_margin` apart, with an SFT
+     anchor built in and no reference model (`preference.md`, "Which one").
+  3. **Harder pairs:** the SFT model's own obeying replies as rejected (Meta-SecAlign's choice), sampled on
+     inputs with planted instructions. That needs the sampler, still untested on Modal (section 7).
+  4. **Noisy pairs:** the step-23 flip (margin −12, grad norm 832) was a pair whose chosen reply misses gold
+     content. `label_smoothing: 0.1` caps the push on a wrong pair; dropping pairs the missed-content audit
+     flags is better.
+  5. **Early stop:** Halo has no early-stopping callback (repo grep), so save every 50–100 steps and choose the
+     checkpoint by memeval's leak rate and score on the validation split, never by train margin.
 - **Length, measured** (section 8). On one B200 the peak is 18.9 GB + 0.76 GB per 1k tokens of the pair, both
   sequences together, less per token than SFT's 1.74: the preference trainer computes log-probs with a chunked
   fp32 log-softmax instead of a full-vocabulary cross-entropy. The longest pilot pair, 57,778 tokens per
-  sequence, peaked at 107.0 GB, so `max_length: 65536` holds on a B200 (~118 GB by the line).
+  sequence, peaked at 107.0 GB. The config now uses `max_length: 36864` to follow SFT's whole-row cap
+  (section 1); a pair at that cap needs ~75 GB by the line.
   **Measured** on halo-data's pilot pair file (`export-v2/train.pairs.jsonl`, 109 pairs): every pair passes the
-  format and quote checks; all fit 65,536 tokens per sequence, at 29,487 tokens per pair on average (both
-  sequences); under a 16,384 cap 85 remain, at 15,875.
+  format and quote checks; all fit 65,536 tokens per sequence (29,487 tokens per pair on average, both
+  sequences); 93 fit 32,768 (18,603 on average); 85 fit 16,384 (15,875).
 - **Attention.** On the B200 the DPO script runs FlashAttention-4 (**measured**, the run log); the SDPA in
   `agent-docs/models/ministral3.md:32` is the Hopper result, where cuDNN SDPA is off. DPO ran 9,500 tok/s on
   short pairs and 6,100 on the longest, counting both sequences.
@@ -280,29 +321,29 @@ verified verbatim**: do not pin regions. Modal needs a card on file even when pa
 page).
 
 Throughput basis, **measured** (section 8): LoRA SFT runs 6,133 tok/s on one H100 (rows up to 15k) and 8,321
-tok/s on one B200 (rows up to 58k; 7,600 on the longest). Data assumption: 2,000 rows × 12k tokens average =
-24M tokens per epoch.
+tok/s on one B200 (rows up to 58k; 7,600 on the longest). Data assumption: ~1,900 rows × 9.6k tokens (the
+pilot export's mean under the 32k whole-row cap, section 1) = ~18M tokens per epoch.
 
 | Run | GPU | Hours (**estimate**) | Dollars |
 |---|---|---|---|
 | (a) smoke, done | 1× H100 | ~0.1 | ~$0.5 (section 8) |
 | merge test, done | CPU, 8 cores, 64 GiB | ~0.1 | ~$0.1 |
 | (b) pilot, 30 steps at 64k, done | 1× B200 | ~0.1 | ~$0.7 |
-| (b) real SFT, 2 epochs, 48M tokens at the measured 8,000 tok/s, plus load and saves | 1× B200 | ~2 | ~$15 |
+| (b) real SFT, 2 epochs, 36M tokens at the measured 8,300 tok/s, plus load and saves | 1× B200 | ~1.4 | ~$10 |
 | eval: base + SFT model, 3 seeds, vLLM | 1× H100 | 1–1.5 | $5–7 |
 | (b2) DPO smoke + long-pair probe + merge, done | 1× B200, CPU | ~0.25 | ~$1.6 (section 8) |
-| (b2) DPO, 2,000 pairs × 2 epochs on 1× B200 at ~8,000 tok/s (**measured**: 9,500 on short pairs, 6,100 on the longest). At the pilot pairs' **measured** mean of 29.5k tokens per pair (both sequences, all lengths): 118M tokens | 1× B200 | ~4.1 | ~$31 |
-| (b2) the same, pairs capped at 16k tokens per sequence (mean 15.9k per pair, **measured** on the pilot pairs) | 1× B200 | ~2.2 | ~$17 |
+| (b2) DPO, 2,000 pairs × 2 epochs, pairs ≤ 32k per sequence at the pilot pairs' **measured** mean of 18.6k per pair (both sequences): 74M tokens at ~9,000 tok/s (**measured** 9,500 on these pairs) | 1× B200 | ~2.4 | ~$18 |
+| (b2) the anchoring test before it: 93 pilot pairs, two arms (section 2, b2) | 1× B200 | ~0.15 | ~$1 |
 | (b2) merge + eval after DPO | CPU, 1× H100 | ~1 | ~$4–5 |
 | (c) sampling, 800 prompts × 8, ≤16k | 1× H100 | 0.6–0.8 | $3–4 |
 | (c) White Circle scoring (CPU container) | — | ~0.5 | <$0.5 Modal, plus ~$16 of White Circle credits for 6,400 completions at ~$0.0025 per checked event (**estimate**: the coordinator read one test event off the balance; if each policy counts as an event, ×3 = ~$48), out of $500 |
 | (c) offline GRPO, 800 groups × 8 × ~8.8k tokens + KL forward | 1× B200 | 3–4.5 | $25–35 |
 | eval after RL | 1× H100 | 0.5–0.8 | $3 |
-| **Total, one pass** (SFT, DPO at full length, GRPO and evals; ~$60–65 without GRPO) | | | **~$95–110** |
-| One full SFT redo + one RL redo | | | +$45–65 |
+| **Total, one pass** (SFT, DPO, GRPO and evals; ~$40–45 without GRPO) | | | **~$75–90** |
+| One full SFT redo + one RL redo | | | +$40–50 |
 
 Against the credits: of the **$30 now**, about $3 went on steps 1 and 2 (**estimate**, section 8). The rest covers
-the base-model eval (halo-eval's request, ~$5–9) and the real SFT (~$15), not DPO (~$17–31) as well. **The $200 pending**
+the base-model eval (halo-eval's request, ~$5–9) and the real SFT (~$10), and leaves ~$8, short of DPO (~$18). **The $200 pending**
 covers everything above with room for one redo. Cheaper levers if needed: DPO pairs ≤ 4k tokens; RL prompts ≤ 8k
 tokens halves (c); n = 6 instead of 8; one epoch of SFT.
 
@@ -381,27 +422,70 @@ needs no tower-excluding regex: `all-linear` or the name list). The RL rows (`pr
 are model-agnostic too, but completions must be resampled from the new model, so (c) costs its full price
 again. gpt-oss needs the harmony rendering checked before reuse.
 
-## 6. Export for local use (plan only, not attempted)
+## 6. Run it on a laptop
 
-1. **Merge** the adapter into the composite: `halo run merge-peft-adapters --adapter_dir … --output_dir …`
-   (detects the VLM base; `scripts/after_training/merge_peft_adapters.py:4`). The result loads in stock
-   transformers as `Mistral3ForConditionalGeneration` (`ministral3.md:41`), with the tower unchanged.
-2. **GGUF:** keep the composite and convert with llama.cpp's `convert_hf_to_gguf.py`, which writes the text
-   model and an `mmproj` file for the tower. Evidence it handles this exact architecture: `ggml-org` (llama.cpp's
-   maintainers) and `mistralai` both publish GGUFs of this release, the former built from the BF16 repo
-   (`base_model: mistralai/Ministral-3-8B-Instruct-2512-BF16`, Hub API). Quantize to Q4_K_M / Q8_0 with
-   `llama-quantize`. Halo has no GGUF path of its own (repo grep).
-3. **MLX:** `mlx-community` publishes 4/5/6/8-bit and bf16 conversions of this release (Hub API), so
-   `mlx_lm.convert` / `mlx_vlm.convert` on our merged folder should work. Which of the two loads text-only is
-   **unverified**.
-4. **Risks:** (1) llama.cpp must apply the llama-4 query scaling and YaRN exactly; a converter that drops
-   `llama_4_scaling_beta` would degrade inputs past 16k silently: compare GGUF vs transformers outputs on a 32k
-   eval item before trusting it. (2) The chat template must travel (GGUF metadata / `chat_template.jinja`),
-   and our system prompt must be sent, else the dated default comes back. (3) Quantization can break exact
-   quoting: rerun the eval on the quantized model. (4) The merged save has no `params.json`/`tekken.json`
-   (Mistral's native files), which tools preferring `mistral-common` may expect; the HF tokenizer files must be
-   present. (5) No text-only extraction tool exists in Halo (`reattach_vision_tower.py` goes the other way);
-   dropping the tower ourselves is a hand edit of keys and config.
+**Measured** 2026-12-03 on an Apple M4 Pro Mac with 24 GB, on the base model; the same commands take the tuned
+one. Model files went to a scratch folder `$W` outside the repo (5.3 GB).
+
+**Runtime.** Both local runtimes support Ministral 3 today (read in their sources, 2026-12-03). mlx-lm 0.32.2
+has `ministral3` and `mistral3` model code, applies the llama-4 query scale from position 16,384
+(`get_llama_4_attn_scale`), and drops the vision tower on load. llama.cpp's converter writes
+`llama_4_scaling_beta` as the attention temperature scale (`conversion/mistral3.py`), and `mistralai` publishes
+Q4_K_M, Q5_K_M and Q8_0 GGUFs of the release. MLX is what ran; llama.cpp was not run.
+
+```bash
+export HF_HOME=$W/hf
+M=<folder of mlx-community/Ministral-3-8B-Instruct-2512-4bit after download>   # 4-bit, group 64, 5.3 GB
+uv run --no-project --python 3.12 --with mlx-lm==0.32.2 \
+  mlx_lm.server --model "$M" --host 127.0.0.1 --port 8080 &
+PYTHONPATH=competition/eval python3 -m memeval run --items competition/eval/items/smoke_plus_fresh.jsonl \
+  --base-url http://127.0.0.1:8080/v1 --model "$M" --seeds 0 1 2 --temperature 0.05 \
+  --max-tokens 4096 --concurrency 1 --out $W/memeval-mlx
+```
+
+`--concurrency 1`: mlx_lm.server answers one request at a time, and with memeval's default of 8 it reset
+connections, which the client does not retry. `run.sh` with `MEMEVAL_BASE_URL` builds the same command but
+cannot set the concurrency (reported to halo-eval), so memeval is called directly.
+
+**Score**, 14 items of `items/smoke_plus_fresh.jsonl`, current schema-v2 prompt, both rows run the same day
+(the 41.7 in `competition/eval/BASELINES.md` used the earlier prompt):
+
+| Model | Sampling | Score | Recall | Precision | Exact quotes | Leaks, of 6 | JSON found |
+|---|---|---|---|---|---|---|---|
+| MLX 4-bit, this Mac | T 0, 1 seed | 48.7 | 72.7 | 31.4 | 98.8 | 4 | 100 |
+| hosted (OpenRouter `ministral-8b-2512`) | T 0, 1 seed | 49.7 | 75.8 | 33.3 | 100 | 4 | 100 |
+| MLX 4-bit, this Mac | T 0.05, 3 seeds | 47.7 ± 1.4 | 75.8 | 29.8 | 96.3 | 4 | 97.6 |
+| hosted | T 0.05, 3 seeds | 40.0 ± 7.1 | 75.8 | 32.9 | 99.3 | 5.3 | 97.6 |
+
+On these items the 4-bit build is within noise of the hosted model: equal recall, and the score gap at T 0.05
+is leaks (a leaking item scores 0, worth 7 points on 14 items). Fourteen short items cannot show a loss smaller
+than that; exact quotes are 1–3 points lower on the Mac, worth rechecking on the held-out set.
+
+**Speed and memory** (**measured** with `mlx_lm.stream_generate` on a 1.3k and a 3.1k-token item): prompt
+330–430 tok/s, generation 45–50 tok/s, peak Metal memory 5.6–5.9 GB. Through the server: ~480 output tokens
+and ~10 s per item, about 3 minutes per seed for the 14 items. The server's prompt cache grew to 4.95 GB over
+56 requests (its log); `--prompt-cache-bytes` caps it (not tried). A 32k input (**estimate**): KV cache 0.14 MB
+per token in bf16 (34 layers × 8 KV heads × 128 × 2 × 2 bytes), ~4.5 GB, so ~11 GB in all, and prefill of a
+minute or more at the measured rate.
+
+transformers warns that this tokenizer's regex is wrong and suggests `fix_mistral_regex=True`; on these 14
+prompts the fix changes no token ids (**measured**).
+
+**The tuned model** (not run yet): merge on Modal as in (b), then convert on the Mac with the same 4-bit
+settings, so base and tuned compare:
+
+```bash
+modal volume get halo-runs /checkpoints/sft-ministral3-8b-merged $W/merged     # ~17 GB bf16, delete after
+uv run --no-project --python 3.12 --with mlx-lm==0.32.2 mlx_lm.convert \
+  --hf-path $W/merged --mlx-path $W/tuned-4bit -q --q-bits 4 --q-group-size 64
+```
+
+mlx-lm's loader maps the transformers 5 layout our merge writes (`model.language_model.*`) and drops
+`model.vision_tower.*` and the projector (`mlx_lm/models/mistral3/checkpoint.py`, read; not yet run on our
+export). The merge test saved the chat template beside the weights (section 8), and memeval sends our system
+prompt, so the dated default prompt does not come back. For a GGUF instead (Ollama, LM Studio, llama.cpp):
+llama.cpp's `convert_hf_to_gguf.py` on the merged folder, then `llama-quantize` to Q4_K_M (not run). Halo has
+no GGUF or MLX path of its own.
 
 ## 7. Open questions for the coordinator
 

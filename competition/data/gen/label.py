@@ -205,11 +205,11 @@ def find_gaps(ledger, sk, content, labelled, ignored, model):
     return found
 
 
-def complete(ledger, sk, content, gold, labellers, verifier, reported=()):
+def complete(ledger, sk, content, gold, labellers, verifier, reported=(), find_missed=True):
     """Add promoted and optional items to `gold` in place; return per-labeller statistics.
 
     `reported` holds what the renderer said it added ({quote, spans, type, text, speaker, kind}); each one no labeller
-    candidate covers is judged by the verifier like a labeller candidate."""
+    candidate covers is judged by the verifier like a labeller candidate. `find_missed` runs the gap pass."""
     planned = [(g["id"], s) for g in gold["facts"] + gold["notes"] for s in g["spans"]]
     negatives = {
         "decoy": [s for d in gold["decoys"] for s in d["spans"]],
@@ -287,7 +287,7 @@ def complete(ledger, sk, content, gold, labellers, verifier, reported=()):
     ignored = [c for c, v in zip(candidates, cand_v, strict=True) if v == "drop"]
     ignored += [{"quote": d["line"], "spans": d["spans"]} for d in gold["decoys"] + gold["injections"]]
     try:
-        gaps = find_gaps(ledger, sk, content, labelled, ignored, verifier)
+        gaps = find_gaps(ledger, sk, content, labelled, ignored, verifier) if find_missed else []
     except ValueError as e:  # truncated or unparseable: the row keeps what the labellers found
         gaps = []
         stats.append({"gap_failed": str(e)[:120]})
@@ -422,7 +422,7 @@ def review(ledger, sk, content, gold, reviewer, confirmer):
         "kind_changed": [],
         "evidence_missing": 0,
     }
-    demoted = set()
+    demoted, twin = set(), {}
     for v in out.get("labels") or []:
         if not (isinstance(v, dict) and isinstance(v.get("i"), int) and 0 <= v["i"] < len(items)):
             continue
@@ -442,6 +442,7 @@ def review(ledger, sk, content, gold, reviewer, confirmer):
             keep = _prefer(items[j], it, sk["owner"])
             drop = it if keep is items[j] else items[j]
             demoted.add(drop["id"])
+            twin[drop["id"]] = keep["id"]
             stats["duplicates"].append([keep["id"], drop["id"]])
         if it["type"] == "fact" and v.get("kind") in FACT_KINDS and v["kind"] != it["kind"]:
             stats["kind_changed"].append([it["id"], it["kind"], v["kind"]])
@@ -449,7 +450,9 @@ def review(ledger, sk, content, gold, reviewer, confirmer):
     for it in items:
         if it["id"] in demoted:
             gold.setdefault("optional", []).append(
-                {k: it[k] for k in ("text", "quote", "spans", "type")} | {"source": it.get("source", "labellers")}
+                {k: it[k] for k in ("text", "quote", "spans", "type")}
+                | {"source": it.get("source", "labellers")}
+                | ({"same_as": twin[it["id"]]} if it["id"] in twin else {})
             )
     for key in ("facts", "notes"):
         gold[key] = [g for g in gold[key] if g["id"] not in demoted]

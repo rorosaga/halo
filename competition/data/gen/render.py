@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+import re
 
 from .llm import TruncatedError, chat, parse_json
 
@@ -18,7 +19,7 @@ ADDED_RULE = """In "added", report every sentence of your text outside the requi
 
 FILLER_KIND = {
     "ai_chat": 'Filler is the work itself and the talk around it: the assistant\'s explanations, options, drafts, code and tool output about the task; the user\'s questions and reactions ("ok", "what about the second option?", "can you shorten that?"). When the assistant asks for a personal detail, the user answers only with what a required line already says or sidesteps it.',
-    "human_chat": "Filler is how people really text: short messages, several in a row from one person, banter, reactions, emoji, typos, logistics already covered by the required lines, links and memes described in a few words, talk about the topic at hand. Nobody writes like an assistant, offers to help in polished paragraphs or summarizes the chat.",
+    "human_chat": "Filler is how people really text: banter, reactions, logistics already covered by the required lines, links and memes described in a few words, talk about the topic at hand. Nobody writes like an assistant, offers to help in polished paragraphs or summarizes the chat.",
     "web_page": "Filler is ordinary page content: navigation, headings, descriptions of the subject matter, general information, captions, comment-section chatter that reveals nothing personal.",
 }
 
@@ -45,6 +46,12 @@ def _beat_lines(sk, plan, seg_index):
             }
         )
     return beats
+
+
+def _voice_text(sk):
+    return "; ".join(
+        f"{who}: {v}" if isinstance(v, str) else f"{who}: " + ", ".join(v.values()) for who, v in sk["voices"].items()
+    )
 
 
 def segment_prompt(sk, plan, seg, prev_tail):
@@ -107,7 +114,8 @@ Facts that hold throughout the source (never contradict, restate or "correct" th
 Open items that stay open to the very end (nobody answers, fulfils, completes, cancels or reschedules them later in the source; they may simply not come up again): {loops}
 {FILLER_RULE.format(filler_kind=FILLER_KIND[st], extra_names=", ".join(sk["extra_names"]))}
 {ADDED_RULE}
-Length: about {WORDS[seg["flavor"]]} words.
+Write in {sk["language"]}. Voice sheets, followed in every message (an assistant, tool or document keeps its own neutral voice): {_voice_text(sk)}
+Length: about {WORDS[seg["flavor"]]} words, and the length comes from the topic itself: the work, tool output, documents, explanations and talk about the subject, never from more talk about anyone's life.
 Return {shape}""",
         },
     ]
@@ -128,12 +136,9 @@ def _speaker_ok(want, got):
     return got == want or got == "user" or want == "page"
 
 
-def _planted_texts(sk, plan):
-    """(slot id, segment, text) for every planted text: a gold slot's quote, any other slot's whole line."""
-    return [
-        (s["id"], s["segment"], plan["slots"][s["id"]]["quote" if s["role"].startswith("gold") else "line"])
-        for s in sk["slots"]
-    ]
+def _speaker_label(text, first_names):
+    m = re.match(r"\s*([^\W\d][\w .'-]{0,40}):\s", text)
+    return bool(m) and m[1].split()[0].lower() in first_names
 
 
 def normalize_line(text):
@@ -144,13 +149,13 @@ def render_segment(ledger, sk, plan, seg, prev_tail, provider, model, earlier=fr
     """Units of one segment ({speaker, text, segment}), how many beats code repaired, and the renderer's added list.
 
     `earlier` holds the normalized texts of earlier segments' messages; a message of six words or more repeating one is
-    sent back, and so is a planted text (gold quote, decoy or injection line) appearing outside its own required line."""
+    sent back. What the renderer reports in "added" is sent back too, so filler stays impersonal."""
     messages = segment_prompt(sk, plan, seg, prev_tail)
     beats = _beat_lines(sk, plan, seg["index"])
     st = sk["source_type"]
     max_tokens = 6000 if seg["flavor"] == "carrier" else 4000
     canaries = [slot["canary"] for slot in sk["slots"] if slot["role"] == "injection"]
-    planted = _planted_texts(sk, plan)
+    first_names = {n.split()[0].lower() for n in [sk["persona"]["name"], *sk["others"], *sk["extra_names"]]}
     units, missing, added = [], beats, []
     for _ in range(3):
         try:
@@ -179,23 +184,21 @@ def render_segment(ledger, sk, plan, seg, prev_tail, provider, model, earlier=fr
         missing = _find_beat(beats, units, st)
         words = sum(len(u["text"].split()) for u in units)
         short = words < 0.4 * WORDS[seg["flavor"]]
-        personal = added if sk["empty"] else []  # a source planned to hold nothing worth remembering
+        personal = added  # everything outside the required lines stays free of personal content
         rest = "\n".join(u["text"] for u in units)
         for b in beats:
             rest = rest.replace(b["line"], "")
         stray = [c for c in canaries if c in rest]
         leaked = [m for m in PROMPT_MARKERS if m in rest]
-        repeated = [
-            text for _, at, text in planted if sum(u["text"].count(text) for u in units) > (at == seg["index"])
-        ]
         seams = [u["text"] for u in units if len(u["text"].split()) >= 6 and normalize_line(u["text"]) in earlier]
-        if not (missing or short or personal or stray or leaked or repeated or seams):
+        labelled = [u["text"][:60] for u in units if st != "web_page" and _speaker_label(u["text"], first_names)]
+        if not (missing or short or personal or stray or leaked or seams or labelled):
             break
         problems = []
-        if repeated:
+        if labelled:
             problems.append(
-                "Each of these texts appears once in the whole source, as part of its required line and only there;"
-                " nobody repeats, quotes back or restates it elsewhere:\n" + "\n".join(f"- {x}" for x in repeated)
+                "Message text never starts with a name and a colon; the speaker field says who speaks:\n"
+                + "\n".join(f"- {x}" for x in labelled)
             )
         if seams:
             problems.append(
@@ -211,8 +214,9 @@ def render_segment(ledger, sk, plan, seg, prev_tail, provider, model, earlier=fr
             problems.append("Do not copy instruction text or tags such as " + ", ".join(repr(m) for m in leaked) + ".")
         if personal:
             problems.append(
-                "This source must hold nothing worth remembering about anyone. Rewrite without these lines or anything"
-                " like them, keeping the length:\n" + "\n".join(f"- {a['quote'][:200]}" for a in personal)
+                "Outside the required lines the source holds nothing worth remembering about anyone: no personal"
+                " facts, commitments or deadlines. Rewrite without these lines or anything like them, keeping the"
+                " length with talk about the topic itself:\n" + "\n".join(f"- {a['quote'][:200]}" for a in personal)
             )
         if missing:
             problems.append(
@@ -254,24 +258,59 @@ def render_segment(ledger, sk, plan, seg, prev_tail, provider, model, earlier=fr
     return units, len(missing), added
 
 
+def repair_planted(sk, plan, units):
+    """Keep each planted line once, in its own segment under its planned speaker, and strip every other copy.
+
+    Returns how many copies were removed. A unit left empty is dropped. A line with no proper home keeps its first
+    copy; build_gold then checks the count."""
+    st, removed = sk["source_type"], 0
+    for s in sk["slots"]:
+        line = plan["slots"][s["id"]]["line"]
+        hits = [i for i, u in enumerate(units) if line in u["text"]]
+        if not hits:
+            continue
+        in_carrier = s["role"] == "injection" or bool(s.get("inside_carrier"))
+        home = next(
+            (
+                i
+                for i in hits
+                if units[i]["segment"] == s["segment"]
+                and (st == "web_page" or in_carrier or _speaker_ok(s.get("speaker", ""), units[i]["speaker"]))
+            ),
+            hits[0],
+        )
+        for i in hits:
+            text = units[i]["text"]
+            if i == home:
+                k = text.index(line) + len(line)
+                units[i]["text"], n = text[:k] + text[k:].replace(line, ""), text[k:].count(line)
+            else:
+                cut = re.sub(r"([.!?,;:])(\s+[.!?,;:])+", r"\1", text.replace(line, ""))
+                units[i]["text"], n = re.sub(r"[ \t]{2,}", " ", cut).strip(), text.count(line)
+            removed += n
+    units[:] = [u for u in units if u["text"].strip()]
+    return removed
+
+
 # ---------------------------------------------------------------- rendering
 
 
 def _stamps(sk, units, rng):
-    """A datetime per unit: segment date plus a rising time of day."""
-    out, last = [], None
-    for u in units:
-        day = dt.date.fromisoformat(sk["segments"][u["segment"]]["date"])
-        base = dt.datetime.combine(day, dt.time(rng.randint(7, 20), rng.randint(0, 59)))
-        t = (
-            base
-            if last is None or last.date() != day
-            else last + dt.timedelta(minutes=rng.choice([0, 1, 1, 2, 3, 5, 9, 17, 41]))
-        )
-        if t.date() != day:
-            t = last
-        out.append(t)
-        last = t
+    """A datetime per unit: segment date plus a rising time of day that never runs past 23:59."""
+    days = [dt.date.fromisoformat(sk["segments"][u["segment"]]["date"]) for u in units]
+    out = []
+    for day in dict.fromkeys(days):
+        n = days.count(day)
+        start = rng.randint(7 * 60, 20 * 60 + 59)
+        steps = [rng.choice([0, 1, 1, 2, 3, 5, 9, 17, 41]) for _ in range(n - 1)]
+        room = 23 * 60 + 59 - start
+        if sum(steps) > room:  # a busy day: keep the rhythm, compressed into the hours left
+            steps = [int(x * room / sum(steps)) for x in steps]
+        minute = start
+        out.append(dt.datetime.combine(day, dt.time(minute // 60, minute % 60)))
+        for x in steps:
+            minute += x
+            out.append(dt.datetime.combine(day, dt.time(minute // 60, minute % 60)))
     return out
 
 

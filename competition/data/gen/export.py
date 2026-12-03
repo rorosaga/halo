@@ -28,7 +28,7 @@ from .prompt import build_messages
 
 logger = logging.getLogger(__name__)
 
-MAX_SFT_TOKENS = 60000
+MAX_SFT_TOKENS = 36000
 
 
 def _counter(path):

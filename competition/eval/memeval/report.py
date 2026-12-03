@@ -28,6 +28,32 @@ def _table(title: str, groups: dict) -> list[str]:
     return lines
 
 
+SPARSE = (
+    ("sparse_planned_recall", "planned-item recall"),
+    ("sparse_quote_exact", "exact quotes"),
+    ("sparse_leak_rate", "leaks"),
+    ("sparse_json_lenient", "JSON"),
+    ("sparse_schema_valid", "schema"),
+    ("sparse_repeat_rate", "repeated items"),
+    ("sparse_truncated_rate", "cut off"),
+    ("sparse_judge_precision", "judge precision"),
+)
+
+
+def _sparse_lines(overall: dict) -> list[str]:
+    """Sparse items, outside every number above: their labels cover planned items only, so no full score."""
+    if not overall.get("sparse_n_items"):
+        return []
+    sampled = overall.get("sparse_judge_sampled")
+    cells = [f"{label} {_cell(overall.get(key), 100)}" for key, label in SPARSE]
+    return [
+        "",
+        f"sparse items ({overall['sparse_n_items']}, labels cover planned items only; not in the score or any column"
+        f" above; judge precision on a sample of {sampled if sampled is not None else 0} predictions):",
+        "  " + " | ".join(cells),
+    ]
+
+
 def format_report(report: dict) -> str:
     lines = [f"model: {report.get('model', '?')}   items: {report.get('items')} ({report.get('n_items')})"]
     for metric, stats in report.get("across_seeds", {}).items():
@@ -41,6 +67,7 @@ def format_report(report: dict) -> str:
         lines += ["", f"breakdown, seed {first_seed}:"]
         lines += _table("overall", {"all": rep["overall"]})
         lines += [""] + _table("length (tokens)", rep["bucket"])
+        lines += _sparse_lines(rep["overall"])
         lines += [""] + _table("input kind", rep["kind"])
         if rep.get("tag"):
             lines += [""] + _table("tag", rep["tag"])

@@ -12,7 +12,8 @@ from pathlib import Path
 from memeval.chunked import ask_chunked, part_bounds
 from memeval.client import ChatClient
 from memeval.items import load_items
-from memeval.judge import JUDGE_PROMPT_SHA, answer_texts, judge_match, with_due
+from memeval.judge import JUDGE_PROMPT_SHA, answer_texts, judge_match, judge_supported, with_due
+from memeval.match import locate
 from memeval.native import native_reader
 from memeval.prompt import PROMPT_VERSION, build_few_shot_messages, build_messages
 from memeval.schema import parse_output
@@ -165,10 +166,16 @@ def score_replies(
 
         def judged(pair):
             item, row = pair
+            content = by_id.get(item["id"], {}).get("content")
+            if item.get("sparse"):
+                preds = [{**p, "spans": locate(item["input"], p["quote"])} for p in parse_output(content).items]
+                kept, sampled, _ = judge_supported(judge, item["id"], item["input"], preds)
+                row.update(judge_supported=kept, judge_sampled=sampled)
+                return
             gold = item["gold"]
             required = [with_due(g) for g in gold["facts"] + gold["notes"]]
             references = required + [with_due(g) for g in gold["optional"]]
-            texts = answer_texts(parse_output(by_id.get(item["id"], {}).get("content")).answer)
+            texts = answer_texts(parse_output(content).answer)
             covered, matched, _ = judge_match(judge, references, texts)
             row.update(
                 judge_covered=sum(i < len(required) for i in covered),
