@@ -12,6 +12,7 @@ COLUMNS = (
     ("json_strict", "strict", 100),
     ("truncated_rate", "cut_off", 100),
     ("fade_agree", "fade", 100),
+    ("fade_severe", "fade_sev", 100),
     ("stake_agree", "stake", 100),
     ("n_items", "n", 1),
 )
@@ -20,6 +21,8 @@ CHECKS = (
     ("speaker_line", "spk=line", 100),
     ("relative_time_rate", "rel_time", 100),
     ("near_duplicate_rate", "near_dup", 100),
+    ("page_owner_facts", "page_own", 1),
+    ("page_notes", "page_note", 1),
     ("repeat_rate", "repeat", 100),
     ("fade_valid", "fade_ok", 100),
     ("stake_valid", "stake_ok", 100),

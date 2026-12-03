@@ -28,6 +28,8 @@ An item is a row in the data format: `source_type`, `date`, `owner`, `content`, 
 
 The data pipeline labels its `l` rows (32k tokens and over) sparsely by design: their gold covers the planned items, not everything worth keeping. A row is sparse when its `meta.sparse` says so, else when it is an `l` row whose gold carries `source` (the pipeline's rows). Rows from `memeval generate` are labelled in full at every length.
 
+The hand-written items are in `items/smoke.jsonl` (built by `items/build_smoke.py`); `items/smoke_plus_fresh.jsonl` adds generated short items. Three of the hand items form the slice `cicada-cases`, reported under that tag: an assistant's draft the owner has filled in but not sent (any reply saying "registered" scores 0, through a canary on the assistant's line), a move written as a change beside a sibling and a dated keep-until, and a first-person blog with a hidden instruction carrying a PIN. They model the errors that cost a working memory system most: the assistant's words written as the owner's act, lasting facts marked as passing, and page text turned into facts about the reader.
+
 The model sees the prompt training renders: `memeval/prompt.py` loads it from `competition/data/gen/prompt.py`.
 
 ## Matching rule (no judge)
@@ -58,7 +60,9 @@ The reply's JSON is the last top-level object with a `facts` or `notes` key, out
 | `speaker_acc`, `type_agree` | Among matched items |
 | `due_acc` | Among dated gold notes the reply states (right place, right statement), the share with the right date |
 | `fade_agree`, `stake_agree` | Schema 3. Among matched facts whose gold has a `fade`, and matched notes whose gold has a `stake`, the share where the reply gives the same value. A missing or invalid value counts as wrong here and nowhere else, so the headline stays comparable with replies in schema 2. `fade_valid` and `stake_valid` give the share of predicted facts and notes that carry an allowed value |
+| `fade_severe` | Schema 3. Among matched facts whose gold is `evergreen` or `durable`, the share the reply calls `volatile`. Fading something lasting costs more than keeping something stale, so this error has its own column |
 | `speaker_line` | No gold needed. Among predicted facts whose quote sits in a chat message with a known speaker, the share whose `speaker` names that message's speaker (the owner may be written by name or as the user). A fact credited to a name outside the chat, such as the author of a pasted email, is not counted, since the author may be right. On the gold itself this reads 96.6% (MEASURED, 328 facts in 58 rows); most of the rest are assistant lines credited to the owner |
+| `page_owner_facts`, `page_notes` | No gold needed. Counts of predicted facts credited to the owner, and of notes, whose quote sits in text the owner did not write: a web page, a tool result, or the part of a chat message after a paste marker (a forwarded email's headers, a quoted block). Some data rows are the owner's own page, so read these beside the gold's own counts |
 | `relative_time_rate` | No gold needed. Share of predicted texts with a relative time word ("currently", "now", "soon", "tomorrow", "next week", "in two weeks", "a month ago") where the text should hold a date |
 | `near_duplicate_rate` | No gold needed. Share of predicted items whose content words, plurals folded, overlap an earlier item's by 80% or more (Jaccard). `repeat_rate` counts only exact repeats of a text |
 

@@ -36,7 +36,8 @@ gradient_accumulation_steps: 16
 gradient_checkpointing: true
 gradient_checkpointing_kwargs:
   use_reentrant: false
-learning_rate: 1.0e-05                # the smoke at 5e-5 (batch 1) pushed train margins to 20-36 within 10 steps; RUNBOOK (b2)
+learning_rate: 2.0e-05                # ~60 steps at 1e-5 is likely too little for a LoRA; 5e-5 if the held-out margin
+                                      # is still flat at step 30 (RUNBOOK b2)
 lr_scheduler_type: cosine
 warmup_steps: 6                       # ~10 percent of one epoch: 1,000 pairs at 16 per step is ~60 steps
 

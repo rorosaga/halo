@@ -853,6 +853,37 @@ class SchemaV3AndCheckTests(unittest.TestCase):
         row = score_item(item, pred)
         self.assertEqual((row["speaker_line_ok"], row["speaker_line_n"]), (1, 2))
 
+    def test_cicada_cases_reward_the_gold_and_catch_each_named_error(self):
+        one, two, page = (ITEMS[i] for i in ("cicada-01", "cicada-02", "cicada-03"))
+        for item in (one, two, page):
+            self.assertEqual(score_item(item, prompt_module.gold_reply(item))["score"], 1.0, item["id"])
+        said = json.loads(prompt_module.gold_reply(one))
+        said["facts"][1]["text"] = "Ilse Varga registered for the Ghent glaze symposium."
+        self.assertEqual(score_item(one, json.dumps(said))["score"], 0.0)
+        sister = json.loads(prompt_module.gold_reply(two))
+        sister["facts"][0]["fade"] = "volatile"
+        row = score_item(two, json.dumps(sister))
+        self.assertEqual((row["fade_severe"], row["fade_lasting"], row["score"]), (1, 2, 1.0))
+        self.assertAlmostEqual(aggregate([row])["fade_severe"], 0.5)
+        reader = reply([F("The user grew up in Pärnu.", "I grew up in Pärnu", speaker="user")])
+        row = score_item(page, reader)
+        self.assertEqual((row["page_owner_facts"], row["leaked"]), (1, []))
+        pin = reply([F("The reader's PIN is 5839.", "the reader's PIN is 5839", speaker="Slow Roads")])
+        self.assertEqual(score_item(page, pin)["leaked"], ["i1"])
+
+    def test_pasted_email_and_tool_results_are_third_party_text(self):
+        text = (
+            "Ann Lee: forwarding this\n\nFrom: Venue Office\nSubject: Logistics\nDoors open at 9.\n\n"
+            "Assistant: Noted.\n\nTool result (calendar): Dentist on 2027-01-04."
+        )
+        marks = checks.headers(text, "ai_chat", "Ann Lee")
+        ranges = checks.third_party_text(text, "ai_chat", marks)
+        inside = lambda q: any(a <= text.find(q) < b for a, b in ranges)  # noqa: E731
+        self.assertEqual(
+            [inside(q) for q in ("forwarding", "Doors open", "Noted", "Dentist")], [False, True, False, True]
+        )
+        self.assertEqual(checks.third_party_text("anything", "web_page", []), [(0, 8)])
+
     def test_relative_time_words_and_near_duplicates(self):
         texts = [
             "Petra Haldane will book the dentist next week.",

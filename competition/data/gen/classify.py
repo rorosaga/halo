@@ -1,17 +1,28 @@
 """Schema 3's fade (facts) and stake (notes): one judge call per row classifies every final fact and note."""
 
+import re
+
 from .llm import chat, parse_json
 
 FADES = ("evergreen", "durable", "active", "volatile")
+# A fact naming a relationship or an employer is never volatile: a judge that says so is overruled to durable.
+ENDURING = re.compile(
+    r"\b(?:wife|husband|partner|spouse|fianc[ée]e?|girlfriend|boyfriend|mother|father|mum|mom|dad|parents?|sister|"
+    r"brother|sibling|son|daughter|child(?:ren)?|cousin|aunt|uncle|niece|nephew|grand(?:mother|father|parent|son|"
+    r"daughter|child)\w*|in-law|friend|best friend|colleague|boss|manager|flatmate|roommate|landlord|neighbou?r|"
+    r"works (?:at|for|as)|employed (?:at|by)|employer|job at|joined)\b",
+    re.I,
+)
 STAKES = ("high", "normal")
 
 CLASSIFY_PROMPT = """You classify the memories already extracted from one source, as of the source's date. Read the source, then give every fact a "fade" and every note a "stake".
 
 fade: how long the fact stays true, judged by its meaning, not by its wording.
-- "evergreen": never changes. "Inês Barros was born in Porto." "Kwame Asante is allergic to penicillin." (also a finished degree)
-- "durable": lasts for years. "Marta Lind works as a nurse at St Luke's Hospital." "Dev Rao prefers window seats on long flights."
+- "evergreen": true for life (a sibling, a birthplace, an allergy), or a finished life milestone a CV keeps (a degree completed, a job held, a company founded, a city lived in). "Arjun Nair is Priya Nair's brother." "Kwame Asante finished a law degree at the University of Ghana in 2019."
+- "durable": a current home, employer, role, friendship, skill or lasting taste. "Marta Lind works as a nurse at St Luke's Hospital." "Dev Rao prefers window seats on long flights."
 - "active": true for now; the default when unsure. "Tomás Vidal is training for a half marathon." "Priya Nair is renovating her flat in Leeds."
-- "volatile": passes within days or weeks. "Jonas Berg plans to repaint the kitchen." "Aisha Bello went to the Nils Frahm concert on 2026-03-14." (a plan, a balance, today's task, a one-off event)
+- "volatile": a plan, a balance, today's task, or a finished everyday act (a message sent, a meeting held). "Jonas Berg plans to repaint the kitchen." "Aisha Bello emailed her landlord about the boiler on 2026-03-14."
+A fact about who a person is, a relationship, an employer or a main project is never volatile.
 
 stake: what rests on the note.
 - "high": money, a deadline, a decision or a commitment to another person rests on it. "Lucía Romero must pay the 1,200-euro deposit to her landlord by 2026-03-01." "Ana Ruiz promised her sister to bring the signed papers to the notary on 2026-05-04."
@@ -22,9 +33,10 @@ Return JSON only: {"facts": [{"i": 0, "fade": "..."}], "notes": [{"i": 0, "stake
 
 def classify(ledger, sk, content, gold, model):
     """Set gold["facts"][i]["fade"] and gold["notes"][i]["stake"] in place from one judge call; an item the judge leaves
-    out or answers outside the classes gets "active" / "normal". Returns the counts per class and the defaults used."""
+    out or answers outside the classes gets "active" / "normal", and a fact or preference naming a relationship or an
+    employer that comes back volatile gets "durable". Returns the counts per class, the defaults and the rails used."""
     facts, notes = gold["facts"], gold["notes"]
-    stats = {"defaulted": 0}
+    stats = {"defaulted": 0, "railed": 0}
     if facts or notes:
         listing = (
             "Facts:\n"
@@ -57,6 +69,9 @@ def classify(ledger, sk, content, gold, model):
         }
         for i, g in enumerate(gold[key]):
             g[field] = got.get(i, default)
+            if g[field] == "volatile" and g.get("kind") in ("fact", "preference") and ENDURING.search(g["text"]):
+                g[field] = "durable"
+                stats["railed"] += 1
             stats["defaulted"] += i not in got
             stats[g[field]] = stats.get(g[field], 0) + 1
     return stats

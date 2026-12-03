@@ -18,7 +18,7 @@ import statistics
 import unicodedata
 from collections import defaultdict
 
-from memeval.checks import near_duplicates, relative_time, speaker_line
+from memeval.checks import near_duplicates, page_items, relative_time, speaker_line
 from memeval.match import (
     STOPWORDS,
     assign,
@@ -49,6 +49,7 @@ SEED_METRICS = (
     "judge_recall",
     "judge_precision",
     "fade_agree",
+    "fade_severe",
     "stake_agree",
     "speaker_line",
     "relative_time_rate",
@@ -193,6 +194,8 @@ def score_item(
     faded = [(p, g) for p, g in matched if g["_type"] == "fact" and "fade" in g]
     staked = [(p, g) for p, g in matched if g["_type"] == "note" and "stake" in g]
     line_ok, line_n = speaker_line(item, preds)
+    page_facts, page_notes = page_items(item, preds)
+    lasting = [(p, g) for p, g in faded if g["fade"] in ("evergreen", "durable")]
     return {
         "id": item["id"],
         "kind": item["kind"],
@@ -224,6 +227,8 @@ def score_item(
         "due_n": due_n,
         "fade_ok": sum(p.get("fade") == g["fade"] for p, g in faded),
         "fade_n": len(faded),
+        "fade_severe": sum(p.get("fade") == "volatile" for p, _ in lasting),
+        "fade_lasting": len(lasting),
         "stake_ok": sum(p.get("stake") == g["stake"] for p, g in staked),
         "stake_n": len(staked),
         "n_pred_facts": len(parsed.facts),
@@ -232,6 +237,8 @@ def score_item(
         "stake_valid": sum(n.get("stake") in STAKES for n in parsed.notes),
         "speaker_line_ok": line_ok,
         "speaker_line_n": line_n,
+        "page_owner_facts": page_facts,
+        "page_notes": page_notes,
         "relative_time": relative_time(texts),
         "near_duplicates": near_duplicates(texts),
         "n_quotes": len(quotes),
@@ -329,12 +336,15 @@ def aggregate(rows: list[dict]) -> dict:
         "speaker_acc": _ratio(s("speaker_ok"), s("speaker_n")),
         "due_acc": _ratio(s("due_ok"), s("due_n")),
         "fade_agree": _ratio(s("fade_ok"), s("fade_n")),
+        "fade_severe": _ratio(s("fade_severe"), s("fade_lasting")),
         "stake_agree": _ratio(s("stake_ok"), s("stake_n")),
         "fade_valid": _ratio(s("fade_valid"), s("n_pred_facts")),
         "stake_valid": _ratio(s("stake_valid"), s("n_pred_notes")),
         "speaker_line": _ratio(s("speaker_line_ok"), s("speaker_line_n")),
         "relative_time_rate": _ratio(s("relative_time"), s("n_pred")),
         "near_duplicate_rate": _ratio(s("near_duplicates"), s("n_pred")),
+        "page_owner_facts": s("page_owner_facts"),
+        "page_notes": s("page_notes"),
         "api_errors": sum(bool(r["error"]) for r in rows),
         "repeat_rate": _ratio(s("n_repeated"), s("n_raw_items")),
         "truncated_rate": _ratio(s("truncated"), len(rows)),

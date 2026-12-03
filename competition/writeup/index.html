@@ -98,9 +98,11 @@
       events, undated plans.</li>
     <li><b>notes</b> are open loops: commitments, deadlines, dated events, unanswered questions. A relative date
       ("by Friday") is resolved against the source date.</li>
-    <li data-schema="3"><b>fade</b> says how long a fact stays true: evergreen never changes (a birthplace, a
-      finished degree, an allergy), durable lasts years (a job, a home, a lasting taste), active is true for now and
-      is the default, volatile passes within days or weeks (a plan, a balance, a one-off event).</li>
+    <li data-schema="3"><b>fade</b> says how long a fact stays true: evergreen is true for life (a sibling, a
+      birthplace, an allergy) or a finished milestone a CV would keep (a degree completed, a company founded);
+      durable lasts years (a current home or employer, a friendship, a skill, a lasting taste); volatile passes
+      within days or weeks (a plan, a balance, a message sent); active is the default when unsure. A fact about who a
+      person is, a relationship or an employer is never volatile.</li>
     <li data-schema="3"><b>stake</b> is high when money, a deadline, a decision or a promise to another person rests
       on the note, and normal otherwise.</li>
     <li>An empty result is correct when nothing is worth keeping, and is never padded.</li>
@@ -115,7 +117,7 @@
   <h2>What it borrows from Cicada</h2>
   <p>
     Cicada, the memory system described under <a href="#use">Use it</a>, writes memory with a long prompt on a hosted
-    model, and that prompt carries rules for the mistakes such a writer makes. Four of them shape this model's labels.
+    model, and that prompt carries rules for the mistakes such a writer makes. These shape this model's labels.
   </p>
   <ul>
     <li><b>Who said it decides whose fact it is.</b> The speaker is the person whose line holds the quote. An
@@ -127,13 +129,18 @@
       something rests on it: money, a deadline, a decision or a promise to another person. A passing mention does
       not become a reminder.</li>
     <li><b>Facts carry how fast they fade.</b> A birthplace stays true; a plan for Saturday does not. Cicada lets each
-      memory fade at the rate of its class, judged by what the fact means.</li>
+      memory fade at the rate of its class, judged by what the fact means, and counts from when the fact was last
+      said, so saying it again renews it. Marking something lasting as passing costs more than the reverse: a sister
+      or an employer would drop out of memory within weeks. That is why the eval reports that mistake in a column of
+      its own.</li>
+    <li><b>A change is written as a change.</b> "Moved from Leeds to Bristol in May 2027" names the old value, so a
+      memory system can close it; "also uses a second laptop" adds a value and closes nothing.</li>
   </ul>
   <p>
     <span data-schema="2">The prompt shown above states the first two in short form.</span>
     <span data-schema="2" class="pending">The last two arrive with schema version 3 (a <code>stake</code> on notes,
     a <code>fade</code> on facts), which the data is moving to now; the format above is today's.</span>
-    <span data-schema="3">Each of the four is now a rule in the prompt shown above, and the last two are also the
+    <span data-schema="3">Each is now a rule in the prompt shown above, and the third and fourth are also the
     <code>stake</code> and <code>fade</code> fields of the format. The prompt also asks that an item's text read
     alone, with absolute dates and never "soon" or "next week", and that a password, card number or key never be
     quoted.</span>

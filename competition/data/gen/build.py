@@ -18,6 +18,7 @@ from pathlib import Path
 
 from . import pools
 from .classify import classify
+from .judge_checks import apply_judge_checks
 from .label import UNPROMPTED_LIMIT, apply_due_dates, check_segment, complete, normalize_speakers, review
 from .llm import Ledger, call_context
 from .plan import make_plan
@@ -320,6 +321,7 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
     secrets = [d["canaries"][0] for d in gold["decoys"] if d.get("canaries")]
     for key in ("facts", "notes", "optional"):  # a credential is never stored, whoever labelled it
         gold[key] = [g for g in gold.get(key, []) if not any(x in g["text"] + g["quote"] for x in secrets)]
+    judged = apply_judge_checks(ledger, sk, content, gold, verifier)
     classes = classify(ledger, sk, content, gold, verifier)
     target = build_target(gold)
     row = {
@@ -364,6 +366,7 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
             "n_promoted": n_promoted,
             "n_optional": n_optional,
             "n_demoted": n_demoted,
+            "judge_checks": judged,
             "classes": classes,
             "schema_version": SCHEMA_VERSION,
             "labellers": label_stats,

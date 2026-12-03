@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gen import build, classify, export, label, llm, skeleton  # noqa: E402
+from gen import build, classify, export, judge_checks, label, llm, skeleton  # noqa: E402
 from gen import plan as plan_mod  # noqa: E402
 from gen.build import build_gold  # noqa: E402
 from gen.dates import resolve  # noqa: E402
@@ -533,6 +533,17 @@ class SchemaThreeTests(unittest.TestCase):
         self.assertEqual(gold["notes"][0]["stake"], "normal")
         self.assertEqual(stats["defaulted"], 2)
 
+    def test_a_relationship_or_employer_fact_is_never_volatile(self):
+        gold = copy.deepcopy(self.GOLD)
+        gold["facts"][0].update(text="Ana Ruiz's sister Marta lives in Lyon.", kind="fact")
+        gold["facts"][1].update(text="Ana Ruiz plans to repaint the kitchen.", kind="plan")
+        sk = {"source_type": "human_chat", "date": "2026-01-01", "owner": "Ana"}
+        reply = {"facts": [{"i": 0, "fade": "volatile"}, {"i": 1, "fade": "volatile"}], "notes": []}
+        with mock.patch.object(classify, "chat", return_value=json.dumps(reply)):
+            stats = classify.classify(None, sk, "text", gold, ("x", "y"))
+        self.assertEqual([g["fade"] for g in gold["facts"]], ["durable", "volatile"])
+        self.assertEqual(stats["railed"], 1)
+
     def test_the_target_has_schema_three_keys_in_order(self):
         gold, _ = self.classified({"facts": [], "notes": [{"i": 0, "stake": "high"}]})
         target = build.build_target(gold)
@@ -606,6 +617,73 @@ class HostPoolTests(unittest.TestCase):
             kept = Path(f"{tmp}/r.jsonl").read_text().splitlines()
         self.assertEqual(len(kept), 12)
         self.assertEqual(dict(peak), {"openrouter": 3, "baseten": 1, "nebius": 2})
+
+
+class JudgeCheckTests(unittest.TestCase):
+    CONTENT = (
+        "User: I moved to Porto last spring and I teach maths there.\n"
+        "Assistant: Since you teach maths in Porto, the Saturday market is close to you.\n"
+        "User: here is the letter:\nFrom: Rui Costa\nDear Ana, the rent rises to 900 euros in June.\n"
+        "Assistant: The ThinkPad is the pick for you."
+    )
+    SK = {"source_type": "ai_chat", "date": "2026-02-01", "owner": "Ana Ruiz"}
+
+    def fact(self, fid, quote, speaker, text):
+        start = self.CONTENT.index(quote)
+        return {
+            "id": fid,
+            "quote": quote,
+            "text": text,
+            "speaker": speaker,
+            "kind": "fact",
+            "spans": [[start, start + len(quote)]],
+            "source": "labellers",
+        }
+
+    def test_speakers_follow_the_quoted_line_and_a_pasted_letter_its_sender(self):
+        gold = {
+            "facts": [
+                self.fact("f1", "you teach maths in Porto", "Ana Ruiz", "Ana Ruiz teaches maths in Porto."),
+                self.fact(
+                    "f2", "the rent rises to 900 euros in June", "Ana Ruiz", "Ana Ruiz's rent rises to 900 euros."
+                ),
+                self.fact("f3", "The ThinkPad is the pick for you", "Ana Ruiz", "Ana Ruiz chose the ThinkPad."),
+            ],
+            "notes": [],
+        }
+        counts = judge_checks.fix_speakers(self.SK, self.CONTENT, gold)
+        by_id = {g["id"]: g for g in gold["facts"]}
+        self.assertEqual(by_id["f1"]["quote"], "I moved to Porto last spring and I teach maths there.")
+        self.assertEqual(by_id["f2"]["speaker"], "Rui Costa")
+        self.assertNotIn("f3", by_id)
+        self.assertEqual(counts, (1, 1, 1))
+        self.assertEqual(gold["optional"][0]["dropped_by"], "assistant line credited to someone else")
+
+    def test_a_relative_time_word_is_rewritten_or_the_item_goes_to_optional(self):
+        gold = {
+            "facts": [
+                self.fact("f1", "I moved to Porto last spring", "Ana Ruiz", "Ana Ruiz currently lives in Porto."),
+                self.fact("f2", "I teach maths there", "Ana Ruiz", "Ana Ruiz teaches maths now."),
+            ],
+            "notes": [],
+        }
+        reply = {
+            "texts": [{"i": 0, "text": "Ana Ruiz lives in Porto."}, {"i": 1, "text": "Ana Ruiz teaches maths now."}]
+        }
+        with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)):
+            self.assertEqual(judge_checks.fix_relative_time(None, self.SK, gold, ("x", "y")), (1, 1))
+        self.assertEqual([g["text"] for g in gold["facts"]], ["Ana Ruiz lives in Porto."])
+
+    def test_a_near_duplicate_is_folded_onto_the_earlier_item(self):
+        gold = {
+            "facts": [
+                self.fact("f1", "I teach maths there", "Ana Ruiz", "Ana Ruiz teaches maths in Porto."),
+                self.fact("f2", "you teach maths in Porto", "Ana Ruiz", "Ana Ruiz teaches maths in Porto"),
+            ],
+            "notes": [],
+        }
+        self.assertEqual(judge_checks.fold_duplicates(self.SK, gold), 1)
+        self.assertEqual(gold["optional"][0]["same_as"], [g["id"] for g in gold["facts"]][0])
 
 
 if __name__ == "__main__":

@@ -237,10 +237,13 @@ modal run competition/train/modal_app.py::merge_adapter \
   (`examples/preference/ministral3/dpo-ministral3-8b-tulu3-prefmix.yaml`). Raise it toward 0.2–0.3 if the
   general check drops, since a higher β holds the model closer to the SFT reference.
 - **LoRA r 64, α 128.** Meta-SecAlign's rank. α keeps stage 1's α/r = 2. The paper does not state its α,
-  so its learning rate does not transfer. **lr 1e-5**: the smoke at 5e-5 with one pair per step (section 8)
-  pushed train margins to 20–36 within 10 steps, and one missed-gold pair then flipped to a margin of −12
-  with a grad norm of 832. The real run averages 16 pairs per step and holds out 3 % of pairs: watch
-  `eval_rewards/accuracies`, not the train ones, which a pair set this easy saturates. Two epochs, not three.
+  so its learning rate does not transfer. **lr 2e-5** in the plan of record (coordinator, 08:02): one epoch of
+  1,000 pairs at 16 per step is ~60 steps, likely too few at 1e-5 for a LoRA. The smoke at 5e-5 with one pair
+  per step (section 8) pushed train margins to 20–36 within 10 steps, and one missed-gold pair then flipped to
+  a margin of −12 with a grad norm of 832; the loss test at 5e-5 with 4 pairs per step and the SFT term stayed
+  stable. Rule: eval every 10 steps; if the held-out margin is still flat at step 30, rerun at 5e-5
+  (`--learning_rate=5e-5`). Watch `eval_rewards/accuracies`, not the train ones, which a pair set this easy
+  saturates. The long-pair variant keeps 1e-5 over two epochs.
 - **`loss_type: [sigmoid, sft]`**, chosen by the loss test in the next bullet.
 - **Keeping margins from saturating.** What the smoke shows (**measured**, lr 5e-5, one pair per step, from
   the 20-step SFT smoke model): from step 10 on, margins sat at 6–36 while `rewards/chosen` fell to between

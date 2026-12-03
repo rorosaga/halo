@@ -1,5 +1,5 @@
-"""Backfill schema 3's fade and stake into rows already built, with the classification step alone, and rewrite each
-row's prompt and target to schema 3.
+"""Bring rows already built to schema 3 without rebuilding them: the judge-check repairs (speaker from the quoted
+line, no relative time words, near-duplicates folded), then fade and stake, then each row's prompt and target.
 
 usage: python -m gen.reclassify --rows IN.jsonl --out OUT.jsonl [--budget 1] [--deepseek openrouter]
 """
@@ -12,6 +12,7 @@ from pathlib import Path
 
 from .build import DEEPSEEK, VERIFIER, build_target, hosted
 from .classify import classify
+from .judge_checks import apply_judge_checks
 from .llm import Ledger, call_context
 from .prompt import SCHEMA_VERSION, build_messages
 
@@ -35,7 +36,9 @@ def main():
     def one(row):
         call_context.row = row["id"]
         sk = {k: row[k] for k in ("source_type", "date", "owner")}
-        row["meta"]["classes"] = classify(ledger, sk, row["content"], row["gold"], hosted(VERIFIER, args.deepseek))
+        model = hosted(VERIFIER, args.deepseek)
+        row["meta"]["judge_checks"] = apply_judge_checks(ledger, sk, row["content"], row["gold"], model)
+        row["meta"]["classes"] = classify(ledger, sk, row["content"], row["gold"], model)
         row["meta"]["schema_version"] = SCHEMA_VERSION
         target = json.dumps(build_target(row["gold"]), ensure_ascii=False)
         row["prompt"] = build_messages(row["source_type"], row["date"], row["owner"], row["content"]) + [

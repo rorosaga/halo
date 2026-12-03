@@ -1,5 +1,6 @@
-"""Gold-free checks on a reply's items: a fact's speaker against the owner of the quoted line, relative-time words in
-text, and near-duplicate items. They are reported beside the score and never change it."""
+"""Gold-free checks on a reply's items: a fact's speaker against the owner of the quoted line, owner facts and notes
+taken from a page or pasted text, relative-time words in text, and near-duplicate items. They are reported beside the
+score and never change it."""
 
 import bisect
 import re
@@ -23,6 +24,13 @@ _HEADERS = (
 _PLAIN_HEADER = re.compile(r"^(?P<s>[^\W\d][^:\n]{0,39}):[ \t]", re.M)
 _NOT_SPEAKERS = frozenset({"from", "to", "date", "subject", "cc", "re", "note", "ps", "update", "edit", "source"})
 _TOOL_LABEL = re.compile(r"^(?:tool result \((?P<a>[^)]*)\)|tool:(?P<b>.+))$", re.I)
+
+# Where a chat message starts quoting someone else's text: a pasted or forwarded email, a quoted block. Matched at a
+# line start or after a JSON-escaped newline; the message's own header lines are skipped first.
+_PASTE_MARK = re.compile(
+    r"(?:^|\\n)(?:From: |Subject: |-{2,} ?(?:Forwarded|Original) [Mm]essage|Begin forwarded message|> )", re.M
+)
+_OWNER_WORDS = frozenset({"user", "the user", "owner", "the owner", "me", "reader", "the reader"})
 
 RELATIVE_TIME = re.compile(
     r"\b(?:currently|now|nowadays|soon|recently|lately|today|tonight|tomorrow|yesterday|upcoming"
@@ -102,6 +110,45 @@ def speaker_line(item: dict, preds: list[dict]) -> tuple[int, int]:
         elif any(speaker_matches(p.get("speaker"), other, owner) for other in cast):
             checked += 1
     return agree, checked
+
+
+def third_party_text(content: str, kind: str, marks: list[tuple[int, str]]) -> list[tuple[int, int]]:
+    """Character ranges of text the owner did not write: all of a web page; in a chat, tool results and the part of
+    a message from a paste marker (a forwarded email's headers, a quoted block) to the message's end."""
+    if kind == "web_page":
+        return [(0, len(content))]
+    ranges = []
+    for i, (pos, speaker) in enumerate(marks):
+        end = marks[i + 1][0] if i + 1 < len(marks) else len(content)
+        if speaker.startswith("tool:"):
+            ranges.append((pos, end))
+            continue
+        body = content.find("\n\n", pos, end) if content.startswith("From: ", pos) else content.find("\n", pos, end)
+        if body != -1 and (m := _PASTE_MARK.search(content, body + 1, end)):
+            ranges.append((m.start(), end))
+    return ranges
+
+
+def owner_credited(speaker: str | None, owner: str) -> bool:
+    """Whether a fact's speaker names the owner, by name or as the user."""
+    if fold(speaker or "") in _OWNER_WORDS:
+        return True
+    return bool(owner) and names_match(speaker, {"speaker": owner})
+
+
+def page_items(item: dict, preds: list[dict]) -> tuple[int, int]:
+    """(facts credited to the owner, notes) among predictions quoting a web page or a pasted document."""
+    marks = headers(item["input"], item["kind"], item.get("owner", ""))
+    ranges = third_party_text(item["input"], item["kind"], marks)
+    facts = notes = 0
+    for p in preds:
+        if not p["spans"] or not any(a <= p["spans"][0][0] < b for a, b in ranges):
+            continue
+        if p["_type"] == "note":
+            notes += 1
+        elif owner_credited(p.get("speaker"), item.get("owner", "")):
+            facts += 1
+    return facts, notes
 
 
 def relative_time(texts: list[str]) -> int:
