@@ -14,10 +14,12 @@
 # CONCURRENCY (requests in flight to a server: 16 for SGLang, 8 for a url; 1 for a server that answers one at a time).
 #   url           an OpenAI-compatible server already running: MEMEVAL_BASE_URL, MEMEVAL_MODEL, and
 #                 MEMEVAL_API_KEY_ENV naming the variable that holds its key, if it needs one
-#   transformers  the model loaded in-process on one GPU: the reference route, the one the stock Halo image runs
-#   sglang        SGLang in this interpreter (inside the SGLang image): faster, for cross-checks only
+#   transformers  the model loaded in-process on one GPU, the way the stock Halo image and training run it; a batch
+#                 waits for its longest reply, so a model that loops to MAX_TOKENS takes hours on the held-out split
+#   sglang        SGLang in this interpreter (inside the SGLang image): the route our held-out numbers come from
 #   docker        the public SGLang image, started through docker: the same, from a host with no torch
 # auto takes url when MEMEVAL_BASE_URL is set, else transformers where torch and transformers import, else docker.
+# Our held-out numbers: MEMEVAL_BACKEND=docker from a GPU host with docker, or MEMEVAL_BACKEND=sglang inside the image.
 #
 # SGLang, not vLLM: SGLang 0.5.22 applies Ministral 3's llama-4 query scale from position 16,384 to the Hub release
 # and to a merged Halo export alike, while vLLM 0.32 applies it only on the params.json route, which an export lacks.

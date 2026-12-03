@@ -3,11 +3,12 @@
 Run from the repository root:
   modal run competition/eval/modal_eval.py::smoke              both routes, base model, 14 short and 6 long items,
                                                                greedy and at temperature 0.15
-  modal run competition/eval/modal_eval.py::tune                     the reference route on the smoke items, speed + seeds
-  modal run competition/eval/modal_eval.py::full --items PATH        the reference route (transformers, Halo image), 3 seeds,
-                                                                     one H100 per seed in parallel, then one report
+  modal run competition/eval/modal_eval.py::sglang --items PATH      the held-out numbers we report: SGLang image, one H100,
+                                                                     3 seeds in turn; PATH is on the halo-runs Volume
+  modal run competition/eval/modal_eval.py::tune                     transformers on the smoke items, speed + seeds
+  modal run competition/eval/modal_eval.py::full --items PATH        transformers in the Halo image (the training reference),
+                                                                     3 seeds, one H100 per seed in parallel, then one report
   modal run competition/eval/modal_eval.py::merge --items PATH --run RUN  one report over seeds from separate full calls
-  modal run competition/eval/modal_eval.py::crosscheck --items PATH  the same on SGLang; PATH is on the halo-runs Volume
 Put an items file on the Volume first: modal volume put halo-runs ITEMS.jsonl eval/NAME.jsonl (PATH /mnt/halo/eval/NAME.jsonl).
 Replies and reports land on the halo-runs Volume under /mnt/halo/eval/<run>/.
 """
@@ -133,20 +134,20 @@ TUNE_TIMEOUT_S = 17 * 60
 
 @app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=TUNE_TIMEOUT_S)
 def tune_transformers(model: str = BASE_MODEL) -> list[dict]:
-    """The reference route on the smoke items at run.sh's default sampling, one run per seed (spread and speed)."""
+    """transformers on the smoke items at run.sh's default sampling, one run per seed (spread and speed)."""
     items = _smoke_items("tune-transformers")
     return [
         _score(model, items, f"tune-transformers-default-seed{seed}", "transformers", str(seed)) for seed in range(3)
     ]
 
 
-# One seed's wall-clock cap on the reference route, which bounds a GO's cost at 3 seeds x this many H100 hours.
+# One seed's wall-clock cap on the transformers route, which bounds a GO's cost at 3 seeds x this many H100 hours.
 FULL_SEED_TIMEOUT_S = 2 * 3600
 
 
 @app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=FULL_SEED_TIMEOUT_S)
 def full_transformers(items: str, run: str, model: str, seed: str, probe_prefill: int = 0) -> dict:
-    """One seed of the reference route, in its own container, under ``<run>/seed<n>``. With ``probe_prefill`` the
+    """One seed on transformers, in its own container, under ``<run>/seed<n>``. With ``probe_prefill`` the
     items' batches at that padded-prompt cap are probed first, and the seed runs at it only if they all fit."""
     probe = None
     if probe_prefill:
@@ -193,8 +194,8 @@ def tune(model: str = BASE_MODEL) -> None:
 
 @app.local_entrypoint()
 def full(items: str, run: str = "base", model: str = BASE_MODEL, seeds: str = "0 1 2", probe_prefill: int = 0) -> None:
-    """The reported number: transformers in the stock Halo image, run.sh's default sampling, one container per seed;
-    the report covers the seeds that finished, and says which. ``probe_prefill`` (one seed only) probes a larger
+    """transformers in the stock Halo image, run.sh's default sampling, one container per seed: the route agreement
+    check beside ``sglang``, practical for a model whose replies end (a looping reply holds its whole batch); the report covers the seeds that finished, and says which. ``probe_prefill`` (one seed only) probes a larger
     padded-prompt cap first and runs at it if it fits."""
     if probe_prefill and len(seeds.split()) != 1:
         raise SystemExit("--probe-prefill runs with one seed: every seed of a run must batch alike")
@@ -219,6 +220,7 @@ def merge(items: str, run: str = "base", seeds: str = "0 1 2") -> None:
 
 
 @app.local_entrypoint()
-def crosscheck(items: str, run: str = "base-sglang", model: str = BASE_MODEL, seeds: str = "0 1 2") -> None:
-    """The same items on SGLang, to compare with the reference route; never a reported number."""
+def sglang(items: str, run: str = "base-sglang", model: str = BASE_MODEL, seeds: str = "0 1 2") -> None:
+    """The held-out numbers we report: SGLang 0.5.22 in its public image, run.sh's default sampling, the seeds in turn
+    in one container (continuous batching, so a reply that loops to max_tokens holds only itself)."""
     print(json.dumps(full_sglang.remote(items, run, model, seeds), indent=2))

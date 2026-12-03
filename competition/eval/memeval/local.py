@@ -1,4 +1,4 @@
-"""Generate replies in-process with transformers on one GPU: the reference route, the one the stock Halo image runs.
+"""Generate replies in-process with transformers on one GPU: the route the stock Halo image runs and training uses.
 
 Rows go longest first into batches sized from the GPU memory left after loading and the model's KV cache per token,
 with the batch's padded prompt capped for the prefill; a batch that runs out of memory is split in half and retried.
@@ -14,9 +14,10 @@ from transformers import AutoModelForImageTextToText, AutoTokenizer
 # reply that loops to the limit grows every row's cache.
 KV_SHARE = 0.6
 # Padded prompt tokens prefilled in one batch: the prefill's activations, not the cache, bound a batch of long rows.
-# An H100 prefilled 108,939 in one batch of Ministral 3 8B; about 290k ran out of memory. A larger cap is adopted only
-# after ``probe_prefill`` passes it on the items, and then holds for every run, since batch makeup touches bf16 sums.
-PREFILL_TOKENS = 108_000
+# On an H100, ``probe_prefill`` passed 160,000 on every batch of the frozen held-out split (largest padded prompt
+# 158,375 tokens, peak 54.8 GiB); about 290k ran out of memory. The cap holds for every run, since batch makeup touches
+# bf16 sums; a larger one is adopted only after ``probe_prefill`` passes it on the items.
+PREFILL_TOKENS = 160_000
 # Reply tokens a probe batch decodes after its prefill: enough to start the cache's growth, not to answer.
 PROBE_REPLY_TOKENS = 16
 
