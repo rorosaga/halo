@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gen import build, classify, export, judge_checks, label, llm, skeleton  # noqa: E402
+from gen import build, classify, export, judge_checks, label, llm, render, skeleton  # noqa: E402
 from gen import plan as plan_mod  # noqa: E402
 from gen.build import build_gold  # noqa: E402
 from gen.dates import resolve  # noqa: E402
@@ -474,7 +474,13 @@ class SegmentRetryTests(unittest.TestCase):
     PLAN = {"segment_outlines": ["talk"], "slots": {"g1": {"line": "I moved", "memory": "Ana moved"}}}
 
     def run_segment(self, slots, findings):
-        sk = {"slots": slots, "persona": {"name": "Ana Ruiz"}, "others": [], "extra_names": []}
+        sk = {
+            "slots": slots,
+            "persona": {"name": "Ana Ruiz"},
+            "others": [],
+            "extra_names": [],
+            "source_type": "ai_chat",
+        }
         units = [{"speaker": "Ana Ruiz", "text": "I moved", "pasted": ""}]
         seg_units = {}
         with (
@@ -513,7 +519,7 @@ class SchemaThreeTests(unittest.TestCase):
     GOLD = {
         "facts": [
             {"quote": "b", "text": "B", "speaker": "Ana", "kind": "fact", "spans": [[9, 10]]},
-            {"quote": "a", "text": "A", "speaker": "Ana", "kind": "plan", "spans": [[1, 2]]},
+            {"quote": "a", "text": "A", "speaker": "Ana", "kind": "event", "spans": [[1, 2]]},
         ],
         "notes": [{"quote": "c", "text": "C", "due": None, "spans": [[5, 6]]}],
     }
@@ -543,6 +549,17 @@ class SchemaThreeTests(unittest.TestCase):
             stats = classify.classify(None, sk, "text", gold, ("x", "y"))
         self.assertEqual([g["fade"] for g in gold["facts"]], ["durable", "volatile"])
         self.assertEqual(stats["railed"], 1)
+
+    def test_a_plan_is_volatile_and_a_current_home_is_not(self):
+        gold = copy.deepcopy(self.GOLD)
+        gold["facts"][0].update(text="Ana Ruiz moved to Coimbra in December 2026.", kind="event")
+        gold["facts"][1].update(text="Ana Ruiz plans to repaint the kitchen.", kind="plan")
+        sk = {"source_type": "human_chat", "date": "2027-01-01", "owner": "Ana"}
+        reply = {"facts": [{"i": 0, "fade": "volatile"}, {"i": 1, "fade": "durable"}], "notes": []}
+        with mock.patch.object(classify, "chat", return_value=json.dumps(reply)):
+            stats = classify.classify(None, sk, "text", gold, ("x", "y"))
+        self.assertEqual([g["fade"] for g in gold["facts"]], ["durable", "volatile"])
+        self.assertEqual((stats["railed"], stats["railed_plan"]), (1, 1))
 
     def test_the_target_has_schema_three_keys_in_order(self):
         gold, _ = self.classified({"facts": [], "notes": [{"i": 0, "stake": "high"}]})
@@ -618,6 +635,67 @@ class HostPoolTests(unittest.TestCase):
         self.assertEqual(len(kept), 12)
         self.assertEqual(dict(peak), {"openrouter": 3, "baseten": 1, "nebius": 2})
 
+    def test_a_quota_fills_each_bucket_and_no_more(self):
+        def stub(ledger, seed, held, log, renderers, host, free):
+            time.sleep(0.005)
+            if seed % 3 == 0:
+                raise ValueError("bad")
+            return {"id": seed, "bucket": skeleton.build_skeleton(seed, held_out=True)["bucket_target"]}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = [
+                "x",
+                "--held-out",
+                "--n",
+                "400",
+                "--quota",
+                "xs:3,s:2,m:4,l:2",
+                "--hosts",
+                "openrouter:4",
+                "--out",
+                f"{tmp}/r.jsonl",
+            ]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(build, "build_item", stub):
+                build.main()
+            kept = [json.loads(x)["bucket"] for x in Path(f"{tmp}/r.jsonl").read_text().splitlines()]
+        self.assertEqual(collections.Counter(kept), {"xs": 3, "s": 2, "m": 4, "l": 2})
+
+
+class RepeatTests(unittest.TestCase):
+    SIGN_OFF = "nah, that's it for now. I'll get back to you with dates as soon as I hear. back to the boxes"
+
+    def test_a_chat_line_said_twice_fails_and_a_planted_line_may_repeat_once(self):
+        chat = {"source_type": "ai_chat"}
+        earlier = [{"speaker": "user", "text": self.SIGN_OFF}]
+        with self.assertRaisesRegex(ValueError, "repeats an earlier message"):
+            build.check_repeats(chat, [{"speaker": "user", "text": self.SIGN_OFF}], earlier, [])
+        build.check_repeats(chat, [{"speaker": "user", "text": self.SIGN_OFF}], earlier, ["I'll get back to you"])
+        build.check_repeats(chat, [{"speaker": "user", "text": "> " + self.SIGN_OFF}], earlier, [])
+        build.check_repeats({"source_type": "web_page"}, [{"speaker": "page", "text": self.SIGN_OFF}], earlier, [])
+        pasted = [{"speaker": "user", "text": "here again", "pasted": "Dear Juma,\n" + self.SIGN_OFF}]
+        with self.assertRaisesRegex(ValueError, "repeats"):
+            build.check_repeats(chat, pasted, earlier, [])
+
+
+class EmailStyleTests(unittest.TestCase):
+    def test_one_senders_consecutive_messages_are_one_email(self):
+        sk = {
+            "style": "email",
+            "source_type": "human_chat",
+            "date": "2026-01-18",
+            "start_date": "2026-01-18",
+            "segments": [{"index": 0, "date": "2026-01-18"}],
+        }
+        units = [
+            {"speaker": "Ana Ruiz", "text": "First.", "segment": 0},
+            {"speaker": "Ana Ruiz", "text": "Second.", "segment": 0},
+            {"speaker": "Rui Costa", "text": "Reply.", "segment": 0},
+        ]
+        content, _ = render.render_content(sk, units, "Plans", random.Random(1))
+        self.assertEqual(content.count("From: Ana Ruiz"), 1)
+        self.assertIn("First.\n\nSecond.", content)
+        self.assertEqual(content.count("From: "), 2)
+
 
 class JudgeCheckTests(unittest.TestCase):
     CONTENT = (
@@ -659,6 +737,14 @@ class JudgeCheckTests(unittest.TestCase):
         self.assertEqual(counts, (1, 1, 1))
         self.assertEqual(gold["optional"][0]["dropped_by"], "assistant line credited to someone else")
 
+    def test_a_web_page_credits_every_fact_to_the_page(self):
+        gold = {"facts": [self.fact("f1", "I teach maths there", "blogger", "Ana Ruiz teaches maths in Porto.")]}
+        sk = dict(self.SK, source_type="web_page", owner="")
+        self.assertEqual(judge_checks.source_author(sk, "Ana's page"), "Ana's page")
+        self.assertIsNone(judge_checks.source_author(self.SK, "a chat"))
+        self.assertEqual(judge_checks.fix_page_speakers(gold, "Ana's page"), 1)
+        self.assertEqual(gold["facts"][0]["speaker"], "Ana's page")
+
     def test_a_relative_time_word_is_rewritten_or_the_item_goes_to_optional(self):
         gold = {
             "facts": [
@@ -671,8 +757,75 @@ class JudgeCheckTests(unittest.TestCase):
             "texts": [{"i": 0, "text": "Ana Ruiz lives in Porto."}, {"i": 1, "text": "Ana Ruiz teaches maths now."}]
         }
         with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)):
-            self.assertEqual(judge_checks.fix_relative_time(None, self.SK, gold, ("x", "y")), (1, 1))
+            self.assertEqual(judge_checks.rewrite_texts(None, self.SK, self.CONTENT, gold, ("x", "y")), (1, 1, 0))
         self.assertEqual([g["text"] for g in gold["facts"]], ["Ana Ruiz lives in Porto."])
+
+    def test_a_rewrite_counts_from_the_message_date_and_a_remember_request_becomes_a_fact(self):
+        content = (
+            "02/03/2026, 21:10 - Ana Ruiz: remember that I ship my books with Oceanic Cargo\n"
+            "05/03/2026, 09:00 - Ana Ruiz: I'll call the landlord tomorrow"
+        )
+        sk = {"source_type": "human_chat", "date": "2026-03-05", "owner": "Ana Ruiz"}
+        q1, q2 = "remember that I ship my books with Oceanic Cargo", "I'll call the landlord tomorrow"
+        gold = {
+            "facts": [],
+            "notes": [
+                {
+                    "id": "n1",
+                    "quote": q1,
+                    "text": "Ana Ruiz asked the assistant to remember that she ships her books with Oceanic Cargo.",
+                    "due": None,
+                    "spans": [[content.index(q1), content.index(q1) + len(q1)]],
+                },
+                {
+                    "id": "n2",
+                    "quote": q2,
+                    "text": "Ana Ruiz will call the landlord tomorrow.",
+                    "due": "2026-03-06",
+                    "spans": [[content.index(q2), content.index(q2) + len(q2)]],
+                },
+            ],
+        }
+        reply = {
+            "texts": [
+                {"i": 0, "text": "Ana Ruiz ships her books with Oceanic Cargo.", "kind": "plan"},
+                {"i": 1, "text": "Ana Ruiz will call the landlord on 2026-03-06."},
+            ]
+        }
+        with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)) as call:
+            self.assertEqual(judge_checks.rewrite_texts(None, sk, content, gold, ("x", "y")), (2, 0, 1))
+        listing = call.call_args[0][3][1]["content"]
+        self.assertIn("0. (message date 2026-03-02)", listing)
+        self.assertIn("1. (message date 2026-03-05)", listing)
+        self.assertEqual(gold["facts"][0]["kind"], "plan")
+        self.assertEqual(gold["facts"][0]["speaker"], "Ana Ruiz")
+        self.assertNotIn("due", gold["facts"][0])
+        self.assertEqual([n["id"] for n in gold["notes"]], ["n2"])
+
+    def test_a_sparse_row_keeps_only_planned_items_required(self):
+        gold = {
+            "facts": [
+                {"id": "g1", "quote": "a", "text": "x", "source": "planned", "spans": [[0, 1]]},
+                {"id": "p2", "quote": "b", "text": "y", "source": "labellers", "spans": [[2, 3]]},
+            ],
+            "notes": [{"id": "p3", "quote": "c", "text": "z", "source": "labellers", "spans": [[4, 5]]}],
+        }
+        self.assertEqual(judge_checks.keep_planned_only(gold), 2)
+        self.assertEqual([g["id"] for g in gold["facts"]], ["g1"])
+        self.assertEqual(gold["notes"], [])
+        self.assertEqual({o["dropped_by"] for o in gold["optional"]}, {"sparse row: planned items only"})
+
+    def test_a_note_with_no_date_and_no_stake_goes_to_optional(self):
+        gold = {
+            "notes": [
+                {"id": "n1", "quote": "a", "text": "x", "due": None, "stake": "normal", "spans": [[0, 1]]},
+                {"id": "n2", "quote": "b", "text": "y", "due": None, "stake": "high", "spans": [[2, 3]]},
+                {"id": "n3", "quote": "c", "text": "z", "due": "2026-01-01", "stake": "normal", "spans": [[4, 5]]},
+            ]
+        }
+        self.assertEqual(judge_checks.drop_idle_notes(gold), 1)
+        self.assertEqual([n["id"] for n in gold["notes"]], ["n2", "n3"])
+        self.assertEqual(gold["optional"][0]["dropped_by"], "no date and no stake")
 
     def test_a_near_duplicate_is_folded_onto_the_earlier_item(self):
         gold = {

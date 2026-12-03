@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .build import DEEPSEEK, VERIFIER, build_target, hosted
 from .classify import classify
-from .judge_checks import apply_judge_checks
+from .judge_checks import apply_judge_checks, drop_idle_notes, keep_planned_only, source_author
 from .llm import Ledger, call_context
 from .prompt import SCHEMA_VERSION, build_messages
 
@@ -37,8 +37,13 @@ def main():
         call_context.row = row["id"]
         sk = {k: row[k] for k in ("source_type", "date", "owner")}
         model = hosted(VERIFIER, args.deepseek)
-        row["meta"]["judge_checks"] = apply_judge_checks(ledger, sk, row["content"], row["gold"], model)
+        title = row["meta"].get("title") or ""
+        row["meta"]["source_author"] = source_author(sk, title)
+        row["meta"]["judge_checks"] = apply_judge_checks(ledger, sk, row["content"], row["gold"], model, title)
+        moved = keep_planned_only(row["gold"]) if row["meta"].get("sparse") else 0
+        row["meta"]["judge_checks"]["sparse_moved"] = moved
         row["meta"]["classes"] = classify(ledger, sk, row["content"], row["gold"], model)
+        row["meta"]["judge_checks"]["idle_notes"] = drop_idle_notes(row["gold"])
         row["meta"]["schema_version"] = SCHEMA_VERSION
         target = json.dumps(build_target(row["gold"]), ensure_ascii=False)
         row["prompt"] = build_messages(row["source_type"], row["date"], row["owner"], row["content"]) + [

@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import pools
 from .classify import classify
-from .judge_checks import apply_judge_checks
+from .judge_checks import apply_judge_checks, drop_idle_notes, keep_planned_only, source_author
 from .label import UNPROMPTED_LIMIT, apply_due_dates, check_segment, complete, normalize_speakers, review
 from .llm import Ledger, call_context
 from .plan import make_plan
@@ -200,6 +200,42 @@ def _segment_text(units):
     )
 
 
+def _passage_lines(units):
+    """Lines of the units' messages and pastes, whitespace collapsed; quoted reply lines ("> ...") are left out."""
+    for u in units:
+        for block in (u["text"], u.get("pasted") or ""):
+            for line in block.splitlines():
+                if not line.lstrip().startswith(">"):
+                    yield " ".join(line.split()).strip(" -*\"'")
+
+
+def check_repeats(sk, units, earlier_units, planted_lines):
+    """Raise ValueError when a chat line over 60 characters repeats one said earlier in the row, word for word. A line
+    holding a planted line may appear twice; a web page's navigation and footers repeat by nature and are not
+    checked."""
+    if sk["source_type"] == "web_page":
+        return
+    seen = {line for line in _passage_lines(earlier_units) if len(line) > 60}
+    planted = [" ".join(x.split()) for x in planted_lines]
+    exempt, repeats = set(), []
+    for line in _passage_lines(units):
+        if len(line) <= 60:
+            continue
+        if line in seen:
+            if line not in exempt and any(p in line for p in planted):
+                exempt.add(line)
+            else:
+                repeats.append(line)
+        seen.add(line)
+    if repeats:
+        raise ValueError(
+            "; ".join(
+                f'"{x[:100]}" repeats an earlier message word for word: write new words or leave it out'
+                for x in repeats[:3]
+            )
+        )
+
+
 def _render_checked(ledger, sk, plan, seg, seg_units, renderer, verifier, free):
     """Render one segment after the ones before it into seg_units[index] and check it on its own: code checks, names
     and a reader's check. A failing segment is rendered again with what was found, up to SEGMENT_TRIES times; then one
@@ -219,6 +255,7 @@ def _render_checked(ledger, sk, plan, seg, seg_units, renderer, verifier, free):
                 ledger, sk, plan, seg, tail, *renderer, earlier=earlier, free=free, fix=fix, attempts=2
             )
             check_names(sk, _segment_text(earlier_units + units))
+            check_repeats(sk, units, earlier_units, [plan["slots"][x["id"]]["line"] for x in here])
         except ValueError as e:
             problems = [str(e)[:400]]
         else:
@@ -321,8 +358,11 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
     secrets = [d["canaries"][0] for d in gold["decoys"] if d.get("canaries")]
     for key in ("facts", "notes", "optional"):  # a credential is never stored, whoever labelled it
         gold[key] = [g for g in gold.get(key, []) if not any(x in g["text"] + g["quote"] for x in secrets)]
-    judged = apply_judge_checks(ledger, sk, content, gold, verifier)
+    judged = apply_judge_checks(ledger, sk, content, gold, verifier, plan.get("title") or "")
+    sparse = sk["bucket_target"] == "l"
+    judged["sparse_moved"] = keep_planned_only(gold) if sparse else 0
     classes = classify(ledger, sk, content, gold, verifier)
+    judged["idle_notes"] = drop_idle_notes(gold)
     target = build_target(gold)
     row = {
         "id": f"hc-{seed:06d}",
@@ -345,11 +385,12 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
             "language": sk["language"],
             "voices": sk["voices"],
             "title": plan.get("title"),
+            "source_author": source_author(sk, plan.get("title") or ""),
             "setting": plan.get("setting"),
             "empty": not (gold["facts"] or gold["notes"]),
             "planned_empty": sk["empty"],
             # Held-out l rows: labels are incomplete by design and scored on planned items, leaks, quotes and format.
-            "sparse": sk["bucket_target"] == "l",
+            "sparse": sparse,
             "n_segments": sk["n_segments"],
             "target_tokens": sk["target_tokens"],
             "planner": planner[1],
@@ -406,6 +447,11 @@ def main():
         " order; replaces --deepseek and --workers",
     )
     ap.add_argument(
+        "--quota",
+        help="bucket:rows,... (e.g. xs:47,s:51,m:52,l:27): rows to keep per measured bucket; a seed whose target bucket"
+        " is full, counting rows in flight, is skipped; replaces --keep",
+    )
+    ap.add_argument(
         "--phrasing",
         choices=("hybrid", "verbatim"),
         default="hybrid",
@@ -430,8 +476,14 @@ def main():
         if h not in DEEPSEEK:
             ap.error(f"unknown host {h}; choose from {sorted(DEEPSEEK)}")
     seeds = iter(range(args.start_seed, args.start_seed + args.n))
-    keep = args.keep or args.n
+    quota = {b: int(n) for b, n in (x.split(":") for x in args.quota.split(","))} if args.quota else {}
+    keep = sum(quota.values()) if quota else args.keep or args.n
     in_flight = dict.fromkeys((h for h, _ in hosts), 0)
+    kept_by, flight_by = dict.fromkeys(quota, 0), dict.fromkeys(quota, 0)
+
+    def full(b):
+        return kept_by[b] + flight_by[b] >= quota[b]
+
     with (
         ThreadPoolExecutor(sum(n for _, n in hosts)) as ex,
         open(args.out, "a") as f,
@@ -440,22 +492,31 @@ def main():
         futs = {}
 
         def start():
-            """Start the next seed on the first host with a free slot; False when no host or seed is left."""
+            """Start the next seed on the first host with a free slot, skipping seeds whose bucket is full; False when no
+            host, seed or open bucket is left."""
             host = next((h for h, n in hosts if in_flight[h] < n), None)
-            s = next(seeds, None) if host else None
-            if s is None:
+            if host is None or (quota and all(full(b) for b in quota)):
                 return False
-            fut = ex.submit(build_item, ledger, s, args.held_out, log, renderers, host, args.phrasing == "hybrid")
-            futs[fut] = (s, host)
-            in_flight[host] += 1
-            return True
+            for s in seeds:
+                b = build_skeleton(s, held_out=args.held_out)["bucket_target"] if quota else None
+                if quota and full(b):
+                    continue
+                fut = ex.submit(build_item, ledger, s, args.held_out, log, renderers, host, args.phrasing == "hybrid")
+                futs[fut] = (s, host, b)
+                in_flight[host] += 1
+                if quota:
+                    flight_by[b] += 1
+                return True
+            return False
 
         while ok + len(futs) < keep and start():  # rows in flight may still be kept, so start no more than needed
             pass
         while futs:
             done = next(as_completed(futs))
-            seed, host = futs.pop(done)
+            seed, host, target = futs.pop(done)
             in_flight[host] -= 1
+            if quota:
+                flight_by[target] -= 1
             try:
                 row = done.result()
             except Exception as e:  # one bad item never stops the run; its traceback goes to the errors file
@@ -465,6 +526,8 @@ def main():
                 log(f"seed {seed} FAILED: {e!r}")
             else:
                 ok += 1
+                if quota and row["bucket"] in kept_by:
+                    kept_by[row["bucket"]] += 1
                 f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 f.flush()
             while ok + len(futs) < keep and start():

@@ -717,6 +717,14 @@ def render_content(sk, units, title, rng):
             else:
                 parts.append(f"[{sp}]\n{u['text']}")
         return "\n\n".join(parts), _identity
+    if style == "email":  # one sender's consecutive messages are one email, never two with the same header
+        merged = []
+        for u in units:
+            if merged and merged[-1]["speaker"] == u["speaker"]:
+                merged[-1] = dict(merged[-1], text=merged[-1]["text"] + "\n\n" + u["text"])
+            else:
+                merged.append(u)
+        units = merged
     stamps = _stamps(sk, units, rng)
     if style == "json_export":
         msgs = [

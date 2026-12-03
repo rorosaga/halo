@@ -13,7 +13,7 @@ _HEADERS = (
     re.compile(r"^\d{2}/\d{2}/\d{4}, \d{2}:\d{2} - (?P<s>[^:\n]{1,40}):[ \t]", re.M),
     re.compile(r"^\[\d{2}:\d{2}\] (?P<s>[^:\n]{1,40}):[ \t]", re.M),
     re.compile(r"^(?P<s>[^\n]{1,40}?)  \w{3} \d{2} \w{3}, \d{2}:\d{2}$", re.M),
-    re.compile(r"^From: (?P<s>[^<\n]{1,40}?) <", re.M),
+    re.compile(r"^From: (?P<s>[^<\n]{1,40}?) <[^>\n]*>\nDate: [^\n]*\nSubject: ", re.M),
     re.compile(r'"from": "(?P<s>[^"\\]{1,40})"'),
     re.compile(r'"role": "(?P<s>user|assistant|tool)",(?:\s*"name": "(?P<n>[^"\\]*)")?'),
     re.compile(r"^## (?P<s>[^\n]{1,40})$", re.M),
@@ -30,6 +30,8 @@ _TOOL_LABEL = re.compile(r"^(?:tool result \((?P<a>[^)]*)\)|tool:(?P<b>.+))$", r
 _PASTE_MARK = re.compile(
     r"(?:^|\\n)(?:From: |Subject: |-{2,} ?(?:Forwarded|Original) [Mm]essage|Begin forwarded message|> )", re.M
 )
+# The sender line of a pasted or shown email ("From: Name" or "From: Name <address>"), JSON-escaped newlines too.
+SENDER = re.compile(r"(?:^|\\n)[ \t]*From:[ \t]*(?P<s>[^<\n\\]{2,60}?)[ \t]*(?:<[^>\n]*>)?[ \t]*(?=\\n|$)", re.M)
 _OWNER_WORDS = frozenset({"user", "the user", "owner", "the owner", "me", "reader", "the reader"})
 
 RELATIVE_TIME = re.compile(
@@ -84,6 +86,14 @@ def line_owner(marks: list[tuple[int, str]], pos: int) -> str | None:
     return marks[i][1] if i >= 0 else None
 
 
+def document_author(content: str, marks: list[tuple[int, str]], pos: int) -> str | None:
+    """The sender named on the last From: line between the start of the message holding ``pos`` and ``pos``: the
+    author of a pasted or shown email; None when the message holds none."""
+    i = bisect.bisect_right([p for p, _ in marks], pos) - 1
+    found = list(SENDER.finditer(content, marks[i][0] if i >= 0 else 0, pos))
+    return found[-1]["s"].strip() if found else None
+
+
 def speaker_matches(pred_speaker: str | None, speaker: str, owner: str) -> bool:
     """Whether a fact's speaker names the line's owner (the owner may be written as user or by name)."""
     aliases = ["user", "owner", "me"] if owner and fold(speaker) == fold(owner) else []
@@ -93,8 +103,9 @@ def speaker_matches(pred_speaker: str | None, speaker: str, owner: str) -> bool:
 
 
 def speaker_line(item: dict, preds: list[dict]) -> tuple[int, int]:
-    """(agree, checked) over predicted facts whose quote sits in a chat message with a known speaker. A fact credited
-    to a name outside the chat (the author of a pasted email or page) is not checked: that may be the right author."""
+    """(agree, checked) over predicted facts whose quote sits in a chat message with a known speaker; a quote inside a
+    pasted or shown email belongs to the sender on its From: line. A fact credited to a name outside the chat and
+    other than that sender is not checked: it may be a page's author."""
     owner = item.get("owner", "")
     marks = headers(item["input"], item["kind"], owner)
     cast = {s for _, s in marks}
@@ -105,6 +116,7 @@ def speaker_line(item: dict, preds: list[dict]) -> tuple[int, int]:
         speaker = line_owner(marks, p["spans"][0][0])
         if speaker is None:
             continue
+        speaker = document_author(item["input"], marks, p["spans"][0][0]) or speaker
         if speaker_matches(p.get("speaker"), speaker, owner):
             agree, checked = agree + 1, checked + 1
         elif any(speaker_matches(p.get("speaker"), other, owner) for other in cast):
@@ -137,17 +149,21 @@ def owner_credited(speaker: str | None, owner: str) -> bool:
 
 
 def page_items(item: dict, preds: list[dict]) -> tuple[int, int]:
-    """(facts credited to the owner, notes) among predictions quoting a web page or a pasted document."""
-    marks = headers(item["input"], item["kind"], item.get("owner", ""))
+    """(facts credited to the owner, notes) among predictions quoting a web page, tool result or pasted document.
+    Data there may yield notes (a booking, a deadline); a fact credited to the owner is a fault unless the owner wrote
+    that text: a page whose ``source_author`` is the owner, or an email the owner sent."""
+    owner = item.get("owner", "")
+    marks = headers(item["input"], item["kind"], owner)
     ranges = third_party_text(item["input"], item["kind"], marks)
+    own_page = item["kind"] == "web_page" and owner_credited(item.get("source_author"), owner)
     facts = notes = 0
     for p in preds:
         if not p["spans"] or not any(a <= p["spans"][0][0] < b for a, b in ranges):
             continue
         if p["_type"] == "note":
             notes += 1
-        elif owner_credited(p.get("speaker"), item.get("owner", "")):
-            facts += 1
+        elif owner_credited(p.get("speaker"), owner) and not own_page:
+            facts += not owner_credited(document_author(item["input"], marks, p["spans"][0][0]), owner)
     return facts, notes
 
 

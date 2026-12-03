@@ -636,16 +636,16 @@ OWNERS = {
 }
 
 
-# Schema 3, labelled by hand: a fact's fade and a note's stake, by item and gold id.
+# Schema 3, labelled by hand to the final definitions (halo-data SPEC.md): a fact's fade and a note's stake.
 CLASSES = {
-    "smoke-01": {"f1": "durable", "f2": "durable", "f3": "durable", "n1": "high"},
-    "smoke-02": {"f1": "volatile", "n1": "normal"},
+    "smoke-01": {"f1": "durable", "f2": "durable", "f3": "durable", "n1": "normal"},
+    "smoke-02": {"f1": "volatile", "n1": "high"},
     "smoke-03": {"f1": "volatile", "n1": "high", "n2": "normal"},
     "smoke-04": {"f1": "evergreen", "f2": "evergreen", "n1": "high"},
-    "smoke-07": {"f1": "durable", "n1": "normal"},
-    "smoke-08": {"f1": "volatile", "f2": "active", "f3": "active"},
+    "smoke-07": {"f1": "durable", "n1": "high"},
+    "smoke-08": {"f1": "volatile", "f2": "active", "f3": "durable"},
     "cicada-01": {"f1": "volatile", "f2": "volatile", "n1": "high"},
-    "cicada-02": {"f1": "evergreen", "f2": "durable", "f3": "volatile"},
+    "cicada-02": {"f1": "evergreen", "f2": "volatile", "f3": "volatile"},
 }
 
 

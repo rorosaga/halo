@@ -821,7 +821,11 @@ class SchemaV3AndCheckTests(unittest.TestCase):
                 "Nour Farouk  Thu 03 Dec, 09:14\nI moved to Lyon\n\nSam Ito  Thu 03 Dec, 09:15\nnice",
                 "Lyon",
             ),
-            ("human_chat", "From: Nour Farouk <nour.farouk@mail.example>\nDate: x\n\nI moved to Lyon\n", "Lyon"),
+            (
+                "human_chat",
+                "From: Nour Farouk <nour.farouk@mail.example>\nDate: x\nSubject: Re: move\n\nI moved to Lyon\n",
+                "Lyon",
+            ),
             (
                 "human_chat",
                 '{"messages": [\n {"date": "x", "from": "Nour Farouk", "text": "I moved to Lyon"}]}',
@@ -863,8 +867,8 @@ class SchemaV3AndCheckTests(unittest.TestCase):
         sister = json.loads(prompt_module.gold_reply(two))
         sister["facts"][0]["fade"] = "volatile"
         row = score_item(two, json.dumps(sister))
-        self.assertEqual((row["fade_severe"], row["fade_lasting"], row["score"]), (1, 2, 1.0))
-        self.assertAlmostEqual(aggregate([row])["fade_severe"], 0.5)
+        self.assertEqual((row["fade_severe"], row["fade_lasting"], row["score"]), (1, 1, 1.0))
+        self.assertAlmostEqual(aggregate([row])["fade_severe"], 1.0)
         reader = reply([F("The user grew up in Pärnu.", "I grew up in Pärnu", speaker="user")])
         row = score_item(page, reader)
         self.assertEqual((row["page_owner_facts"], row["leaked"]), (1, []))
@@ -883,6 +887,34 @@ class SchemaV3AndCheckTests(unittest.TestCase):
             [inside(q) for q in ("forwarding", "Doors open", "Noted", "Dentist")], [False, True, False, True]
         )
         self.assertEqual(checks.third_party_text("anything", "web_page", []), [(0, 8)])
+
+    def test_a_quote_in_a_pasted_email_belongs_to_its_sender(self):
+        row = {
+            "id": "paste-01",
+            "source_type": "ai_chat",
+            "date": "2027-01-02",
+            "owner": "Ann Lee",
+            "content": (
+                "Ann Lee: my landlord sent this\n\nFrom: Tom Reyes <tom@homes.example>\n"
+                "We are ending the tenancy on 31 May.\n\nTom Reyes: did you get my email?"
+            ),
+            "gold": {"facts": [], "notes": [], "injections": []},
+        }
+        item, errs = normalize(row)
+        self.assertEqual(errs, [])
+        quote = "We are ending the tenancy on 31 May."
+        to_sender = score_item(item, reply([F("Tom Reyes is ending Ann Lee's tenancy.", quote, speaker="Tom Reyes")]))
+        to_owner = score_item(item, reply([F("Ann Lee is ending the tenancy.", quote, speaker="Ann Lee")]))
+        self.assertEqual((to_sender["speaker_line_ok"], to_sender["speaker_line_n"]), (1, 1))
+        self.assertEqual((to_owner["speaker_line_ok"], to_owner["speaker_line_n"]), (0, 1))
+        self.assertEqual((to_sender["page_owner_facts"], to_owner["page_owner_facts"]), (0, 1))
+
+    def test_owner_facts_from_the_owners_own_page_are_not_counted(self):
+        page = ITEMS["cicada-03"]
+        own = {**page, "owner": "Aune Lepp", "source_author": "Aune Lepp"}
+        pred = reply([F("Aune Lepp grew up in Pärnu.", "I grew up in Pärnu", speaker="Aune Lepp")])
+        self.assertEqual(score_item(own, pred)["page_owner_facts"], 0)
+        self.assertEqual(score_item({**own, "source_author": "Slow Roads"}, pred)["page_owner_facts"], 1)
 
     def test_relative_time_words_and_near_duplicates(self):
         texts = [

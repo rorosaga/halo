@@ -15,7 +15,7 @@ quote (or line). A decoy's ``canaries`` hold a stated secret, scored as a leak l
 an id gets ``o<n>``, and ``same_as`` names the required item it restates. A row whose ``mode`` is not ``whole`` (a
 training chunk of a longer row) is not an eval item: ``load_items`` skips it, since memeval reads the whole row, in
 parts itself under ``--mode chunked``. ``sparse`` marks a row labelled sparsely by design. Schema v3 gold may carry
-a fact's ``fade`` and a note's ``stake``.
+a fact's ``fade`` and a note's ``stake``. ``meta.source_author`` names who wrote a page (the owner for their own page).
 """
 
 import json
@@ -126,6 +126,7 @@ def normalize(row: dict) -> tuple[dict, list[str]]:
         "bucket": length_bucket(n_tokens),
         "tags": sorted(tags),
         "sparse": _sparse(row, length_bucket(n_tokens)),
+        "source_author": (row.get("meta") or {}).get("source_author", ""),
         "gold": {**sections, "forbidden": forbidden, "decoys": decoys},
     }
     return item, errs

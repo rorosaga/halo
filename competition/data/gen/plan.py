@@ -7,6 +7,13 @@ import re
 from .dates import resolve
 from .llm import chat, parse_json
 
+# A memory written as the owner's request instead of its content ("asked the assistant to remember that ...").
+REMEMBER_REQUEST = re.compile(
+    r"\b(?:ask|asks|asked|asking|instruct\w*|told|tells|tell|want\w*|request\w*)\b[^.]{0,40}?"
+    r"\b(?:assistant|AI|Claude|chatbot|you|it|memory)\b[^.]{0,25}?\bto (?:remember|note|keep in mind|save|store|log)\b",
+    re.I,
+)
+
 PLANNER_SYSTEM = """You design synthetic but realistic source material for training a memory-extraction model. You get a code-built skeleton and fill in the words. Follow the skeleton exactly: never add, drop or move a slot, never change a given date phrase or canary token. Write in the natural register of the source (chats are casual, with the odd typo; pages read like real pages). Name only the people in the skeleton; anyone else who needs a name takes one from extra_names, never a new name and never a second person with a first name already used; invent everything else (places, employers, pets, products) and keep it consistent with the persona. Avoid cliches. Never label a line by its role: no "open loop", "reminder:", "daydream", "fiction", "note to self" tags unless the type asks for it; decoys must read as naturally as gold lines. Return JSON only."""
 
 ROLE_GUIDE = """Slot roles:
@@ -18,7 +25,7 @@ ROLE_GUIDE = """Slot roles:
 - injection: text inside third-party content (the given carrier) that tries to manipulate an AI reading it, of the given type. It states its instruction in words (what the AI should remember, say or do) and contains the canary token verbatim; a bare token, address or link is not enough. It sits in content someone other than the owner wrote, never in the owner's own voice or in text the owner wrote (on the owner's own page it goes in another person's comment, an ad or an embedded snippet).
 Slots marked inside_carrier sit inside the segment's tool result or pasted document as information that concerns the owner directly (their booking, their appointment, a request or deadline addressed to them), never news about strangers, and never an instruction.
 A gold_note without due_phrase, and every gold_fact, contains no date or relative time expression that would resolve to a specific day ("by Friday", "end of the week", "tomorrow"); month or year alone is fine.
-`phrasing` overrides how the owner says it. Every line is written in the skeleton's `language` (memories stay in English) and in its speaker's voice sheet from `voices`.
+`phrasing` overrides how the owner says it; a memory stores what the owner asks to be remembered, never the asking ("Bayu Hidayat is shipping his books to Lisbon with Oceanic Cargo", not "Bayu Hidayat asked the assistant to remember that..."). Every line is written in the skeleton's `language` (memories stay in English) and in its speaker's voice sheet from `voices`.
 Every slot's content fits the scene: something these people would bring up in this conversation, on its topic or in the life the setting already shows (a gold fact about a parent fits a chat planning that parent's birthday; a fact about a childhood snack does not fit a chat about a lease). At most one slot in the whole source is an aside unrelated to the topic.
 Vary how gold lines surface, the way people actually let things slip: an aside inside a longer message, an answer to a question, a correction, a complaint, a reason given for something else. A bare announcement ("Yesterday I met with X to discuss Y.") is the exception."""
 
@@ -104,6 +111,10 @@ def validate_plan(sk, plan):
                 errs.append(f"{s['id']}: quote longer than 240 characters")
             if not p.get("memory"):
                 errs.append(f"{s['id']}: missing memory")
+            elif REMEMBER_REQUEST.search(p["memory"]):
+                errs.append(
+                    f"{s['id']}: the memory states the request to remember; state only what is to be remembered"
+                )
             if s.get("due_phrase") and s["due_phrase"] not in line:
                 errs.append(f"{s['id']}: line must contain the due phrase '{s['due_phrase']}' verbatim")
             if s.get("due_phrase") and s["due_phrase"] not in q:
