@@ -6,7 +6,7 @@ import re
 import sys
 from pathlib import Path
 
-from .dates import anchor_date
+from .dates import anchor_date, resolve
 from .label import _prefer
 from .llm import chat, parse_json
 from .plan import REMEMBER_REQUEST
@@ -38,6 +38,8 @@ GROUND_PROMPT = """You rewrite memories so that each states only what its quote 
 - "said_by": on a web page only, the full name of the person whose own words the quote gives when the page quotes a named person; null for the page's own statements and in chats.
 Return JSON only: {"items": [{"id": "p7", "text": "...", "quote": "...", "keep": true, "said_by": null}]}, one entry per item."""
 GROUND_MODEL = ("openai", "gpt-5-mini")
+DATE_PROMPT = """Each numbered memory below states a date. You see its text, the quote it comes from, the message holding the quote, and that message's date. Decide whether the quote gives that date: written out, or as a relative day ("yesterday", "tomorrow", "tmrw", "on Saturday", "this weekend", "two weeks from today", "at the end of this year") counted from the message's date or from a date the message itself states, such as an email's Date line. If it does, return the text unchanged. If it does not (a duration such as "for about ten days", "for now", the message date put on something the quote does not date, a date taken from elsewhere in the source), rewrite the text without that date, stating only what the quote states.
+Return JSON only: {"texts": [{"i": 0, "text": "..."}]}"""
 GROUND_GROUP = 15
 # A text whose object is left unnamed: "will sign it", "after the deadline".
 DANGLING = re.compile(
@@ -68,6 +70,21 @@ DATE_IN_TEXT = (
     ),
 )
 MONTH_WORDS = frozenset(m.lower() for m in MONTHS.split("|"))
+# Month names in the five source languages (English, French, Spanish, Italian, German), by month number, as stems.
+MONTH_STEMS = {
+    1: ("jan", "janv", "ene", "gen"),
+    2: ("feb", "févr", "fevr", "febr"),
+    3: ("mar", "märz", "marz"),
+    4: ("apr", "avr", "abr"),
+    5: ("may", "mai", "mayo", "mag"),
+    6: ("jun", "juin", "giu"),
+    7: ("jul", "juil", "lug"),
+    8: ("aug", "août", "aout", "ago"),
+    9: ("sep", "set"),
+    10: ("oct", "okt", "ott"),
+    11: ("nov",),
+    12: ("dec", "déc", "dic", "dez"),
+}
 # Two notes due the same day that share at least this share of the smaller one's content words say the same thing.
 NOTE_OVERLAP = 0.5
 
@@ -307,6 +324,78 @@ def _message(content, marks, pos):
         cut = content.find("\n", hi, end)
         start, end = max(lo, start), cut if cut >= 0 else end
     return start, end
+
+
+def date_unexplained(content, it, row_date):
+    """Whether a text states a date its quote does not show by code: the build's resolver does not give it from the
+    quote, and the quote does not hold its day number beside its month (a name in one of the five languages, or a
+    number). It errs towards flagging: a right reading of a relative day the resolver lacks is confirmed by a call."""
+    quote = it["quote"].lower()
+    anchor = anchor_date(content, it["spans"][0][0], row_date)
+    for d in _dates_in(it["text"]):
+        if resolve(it["quote"], anchor) == d:
+            continue
+        has_day = re.search(rf"(?<!\d)0?{d.day}(?!\d)", quote)
+        has_month = any(re.search(rf"\b{m}", quote) for m in MONTH_STEMS[d.month]) or re.search(
+            rf"(?<!\d)0?{d.day}[/.]0?{d.month}(?!\d)|(?<!\d)0?{d.month}[/.]0?{d.day}(?!\d)", quote
+        )
+        if not (has_day and has_month):
+            return True
+    return False
+
+
+def check_dates(ledger, sk, content, gold, model):
+    """Send every fact and note text whose date its quote does not show (date_unexplained) to one call, which keeps a
+    date the quote gives and rewrites the text without one it does not. A text left empty, or with a relative time
+    word, goes to gold.optional. Returns {"dates_flagged", "dates_kept", "dates_rewritten", "dates_dropped"}."""
+    row_date = dt.date.fromisoformat(sk["date"])
+    bad = [(key, it) for key in ("facts", "notes") for it in gold[key] if date_unexplained(content, it, row_date)]
+    counts = {"dates_flagged": len(bad), "dates_kept": 0, "dates_rewritten": 0, "dates_dropped": 0}
+    if not bad:
+        return counts
+    marks = checks.headers(content, sk["source_type"], sk["owner"])
+    listing = []
+    for i, (_, it) in enumerate(bad):
+        a, b = _message(content, marks, it["spans"][0][0])
+        when = anchor_date(content, it["spans"][0][0], row_date)
+        listing.append(
+            f"{i}. text: {it['text']}\nquote: {it['quote']}\nmessage date: {when}\nmessage:\n{content[a:b]}"
+        )
+    msgs = [{"role": "system", "content": DATE_PROMPT}, {"role": "user", "content": "\n\n".join(listing)}]
+    out = parse_json(chat(ledger, *model, msgs, max_tokens=4000, temperature=0.0, purpose="date_check"))
+    got = {
+        v["i"]: v["text"].strip()
+        for v in out.get("texts") or []
+        if isinstance(v, dict) and isinstance(v.get("text"), str)
+    }
+    for i, (key, it) in enumerate(bad):
+        new = got.get(i, "")
+        if not new or _needs_rewrite({"text": new}):
+            gold[key].remove(it)
+            _to_optional(gold, it, key[:-1], "date the quote does not give")
+            counts["dates_dropped"] += 1
+        elif new == it["text"]:
+            counts["dates_kept"] += 1
+        else:
+            it["text"] = new
+            counts["dates_rewritten"] += 1
+    return counts
+
+
+def keep_agreed_on_empty(gold, n_labellers):
+    """On a row planned empty, move to gold.optional every labelled fact or note fewer than `n_labellers` labellers
+    named (found_by), so an item stands there only when they agree; support has judged every item still required.
+    Returns how many moved, or None when its labelled items carry no found_by (built before the record existed)."""
+    labelled = [(key, it) for key in ("facts", "notes") for it in gold[key] if it.get("source") == "labellers"]
+    if any("found_by" not in it for _, it in labelled):
+        return None
+    moved = 0
+    for key, it in labelled:
+        if len(set(it["found_by"]) - {"renderer", "gap"}) < n_labellers:
+            gold[key].remove(it)
+            _to_optional(gold, it, key[:-1], "planned empty: not named by every labeller")
+            moved += 1
+    return moved
 
 
 def _clipped(it):
@@ -614,7 +703,7 @@ def fold_duplicates(sk, gold):
 def apply_judge_checks(ledger, sk, content, gold, model, title):
     """Run the repairs in order and return their counts; `title` is the page title of a web page. Code first (speakers,
     speaker labels in quotes), then the ground pass (every text written from its quote), the relative-time rewrite of
-    what ground leaves, dated plans to notes, the support call and the folds."""
+    what ground leaves, the date check, dated plans to notes, the support call and the folds."""
     if author := source_author(sk, title):
         relabelled, moved, dropped = fix_page_speakers(gold, author), 0, 0
     else:
@@ -622,11 +711,13 @@ def apply_judge_checks(ledger, sk, content, gold, model, title):
     prefixes = strip_speaker_prefix(sk, content, gold)
     grounded = ground(ledger, sk, content, gold, checks.headers(content, sk["source_type"], sk["owner"]))
     rewritten, rt_dropped, converted = rewrite_texts(ledger, sk, content, gold, model)
+    dates = check_dates(ledger, sk, content, gold, model)
     made, folded = dated_plans_to_notes(sk, content, gold)
     support = check_support(ledger, sk, content, gold, model)
     return (
         grounded
         | support
+        | dates
         | {
             "speaker_prefix_cut": prefixes,
             "dated_plans_made_notes": made,

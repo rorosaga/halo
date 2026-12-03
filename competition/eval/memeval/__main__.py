@@ -23,7 +23,7 @@ from memeval.generate import write_items
 from memeval.items import load_items
 from memeval.locomo import run_locomo
 from memeval.report import format_comparison, format_report
-from memeval.runner import build_judge, load_env_file, probe_prefill, run, score_replies
+from memeval.runner import build_judge, load_env_file, probe_prefill, resolve_reply_mode, run, score_replies
 from memeval.score import across_seeds, breakdown
 
 
@@ -51,7 +51,9 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--top-p", type=float, default=1.0)
     r.add_argument("--max-tokens", type=int, default=4096)
     r.add_argument("--json-mode", action="store_true", help="send response_format=json_object")
-    r.add_argument("--mode", choices=("whole", "chunked"), default="whole", help="chunked: read long inputs in parts")
+    r.add_argument(
+        "--mode", choices=("whole", "chunked"), default="chunked", help="chunked: read long inputs in parts"
+    )
     r.add_argument("--native", choices=("memreader", "hymemory"), default=None, help="another writer's own prompt")
     r.add_argument(
         "--exact-quotes", action="store_true", help="score only predictions quoted verbatim (chunked: always)"
@@ -156,9 +158,12 @@ def main(argv=None) -> int:
             load_env_file(args.env_file)
         judge = build_judge(args)
         per_seed = {}
-        for i, path in enumerate(args.replies):
+        seeds = []
+        for path in args.replies:
             lines = Path(path).read_text(encoding="utf-8").splitlines()
-            replies = [json.loads(line) for line in lines if line.strip()]
+            seeds.append([json.loads(line) for line in lines if line.strip()])
+        mode = resolve_reply_mode([r for replies in seeds for r in replies])
+        for i, replies in enumerate(seeds):
             per_seed[replies[0].get("seed", i) if replies else i] = breakdown(
                 score_replies(
                     items, replies, exact_quotes=args.exact_quotes, judge=judge, concurrency=args.concurrency
@@ -167,6 +172,8 @@ def main(argv=None) -> int:
         report = {
             "items": args.items,
             "n_items": len(items),
+            "mode": mode,
+            "exact_quotes": args.exact_quotes or mode == "chunked",
             "across_seeds": across_seeds(per_seed),
             "per_seed": per_seed,
         }

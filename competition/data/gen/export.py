@@ -28,10 +28,7 @@ from .prompt import SCHEMA_VERSION, build_messages
 
 logger = logging.getLogger(__name__)
 
-MAX_SFT_TOKENS = 57000
-# The cut before whole long rows trained: the summary counts the whole rows above it and their tokens, to price them.
-LONG_WHOLE_TOKENS = 36000
-LONG_ROWS, LONG_TOKENS = f"whole_rows_over_{LONG_WHOLE_TOKENS}", f"whole_tokens_over_{LONG_WHOLE_TOKENS}"
+MAX_SFT_TOKENS = 36000
 
 
 def _counter(path):
@@ -165,8 +162,6 @@ def main():
                         "chunk_rows": 0,
                         "items_split_by_chunking": 0,
                         "over_sft_cap": 0,
-                        LONG_ROWS: 0,
-                        LONG_TOKENS: 0,
                         "empty_targets": 0,
                         "buckets": {},
                         "writers": {},
@@ -193,9 +188,6 @@ def main():
                         )
                     s["rows" if r["mode"] == "whole" else "chunk_rows"] += 1
                     s["over_sft_cap"] += not sft_ok
-                    if sft_ok and r["mode"] == "whole" and r["n_tokens_row"] > LONG_WHOLE_TOKENS:
-                        s[LONG_ROWS] += 1
-                        s[LONG_TOKENS] += r["n_tokens_row"]
                     s["empty_targets"] += not (r["gold"]["facts"] or r["gold"]["notes"])
                     s["buckets"][r["bucket"]] = s["buckets"].get(r["bucket"], 0) + 1
     logger.info(json.dumps({"token_count_method": how, "splits": stats}, indent=1))

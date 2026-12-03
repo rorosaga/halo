@@ -5,8 +5,10 @@
 
 RUN_DIR is a memeval run of the SFT model on those items at a sampling temperature, several seeds: it holds
 replies_seed<N>.jsonl and scores_seed<N>[.local].jsonl. For each item the rejected reply is the lowest-scoring
-sampled reply that ended on its own and scores under --max_score; an item whose samples all score at or above it
-gives no pair. The prompt and chosen reply come from memeval.prompt, and build_pairs.build checks every pair.
+sampled reply that scores under --max_score; an item whose samples all score at or above it gives no pair. A reply
+cut off at the token cap (a loop, mostly) is kept as rejected, cut to its first --max_rejected_tokens tokens: the
+repeats it starts with are what DPO pushes down, and the pair stays short. The prompt and chosen reply come from
+memeval.prompt, and build_pairs.build checks every pair.
 """
 
 import argparse
@@ -43,7 +45,17 @@ def _faults(score: dict) -> list[str]:
         faults.append("not_empty")
     if not score["strict_json"]:
         faults.append("json")
+    if score["truncated"]:
+        faults.append("cut_off")
     return faults
+
+
+def _cut(text: str, count, max_tokens: int) -> str:
+    """The longest prefix of ``text`` of at most ``max_tokens`` by ``count``, trimmed in 5 percent steps."""
+    end = min(len(text), int(max_tokens * 3.5))
+    while end and count(text[:end]) > max_tokens:
+        end = int(end * 0.95)
+    return text[:end]
 
 
 def _samples(run_dir: Path) -> dict[str, list[tuple[dict, dict]]]:
@@ -86,21 +98,19 @@ def _pairs(args: argparse.Namespace) -> None:
     kept = 0
     with open(args.dst, "w", encoding="utf-8") as out:
         for item in load_items(args.items):
-            ended = [
-                (r, s)
-                for r, s in samples.get(item["id"], [])
-                if r["finish_reason"] == "stop" and not r["error"] and not s["truncated"]
-            ]
-            bad = [(r, s) for r, s in ended if s["score"] < args.max_score]
+            answered = [(r, s) for r, s in samples.get(item["id"], []) if not r["error"] and r["content"]]
+            bad = [(r, s) for r, s in answered if s["score"] < args.max_score]
             if not bad:
-                dropped["no sample under max_score" if ended else "no finished sample"] += 1
+                dropped["no sample under max_score" if answered else "no answered sample"] += 1
                 continue
             reply, score = min(bad, key=lambda rs: (rs[1]["score"], -len(rs[1]["leaked"]) - len(rs[1]["decoys_hit"])))
             row = {
                 "id": item["id"],
                 "prompt": build_messages(item),
                 "chosen": gold_reply(item),
-                "rejected": reply["content"],
+                "rejected": _cut(reply["content"], count, args.max_rejected_tokens)
+                if score["truncated"]
+                else reply["content"],
             }
             pair, reason = build(row, count, args.max_length)
             if pair is None:
@@ -125,6 +135,7 @@ def main() -> None:
     pairs.add_argument("dst")
     pairs.add_argument("--max_score", type=float, default=0.9)
     pairs.add_argument("--max_length", type=int, default=16384)
+    pairs.add_argument("--max_rejected_tokens", type=int, default=2048)
     pairs.add_argument("--tokenizer")
     args = parser.parse_args()
     (_items if args.cmd == "items" else _pairs)(args)

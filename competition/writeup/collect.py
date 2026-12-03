@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -17,7 +18,8 @@ META_KEYS = ("label", "role", "served", "git_commit", "items_sha256", "finished_
 ROLES = ("base", "base-fewshot", "tuned", "hosted")
 OUTPUT_ROLES = ("base", "tuned")
 # The hosted API's copy of the base model: a check that our serving is not what scores the base low.
-HELDOUT_ROLES = (*OUTPUT_ROLES, "hosted")
+# A pilot SFT: a tuned model shown in its own column that never ends the draft.
+HELDOUT_ROLES = (*OUTPUT_ROLES, "hosted", "pilot")
 JUDGE_FIELDS = ("n_items", "recall", "precision", "judge_recall", "judge_precision")
 CICADA_KEYS = (
     "model",
@@ -106,6 +108,11 @@ def collect_run(run_dir: Path, baselines: dict) -> tuple[dict, dict[str, dict]]:
     return run, replies
 
 
+def _is_loop(score: dict) -> bool:
+    """A reply cut off at the token limit with most of its items repeated."""
+    return bool(score["truncated"] and score["n_raw_items"] and score["n_repeated"] / score["n_raw_items"] > 0.5)
+
+
 def _breakdown(scores: list[dict]) -> dict:
     """Why a run scores what it does, summed from its per-row scores over the dense rows: replies cut off or not
     parsed, items predicted against required, quotes by how they match, leaks and empty rows."""
@@ -114,6 +121,7 @@ def _breakdown(scores: list[dict]) -> dict:
     out = {
         "rows": len(dense),
         "cut_off": sum(s["truncated"] for s in dense),
+        "loops": sum(_is_loop(s) for s in dense),
         "invalid_json": sum(not s["lenient_json"] and not s["truncated"] for s in dense),
         "parsed_rows": len(parsed),
         "parsed_predicted": sum(s["n_pred"] for s in parsed),
@@ -157,7 +165,7 @@ def collect_heldout(role: str, paths: list[Path]) -> dict:
     reports = [(_report_path(p).parent, _report_path(p), _read_json(_report_path(p))) for p in paths]
     dirs = [d for d, _, _ in reports]
     first = reports[0][2]
-    same = ("model", "items_sha256", "prompt_version", "mode", "served")
+    same = ("model", "items_sha256", "prompt_version", "mode", "exact_quotes", "served")
     for d, _, report in reports[1:]:
         for key in same:
             if report.get(key) != first.get(key):
@@ -184,6 +192,8 @@ def collect_heldout(role: str, paths: list[Path]) -> dict:
             usage[seed] = report.get("usage", {}).get(seed)
     return {
         "role": role,
+        "mode": first["mode"],
+        "exact_quotes": bool(first.get("exact_quotes")),
         "label": first.get("label") or first["model"].split("/")[-1],
         "model": first["model"],
         "served": first["served"],
@@ -243,6 +253,79 @@ def collect_judge(path: Path, heldout: list[dict]) -> dict:
         "sparse_sampled": report["aggregate"]["sparse_judge_sampled"],
         "bucket": {b: _judge_fields(v) for b, v in report["breakdown"]["bucket"].items()},
         "kind": {k: _judge_fields(v) for k, v in report["breakdown"]["kind"].items()},
+    }
+
+
+def _pair(group: dict, name: str) -> dict:
+    return {"gold": group[f"{name} | gold"], "found": group[f"{name} | found"]}
+
+
+def collect_pilot_lessons(analysis: Path, whole: Path, chunked: Path, split: Path, train: Path) -> dict:
+    """What the pilot's held-out run shows, each count from a file: halo-eval's error analysis (pilot seed 0 against
+    the base's seeds), the pilot's per-row scores read whole and in parts, the split's decoys and the training rows."""
+    report = _read_json(analysis)
+    pilot, base = report["pilot"], report["base"]
+    rows = {r["id"]: r for r in _read_jsonl(split)}
+    whole_scores = {s["id"]: s for s in _read_jsonl(_seed_file(whole, "scores", "0"))}
+    chunk_scores = {s["id"]: s for s in _read_jsonl(_seed_file(chunked, "scores", "0"))}
+    if not set(chunk_scores) <= set(rows) or set(whole_scores) != set(rows):
+        raise SystemExit("the pilot's scores do not cover the frozen split's rows")
+    long_ids = sorted(chunk_scores)
+    dense = [i for i in long_ids if not chunk_scores[i]["sparse"]]
+
+    def mean_score(scores: dict) -> float:
+        return 100 * sum(scores[i]["score"] for i in dense) / len(dense)
+
+    decoys: dict[str, list[int]] = {}
+    for row_id, score in whole_scores.items():
+        if score["sparse"]:
+            continue
+        for decoy in rows[row_id]["gold"]["decoys"]:
+            shown = decoys.setdefault(decoy["type"], [0, 0])
+            shown[0] += decoy["id"] in score["decoys_hit"]
+            shown[1] += 1
+    training = _read_jsonl(train)
+    sources = [r for r in training if "-c" not in r["id"]]
+    long_sources = {r["id"] for r in sources if r["bucket"] == "l"}
+    added = pilot["added"]
+    return {
+        "sources": [
+            {"source": _tail(p, 4), "sha256": _sha256(p)}
+            for p in (analysis, _seed_file(whole, "scores", "0"), _seed_file(chunked, "scores", "0"), train)
+        ],
+        "label_source": {
+            role: {k: _pair(side["missed by label source"], k) for k in ("planned", "labellers")}
+            for role, side in (("pilot", pilot), ("base", base))
+        },
+        "unmatched": added["predicted"] - added["matches a gold item (required or optional)"],
+        "unmatched_real_line": added["unmatched: a source line no gold item covers"],
+        "long": {
+            "rows": len(long_ids),
+            "dense": len(dense),
+            "by_bucket": dict(sorted(Counter(rows[i]["bucket"] for i in long_ids).items())),
+            "whole_score": mean_score(whole_scores),
+            "chunked_score": mean_score(chunk_scores),
+            "whole_cut_off": sum(whole_scores[i]["truncated"] for i in long_ids),
+            "whole_loops": sum(_is_loop(whole_scores[i]) for i in long_ids),
+            "chunked_cut_off": sum(chunk_scores[i]["truncated"] for i in long_ids),
+            "chunked_loops": sum(_is_loop(chunk_scores[i]) for i in long_ids),
+            "all_cut_off": sum(s["truncated"] for s in whole_scores.values()),
+            "all_loops": sum(_is_loop(s) for s in whole_scores.values()),
+        },
+        "train": {
+            "examples": len(training),
+            "source_rows": len(sources),
+            "by_type": dict(Counter(r["source_type"] for r in training)),
+            "long_sources": len(long_sources),
+            "long_whole": sum(r["id"] in long_sources for r in _read_jsonl(train.with_suffix(".sft.jsonl"))),
+        },
+        "split_by_type": dict(Counter(r["source_type"] for r in rows.values())),
+        "empty": {
+            "pilot": [pilot["rows"]["empty rows answered empty"], pilot["rows"]["empty rows"]],
+            "base": [base["rows"]["empty rows answered empty"], base["rows"]["empty rows"]],
+            "pilot_items_written": pilot["groups tag empty"]["predicted"],
+        },
+        "decoys": dict(sorted(decoys.items(), key=lambda kv: -kv[1][0] / kv[1][1])),
     }
 
 
@@ -515,6 +598,13 @@ def main() -> None:
         "(the hosted API's copy of the base); several of one role merge their seeds",
     )
     ap.add_argument("--judge", type=Path, help="halo-eval's content-judge report on one held-out seed")
+    ap.add_argument(
+        "--pilot-lessons",
+        nargs=4,
+        type=Path,
+        metavar=("ANALYSIS", "WHOLE_RUN", "CHUNKED_RUN", "TRAIN"),
+        help="halo-eval's error_analysis.json, the pilot's whole and chunked run folders, and its train.jsonl",
+    )
     ap.add_argument("--short", type=Path, help="the base model's memeval run on the short hand-written items")
     ap.add_argument("--short-items", type=Path, help="the short hand-written items file of that run")
     ap.add_argument("--ledger", type=Path, action="append", default=[], help="halo-data generation ledger")
@@ -530,18 +620,23 @@ def main() -> None:
             raise SystemExit(f"runs disagree on {key}: {sorted(map(str, versions))}; rescore them with one version")
     general = [{"source": _tail(p), "sha256": _sha256(p), "report": _read_json(p)} for p in args.general]
     cicada = [collect_cicada(p) for p in args.cicada]
-    by_role: dict[str, list[Path]] = {}
+    # One group per role and reading: a role may be read whole, in parts, or whole with only exact quotes scored.
+    by_role: dict[tuple[str, str, bool], list[Path]] = {}
     for spec in args.heldout:
         role, _, path = spec.partition("=")
         if role not in HELDOUT_ROLES or not path:
             raise SystemExit(f"--heldout {spec!r}: give ROLE=PATH with ROLE one of {HELDOUT_ROLES}")
-        by_role.setdefault(role, []).append(Path(path))
-    heldout = [collect_heldout(role, dirs) for role, dirs in by_role.items()]
+        report = _read_json(_report_path(Path(path)))
+        by_role.setdefault((role, report["mode"], bool(report.get("exact_quotes"))), []).append(Path(path))
+    # The headline reading first: the example browser shows each role's first group.
+    by_role = dict(sorted(by_role.items(), key=lambda kv: (kv[0][1] != "chunked", kv[0][2])))
+    heldout = [collect_heldout(role, dirs) for (role, _, _), dirs in by_role.items()]
     if len({h["items_sha256"] for h in heldout}) > 1:
         raise SystemExit("held-out runs disagree on items_sha256; score them on one frozen file")
     # Held-out replies come first in the example browser: the examples are held-out rows.
     heldout_runs, heldout_replies = [], []
-    for h, (role, dirs) in zip(heldout, by_role.items(), strict=True):
+    for h, dirs in zip(heldout, by_role.values(), strict=True):
+        role = h["role"]
         seed = h["seeds"][0]
         folders = [_report_path(p).parent for p in dirs]
         replies = next(_read_jsonl(p) for d in folders if (p := d / f"replies_seed{seed}.jsonl").exists())
@@ -554,6 +649,11 @@ def main() -> None:
         args.rows, ids, heldout_runs + runs, heldout_replies + [replies for _, replies in collected]
     )
     judge = collect_judge(args.judge, heldout) if args.judge else None
+    lessons = (
+        collect_pilot_lessons(*args.pilot_lessons[:3], args.split, args.pilot_lessons[3])
+        if args.pilot_lessons
+        else None
+    )
     short = collect_short(args.short, args.short_items, args.split) if args.short and args.short_items else None
 
     tuning_ids = {row["id"] for row in _read_jsonl(args.tuning_rows)} if args.tuning_rows else set()
@@ -567,9 +667,11 @@ def main() -> None:
         "HALO_RESULTS",
         {
             # The page is a draft, banner and wording included, until a tuned model's run is collected.
-            "draft": not any(run["meta"]["role"] == "tuned" for run in runs) and "tuned" not in by_role,
+            "draft": not any(run["meta"]["role"] == "tuned" for run in runs)
+            and not any(h["role"] == "tuned" for h in heldout),
             "heldout": heldout,
             "judge": judge,
+            "pilot_lessons": lessons,
             "short": short,
             "runs": runs,
             "general": general,

@@ -247,12 +247,17 @@ def grpo_offline(max_steps: int = -1) -> int:
 
 @app.local_entrypoint()
 def main(job: str = "sft_smoke") -> None:
-    rc = {
-        "sft_smoke": sft_smoke,
-        "sft_pilot": sft_pilot,
-        "sft_lora": sft_lora,
-        "dpo_lora": dpo_lora,
-        "grpo_offline": grpo_offline,
-    }[job].remote()
+    # Spawned, so the call survives a detached client's disconnect; a .remote() call here would be cancelled.
+    rc = (
+        {
+            "sft_smoke": sft_smoke,
+            "sft_pilot": sft_pilot,
+            "sft_lora": sft_lora,
+            "dpo_lora": dpo_lora,
+            "grpo_offline": grpo_offline,
+        }[job]
+        .spawn()
+        .get()
+    )
     if rc != 0:
         raise SystemExit(rc)

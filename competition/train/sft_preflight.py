@@ -44,6 +44,9 @@ def main():
     ap.add_argument("export_dir")
     ap.add_argument("--split", default="train")
     ap.add_argument("--eval_rows", type=int, default=40)
+    ap.add_argument(
+        "--max_whole_tokens", type=int, help="leave out whole rows longer than this, as sft_dataset.py does"
+    )
     args = ap.parse_args()
     cfg = CONFIG.read_text()
     max_length = _config_value(cfg, "max_length", int)
@@ -62,6 +65,10 @@ def main():
     with open(d / f"{args.split}.sft.jsonl", encoding="utf-8") as fh:
         for line in fh:
             r = json.loads(line)
+            if args.max_whole_tokens and r["id"] in tokens:
+                n_tokens, mode, _ = tokens[r["id"]]
+                if mode == "whole" and n_tokens > args.max_whole_tokens:
+                    continue
             rows.append(r)
             if sorted(r) != ["id", "prompt"]:
                 errors.append(f"{r.get('id')}: columns {sorted(r)}")

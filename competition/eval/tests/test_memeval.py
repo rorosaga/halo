@@ -13,6 +13,8 @@ sys.path.insert(0, str(ROOT))
 
 from memeval import audit, checks, locomo, native, pools  # noqa: E402
 from memeval import prompt as prompt_module  # noqa: E402
+from memeval.__main__ import _parser as memeval_parser  # noqa: E402
+from memeval.__main__ import main as memeval_main  # noqa: E402
 from memeval.chunked import part_bounds  # noqa: E402
 from memeval.client import ChatClient  # noqa: E402
 from memeval.generate import build_item, write_items  # noqa: E402
@@ -599,6 +601,40 @@ class ChunkedTests(unittest.TestCase):
         )
         loose, exact = score_item(item, content), score_item(item, content, exact_quotes=True)
         self.assertEqual((loose["n_pred"], exact["n_pred"]), (2, 1))
+
+    def test_score_names_the_reading_mode_and_refuses_a_mix(self):
+        whole = {"id": "smoke-01", "seed": 0, "content": PERFECT_01}
+        chunked = {**whole, "seed": 1, "parts": [{"part": 1, "content": PERFECT_01}]}
+        with tempfile.TemporaryDirectory() as tmp:
+
+            def score(*rows):
+                paths = []
+                for i, row in enumerate(rows):
+                    paths.append(Path(tmp, f"r{i}.jsonl"))
+                    paths[-1].write_text(json.dumps(row) + "\n")
+                out = Path(tmp, "report.json")
+                with mock.patch("sys.stdout"):
+                    memeval_main(
+                        [
+                            "score",
+                            "--items",
+                            str(ROOT / "items" / "smoke.jsonl"),
+                            "--replies",
+                            *map(str, paths),
+                            "--out",
+                            str(out),
+                        ]
+                    )
+                return json.loads(out.read_text())
+
+            self.assertEqual((score(whole)["mode"], score(whole)["exact_quotes"]), ("whole", False))
+            self.assertEqual((score(chunked)["mode"], score(chunked)["exact_quotes"]), ("chunked", True))
+            with self.assertRaisesRegex(ValueError, "mix whole and chunked"):
+                score(whole, chunked)
+
+    def test_run_reads_in_parts_by_default(self):
+        args = memeval_parser().parse_args(["run", "--items", "x.jsonl", "--model", "m", "--out", "o"])
+        self.assertEqual(args.mode, "chunked")
 
 
 _LOCOMO_SAMPLE = {  # invented, in LoCoMo's layout

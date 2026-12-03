@@ -340,36 +340,24 @@ class ExportCutTests(unittest.TestCase):
             got, {"hc-w0": "deepseek-v4.1-flash", "hc-w1": "deepseek-v4.1-flash", "hc-w2": "gpt-4.1-mini"}
         )
 
-    def test_a_long_whole_row_trains_beside_its_chunks_is_counted_and_one_over_the_cap_leaves(self):
+    def test_a_whole_row_over_the_cut_leaves_the_sft_file_and_its_chunks_stay(self):
         paragraph = "The assistant explains the sorting step once more, with an example. " * 6 + "\n\n"
-
-        def text(tokens):  # tokens at 3.5 characters per token, the export's fallback count
-            return paragraph * (tokens * 7 // 2 // len(paragraph))
-
+        long_text = paragraph * (40000 * 4 // len(paragraph))  # about 45k tokens at 3.5 characters per token
         with tempfile.TemporaryDirectory() as tmp:
             rows = Path(tmp) / "rows.jsonl"
             rows.write_text(
-                "".join(
-                    json.dumps(self._row(rid, content)) + "\n"
-                    for rid, content in (("hc-long", text(45000)), ("hc-huge", text(65000)), ("hc-short", paragraph))
-                )
+                json.dumps(self._row("hc-long", long_text))
+                + "\n"
+                + json.dumps(self._row("hc-short", paragraph))
+                + "\n"
             )
-            with (
-                mock.patch.object(sys, "argv", ["export", "--rows", str(rows), "--out-dir", tmp]),
-                self.assertLogs(export.logger) as logs,
-            ):
+            with mock.patch.object(sys, "argv", ["export", "--rows", str(rows), "--out-dir", tmp]):
                 export.main()
             sft_ids = [
                 json.loads(line)["id"] for f in Path(tmp).glob("*.sft.jsonl") for line in f.read_text().splitlines()
             ]
         self.assertIn("hc-short", sft_ids)
-        self.assertIn("hc-long", sft_ids)
-        self.assertNotIn("hc-huge", sft_ids)
-        self.assertTrue(any(i.startswith("hc-long-c") for i in sft_ids))
-        self.assertTrue(any(i.startswith("hc-huge-c") for i in sft_ids))
-        split = next(iter(json.loads(logs.records[-1].getMessage())["splits"].values()))
-        self.assertEqual(split[export.LONG_ROWS], 1)
-        self.assertGreater(split[export.LONG_TOKENS], export.LONG_WHOLE_TOKENS)
+        self.assertNotIn("hc-long", sft_ids)
         self.assertTrue(any(i.startswith("hc-long-c") for i in sft_ids))
 
 
@@ -517,8 +505,9 @@ class SegmentRetryTests(unittest.TestCase):
     SEG = {"index": 0}
     PLAN = {"segment_outlines": ["talk"], "slots": {"g1": {"line": "I moved", "memory": "Ana moved"}}}
 
-    def run_segment(self, slots, findings):
+    def run_segment(self, slots, findings, n_segments=1):
         sk = {
+            "n_segments": n_segments,
             "slots": slots,
             "persona": {"name": "Ana Ruiz"},
             "others": [],
@@ -531,7 +520,10 @@ class SegmentRetryTests(unittest.TestCase):
             mock.patch.object(build, "render_segment", return_value=(units, 0, [])) as render,
             mock.patch.object(build, "check_segment", side_effect=findings),
         ):
-            out = build._render_checked(None, sk, self.PLAN, self.SEG, seg_units, ("p", "m"), ("p", "m"), True)
+            try:
+                out = build._render_checked(None, sk, self.PLAN, self.SEG, seg_units, ("p", "m"), ("p", "m"), True)
+            finally:
+                self.fixes = [c.kwargs["fix"] for c in render.call_args_list]
         return out, seg_units, render.call_count
 
     @staticmethod
@@ -557,6 +549,82 @@ class SegmentRetryTests(unittest.TestCase):
         self.assertEqual((stats["tries"], len(stats["stitched"]), n, list(seg_units)), (3, 1, 3, [0]))
         (added, stats), seg_units, n = self.run_segment(gold, [self.found("unprompted"), self.found()])
         self.assertEqual((stats["tries"], stats["stitched"], n), (2, [], 2))
+
+    def test_a_long_row_gives_a_failing_segment_fresh_rounds_before_the_row_fails(self):
+        gold = [{"id": "g1", "role": "gold_fact", "segment": 0}]
+        long_sk = {"n_segments": build.RESCUE_MIN_SEGMENTS + 1}
+        (added, stats), seg_units, n = self.run_segment(
+            gold, [self.found("missing")] * build.SEGMENT_TRIES + [self.found()], **long_sk
+        )
+        self.assertEqual((stats["tries"], stats["rounds"], n, list(seg_units)), (4, 2, 4, [0]))
+        self.assertEqual(self.fixes[build.SEGMENT_TRIES], "")  # the fresh round carries no findings over
+        self.assertTrue(self.fixes[1])
+        tries = build.SEGMENT_TRIES * (1 + build.RESCUE_ROUNDS)
+        with self.assertRaisesRegex(ValueError, f"failed {tries} times"):
+            self.run_segment(gold, [self.found("missing")] * tries, **long_sk)
+        with self.assertRaisesRegex(ValueError, f"failed {build.SEGMENT_TRIES} times"):
+            self.run_segment(gold, [self.found("missing")] * build.SEGMENT_TRIES, n_segments=build.RESCUE_MIN_SEGMENTS)
+
+
+class StandInTests(unittest.TestCase):
+    def test_a_stand_in_takes_every_deepseek_stage_and_no_other_model(self):
+        self.assertEqual(build.hosted(build.VERIFIER, "gpt5mini"), ("openai", "gpt-5-mini"))
+        self.assertEqual(build.hosted(build.LABELLERS[0], "gpt41mini"), ("openai", "gpt-4.1-mini"))
+        self.assertEqual(build.hosted(build.LABELLERS[1], "gpt41mini"), build.LABELLERS[1])
+        self.assertEqual(export.writer_of({"meta": {"renderer": "gpt-4.1-mini"}}), "gpt-4.1-mini")
+
+
+class SeedFilterTests(unittest.TestCase):
+    def test_a_planned_empty_seed_keeps_its_own_bucket_under_a_mix(self):
+        mix = {"l": 1}
+        seeds = range(1, 300)
+        empty = [s for s in seeds if skeleton.build_skeleton(s)["empty"]]
+        self.assertTrue(empty)
+        self.assertEqual({build.forced_bucket(s, mix) for s in empty}, {None})
+        self.assertEqual({build.forced_bucket(s, mix) for s in seeds if s not in empty}, {"l"})
+
+    def test_the_filters_start_only_planned_empty_seeds_or_seeds_with_a_named_decoy(self):
+        kinds = ("hypothetical or daydream", "assistant suggestion the owner rejects")
+        for extra, ok in (
+            (["--planned-empty"], lambda sk: sk["empty"]),
+            (["--decoy-kinds", "|".join(kinds)], lambda sk: any(x.get("type") in kinds for x in sk["slots"])),
+        ):
+            started = []
+
+            def stub(ledger, seed, held, log, renderers, host, free, bucket, full, started=started):
+                started.append(seed)
+                return {"id": seed}
+
+            with tempfile.TemporaryDirectory() as tmp:
+                argv = ["x", "--n", "200", "--keep", "8", "--hosts", "openrouter:2", "--out", f"{tmp}/r.jsonl", *extra]
+                with mock.patch.object(sys, "argv", argv), mock.patch.object(build, "build_item", stub):
+                    build.main()
+            self.assertEqual(len(started), 8)
+            self.assertTrue(all(ok(skeleton.build_skeleton(s)) for s in started), extra)
+
+
+class LabelProvenanceTests(unittest.TestCase):
+    def test_each_labelled_item_records_which_labellers_named_it(self):
+        def item(a, b, text):
+            return {
+                "type": "fact",
+                "text": text,
+                "quote": "q",
+                "spans": [[a, b]],
+                "speaker": "Ana",
+                "kind": "fact",
+                "due": None,
+            }
+
+        found = {"m1": [item(0, 10, "A"), item(20, 30, "B")], "m2": [item(1, 10, "A again")]}
+        sk = {"source_type": "human_chat", "date": "2026-01-01", "owner": "Ana"}
+        gold = {"facts": [], "notes": [], "decoys": [], "injections": []}
+        with (
+            mock.patch.object(label, "extract", side_effect=lambda ledger, s, c, p, m: (found[m], 0, "")),
+            mock.patch.object(label, "verify", side_effect=lambda ledger, s, c, cands, v: ["keep"] * len(cands)),
+        ):
+            label.complete(None, sk, "x" * 40, gold, [("p", "m1"), ("p", "m2")], ("p", "v"), find_missed=False)
+        self.assertEqual({g["text"]: g["found_by"] for g in gold["facts"]}, {"A": ["m1", "m2"], "B": ["m1"]})
 
 
 class SchemaThreeTests(unittest.TestCase):
@@ -867,6 +935,45 @@ class ReclassifyTests(unittest.TestCase):
         self.assertEqual((checked.call_count, judged.call_count), (2, 2))
         self.assertEqual(out["a"]["meta"]["judge_checks"]["grounded"], 2)
         self.assertEqual(out["b"]["meta"]["judge_checks"]["second_judge_prompt"], current)
+
+    def test_a_grounded_training_row_takes_only_the_late_checks_and_its_prompt_follows(self):
+        content = "User: I prefer hard suitcases, for about ten days."
+        quote = "I prefer hard suitcases, for about ten days"
+        fact = {
+            "id": "g8",
+            "quote": quote,
+            "text": "Ana Ruiz prefers hard suitcases to 2026-11-11.",
+            "source": "planned",
+            "speaker": "Ana Ruiz",
+            "kind": "preference",
+            "fade": "stable",
+            "spans": [[6, 6 + len(quote)]],
+        }
+        row = {
+            "id": "t",
+            "content": content,
+            "source_type": "ai_chat",
+            "date": "2026-11-02",
+            "owner": "Ana Ruiz",
+            "gold": {"facts": [fact], "notes": [], "decoys": [], "injections": []},
+            "meta": {"held_out": False, "planned_empty": False, "judge_checks": {"grounded": 1}},
+        }
+        reply = {"texts": [{"i": 0, "text": "Ana Ruiz prefers hard suitcases."}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(f"{tmp}/in.jsonl").write_text(json.dumps(row) + "\n")
+            argv = ["x", "--rows", f"{tmp}/in.jsonl", "--out", f"{tmp}/out.jsonl", "--workers", "1"]
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(reclassify, "apply_judge_checks") as checked,
+                mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)),
+            ):
+                reclassify.main()
+            out = json.loads(Path(f"{tmp}/out.jsonl").read_text())
+        checked.assert_not_called()
+        self.assertEqual(out["gold"]["facts"][0]["text"], "Ana Ruiz prefers hard suitcases.")
+        self.assertEqual(out["meta"]["judge_checks"]["dates_rewritten"], 1)
+        self.assertIn("Ana Ruiz prefers hard suitcases.", out["prompt"][-1]["content"])
+        self.assertNotIn("2026-11-11", out["prompt"][-1]["content"])
 
 
 class RepeatTests(unittest.TestCase):
@@ -1271,6 +1378,100 @@ class JudgeCheckTests(unittest.TestCase):
         self.assertEqual([g["id"] for g in gold["facts"]], ["g1"])
         self.assertEqual(gold["notes"], [])
         self.assertEqual({o["dropped_by"] for o in gold["optional"]}, {"sparse row: planned items only"})
+
+    def test_a_planned_empty_row_keeps_only_what_both_labellers_named(self):
+        gold = {
+            "facts": [
+                {
+                    "id": "a",
+                    "quote": "a",
+                    "text": "x",
+                    "source": "labellers",
+                    "found_by": ["m1", "m2"],
+                    "spans": [[0, 1]],
+                },
+                {
+                    "id": "b",
+                    "quote": "b",
+                    "text": "y",
+                    "source": "labellers",
+                    "found_by": ["m1", "renderer"],
+                    "spans": [[2, 3]],
+                },
+            ],
+            "notes": [
+                {"id": "c", "quote": "c", "text": "z", "source": "labellers", "found_by": ["gap"], "spans": [[4, 5]]}
+            ],
+        }
+        self.assertEqual(judge_checks.keep_agreed_on_empty(gold, 2), 2)
+        self.assertEqual([g["id"] for g in gold["facts"]], ["a"])
+        self.assertEqual(gold["notes"], [])
+        old = {
+            "facts": [{"id": "a", "quote": "a", "text": "x", "source": "labellers", "spans": [[0, 1]]}],
+            "notes": [],
+        }
+        self.assertIsNone(judge_checks.keep_agreed_on_empty(old, 2))
+        self.assertEqual(len(old["facts"]), 1)
+
+    def test_a_date_the_quote_does_not_give_is_sent_to_the_call_and_a_given_one_is_not(self):
+        content = "User: I prefer hard suitcases, for about ten days. The fair is on 14 March 2026. See you tomorrow."
+        sk = {"source_type": "ai_chat", "date": "2026-03-01", "owner": "Ana Ruiz"}
+
+        def item(iid, quote, text):
+            start = content.index(quote)
+            return {
+                "id": iid,
+                "quote": quote,
+                "text": text,
+                "source": "labellers",
+                "spans": [[start, start + len(quote)]],
+            }
+
+        gold = {
+            "facts": [
+                item(
+                    "dur",
+                    "I prefer hard suitcases, for about ten days",
+                    "Ana Ruiz prefers hard suitcases to 2026-03-10.",
+                ),
+                item("day", "The fair is on 14 March 2026", "The fair is on 2026-03-14."),
+                item("rel", "See you tomorrow", "Ana Ruiz meets them on 2026-03-02."),
+                item("bad", "See you tomorrow", "Ana Ruiz meets them on 2026-03-09."),
+            ],
+            "notes": [],
+        }
+        reply = {"texts": [{"i": 0, "text": "Ana Ruiz prefers hard suitcases."}, {"i": 1, "text": ""}]}
+        with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)) as call:
+            got = judge_checks.check_dates(None, sk, content, gold, ("m", "x"))
+        sent = call.call_args[0][3][1]["content"]
+        self.assertIn("2026-03-10", sent)
+        self.assertIn("2026-03-09", sent)
+        self.assertNotIn("2026-03-14", sent)
+        self.assertEqual(got, {"dates_flagged": 2, "dates_kept": 0, "dates_rewritten": 1, "dates_dropped": 1})
+        self.assertEqual([g["id"] for g in gold["facts"]], ["dur", "day", "rel"])
+        self.assertEqual(gold["facts"][0]["text"], "Ana Ruiz prefers hard suitcases.")
+        self.assertEqual(gold["optional"][0]["dropped_by"], "date the quote does not give")
+
+    def test_a_date_the_call_confirms_is_kept_as_it_was(self):
+        content = "User: we leave this weekend."
+        sk = {"source_type": "ai_chat", "date": "2026-03-02", "owner": "Ana Ruiz"}
+        gold = {
+            "facts": [
+                {
+                    "id": "w",
+                    "quote": "we leave this weekend",
+                    "text": "Ana Ruiz leaves on 2026-03-07.",
+                    "source": "labellers",
+                    "spans": [[6, 27]],
+                }
+            ],
+            "notes": [],
+        }
+        reply = {"texts": [{"i": 0, "text": "Ana Ruiz leaves on 2026-03-07."}]}
+        with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)):
+            got = judge_checks.check_dates(None, sk, content, gold, ("m", "x"))
+        self.assertEqual((got["dates_flagged"], got["dates_kept"]), (1, 1))
+        self.assertEqual(gold["facts"][0]["text"], "Ana Ruiz leaves on 2026-03-07.")
 
     def test_a_note_with_no_date_and_no_stake_goes_to_optional(self):
         gold = {

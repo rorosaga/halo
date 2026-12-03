@@ -234,7 +234,7 @@ def complete(ledger, sk, content, gold, labellers, verifier, reported=(), find_m
         "decoy": [s for d in gold["decoys"] for s in d["spans"]],
         "injection": [s for i in gold["injections"] for s in i["spans"]],
     }
-    runs, stats = [], []
+    runs, stats = [], []  # runs: (labeller model, its items beyond the plan)
     for provider, model in labellers:
         try:
             items, invalid, dumped = extract(ledger, sk, content, provider, model)
@@ -261,7 +261,7 @@ def complete(ledger, sk, content, gold, labellers, verifier, reported=(), find_m
                 "canary_leaks": [i["id"] for i in gold["injections"] if i["canary"] in dumped],
             }
         )
-        runs.append(extras)
+        runs.append((model, extras))
     off_limits = [s for _, s in planned] + negatives["decoy"] + negatives["injection"]
     from_renderer = [
         {
@@ -277,9 +277,12 @@ def complete(ledger, sk, content, gold, labellers, verifier, reported=(), find_m
         if not _hits(r, off_limits)
     ]
     candidates = []
-    for it in [it for run in runs for it in run] + from_renderer:
+    for it in [it for _, run in runs for it in run] + from_renderer:
         if not any(_hits(it, c["spans"]) for c in candidates):
             candidates.append(it)
+    for c in candidates:  # provenance only: which labellers (and the renderer's report) named the item
+        c["found_by"] = [m for m, run in runs if any(_hits(it, c["spans"]) for it in run)]
+        c["found_by"] += ["renderer"] * any(_hits(r, c["spans"]) for r in from_renderer)
     n_renderer_new = sum(1 for c in candidates if any(c is r for r in from_renderer))
     planned_items = [dict(g, type="fact" if "kind" in g else "note") for g in gold["facts"] + gold["notes"]]
     verdicts = verify(ledger, sk, content, planned_items + candidates, verifier)
@@ -310,6 +313,8 @@ def complete(ledger, sk, content, gold, labellers, verifier, reported=(), find_m
     except ValueError as e:  # truncated or unparseable: the row keeps what the labellers found
         gaps = []
         stats.append({"gap_failed": str(e)[:120]})
+    for g in gaps:
+        g["found_by"] = ["gap"]
     if gaps:
         gap_v = verify(ledger, sk, content, gaps, verifier)
         promoted += [c for c, v in zip(gaps, gap_v, strict=True) if v == "keep"]
@@ -319,6 +324,7 @@ def complete(ledger, sk, content, gold, labellers, verifier, reported=(), find_m
         )
     for n, it in enumerate(promoted, start=1):
         g = {"id": f"p{n}", "text": it["text"], "quote": it["quote"], "spans": it["spans"], "source": "labellers"}
+        g["found_by"] = it.get("found_by", [])
         if it["type"] == "fact":
             g.update(speaker=it["speaker"] or "", kind=it["kind"] if it["kind"] in FACT_KINDS else "fact")
             gold["facts"].append(g)
@@ -342,6 +348,7 @@ def complete(ledger, sk, content, gold, labellers, verifier, reported=(), find_m
             "spans": o["spans"],
             "type": o["type"],
             "source": o.get("source", "labellers"),
+            **({"found_by": o["found_by"]} if "found_by" in o else {}),
         }
         for o in optional
     ]

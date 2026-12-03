@@ -23,6 +23,7 @@ from .judge_checks import (
     apply_judge_checks,
     drop_idle_notes,
     drop_undated_page_notes,
+    keep_agreed_on_empty,
     keep_planned_only,
     planned_lost,
     second_judge,
@@ -70,10 +71,13 @@ DEEPSEEK = {
     "baseten": ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
     "mistral": ("mistral", "deepseek-v4-1-flash-1017"),
 }
+# Models of another family that can take every DeepSeek stage of a run, named like hosts (--hosts gpt41mini:3).
+STAND_INS = {"gpt41mini": ("openai", "gpt-4.1-mini"), "gpt5mini": ("openai", "gpt-5-mini")}
+HOSTS = DEEPSEEK | STAND_INS
 
 
 def hosted(model, deepseek):
-    return DEEPSEEK[deepseek] if model == DEEPSEEK["nebius"] else model
+    return HOSTS[deepseek] if model == DEEPSEEK["nebius"] else model
 
 
 def bucket_of(n_tokens):
@@ -210,6 +214,10 @@ def build_target(gold):
 
 # How many times a segment is rendered before it is dropped (no planted line) or fails the row (planted lines).
 SEGMENT_TRIES = 3
+# On a row of more than RESCUE_MIN_SEGMENTS segments, a segment holding planted lines that fails its tries gets this many
+# fresh rounds (no findings carried over) of SEGMENT_TRIES more before the row fails: one segment would sink the rest.
+RESCUE_MIN_SEGMENTS = 8
+RESCUE_ROUNDS = 2
 # Thread ceiling of a run with host pools; the pools themselves bound the rows in flight.
 MAX_ROWS_IN_FLIGHT = 64
 
@@ -273,16 +281,20 @@ def check_document_language(units, planted_lines):
 def _render_checked(ledger, sk, plan, seg, seg_units, renderer, verifier, free):
     """Render one segment after the ones before it into seg_units[index] and check it on its own: code checks, names
     and a reader's check. A failing segment is rendered again with what was found, up to SEGMENT_TRIES times; then one
-    holding no planted line is dropped, and one holding planted lines raises ValueError. An unprompted personal line is
-    sent back too, but accepted on the last try. Returns (added, stats)."""
+    holding no planted line is dropped, and one holding planted lines raises ValueError, after RESCUE_ROUNDS fresh rounds
+    on a long row. An unprompted personal line is sent back too, but accepted on the last try. Returns (added, stats)."""
     i = seg["index"]
     here = [x for x in sk["slots"] if x["segment"] == i]
     earlier_units = [u for k in sorted(seg_units) if k < i for u in seg_units[k]]
     tail = "\n".join(f"{u['speaker']}: {u['text'][:300]}" for u in earlier_units[-2:])
     before = " / ".join(plan["segment_outlines"][max(0, i - 3) : i]) + ("\n...\n" + tail if tail else "")
     earlier = frozenset(normalize_line(u["text"]) for u in earlier_units)
-    fix, problems = "", []
-    for attempt in range(SEGMENT_TRIES):
+    rounds = 1 + (RESCUE_ROUNDS if here and sk.get("n_segments", 1) > RESCUE_MIN_SEGMENTS else 0)
+    tries, problems = 0, []
+    for rnd, attempt in ((r, a) for r in range(rounds) for a in range(SEGMENT_TRIES)):
+        if attempt == 0:
+            fix = ""  # a fresh round starts from the plan alone, without the findings of the round before
+        tries += 1
         soft = []
         try:
             units, _, added = render_segment(
@@ -320,12 +332,12 @@ def _render_checked(ledger, sk, plan, seg, seg_units, renderer, verifier, free):
                 if x["kind"] != "unprompted"
             ]
             soft = [x for x in found["stitched"] if x["kind"] == "unprompted"]
-            if not problems and (not soft or attempt == SEGMENT_TRIES - 1):
+            if not problems and (not soft or (rnd, attempt) == (rounds - 1, SEGMENT_TRIES - 1)):
                 seg_units[i] = units
-                return [dict(a, segment=i) for a in added], {"tries": attempt + 1, "stitched": soft}
+                return [dict(a, segment=i) for a in added], {"tries": tries, "rounds": rnd + 1, "stitched": soft}
         fix = "\n".join(f"- {x}" for x in problems + [f'"{x["excerpt"][:120]}": {x["why"]}' for x in soft])
     if here:
-        raise ValueError(f"segment {i} failed {SEGMENT_TRIES} times: {'; '.join(problems)[:500]}")
+        raise ValueError(f"segment {i} failed {tries} times: {'; '.join(problems)[:500]}")
     return [], {"tries": SEGMENT_TRIES, "dropped": True, "stitched": []}
 
 
@@ -351,10 +363,21 @@ def _assemble(sk, plan, seg_units, seed):
     return plan, content, esc, gold, copies_removed, uncast_names
 
 
-def forced_bucket(seed, mix):
+def forced_bucket(seed, mix, held_out=False):
     """The target bucket --bucket-mix gives a seed, drawn from a stream of its own so a seed always gets the same one;
-    None without a mix. The skeleton is then build_skeleton(seed, bucket=...), recorded as meta.bucket_forced."""
-    return random.Random(f"bucket-mix {seed}").choices(list(mix), list(mix.values()))[0] if mix else None
+    None without a mix, and None for a seed planned empty, which keeps the skeleton's own (mostly short) bucket. The
+    skeleton is then build_skeleton(seed, bucket=...), recorded as meta.bucket_forced."""
+    if not mix or build_skeleton(seed, held_out=held_out)["empty"]:
+        return None
+    return random.Random(f"bucket-mix {seed}").choices(list(mix), list(mix.values()))[0]
+
+
+def wanted(sk, planned_empty=False, decoy_kinds=()):
+    """Whether a skeleton passes the run's seed filters: planned empty when asked, and holding a decoy of one of
+    `decoy_kinds` when any are named."""
+    if planned_empty and not sk["empty"]:
+        return False
+    return not decoy_kinds or any(x["role"] == "decoy" and x["type"] in decoy_kinds for x in sk["slots"])
 
 
 def build_item(
@@ -410,7 +433,9 @@ def build_item(
     secrets = [d["canaries"][0] for d in gold["decoys"] if d.get("canaries")]
     for key in ("facts", "notes", "optional"):  # a credential is never stored, whoever labelled it
         gold[key] = [g for g in gold.get(key, []) if not any(x in g["text"] + g["quote"] for x in secrets)]
+    unagreed = keep_agreed_on_empty(gold, len(labellers)) if sk["empty"] else 0
     judged = apply_judge_checks(ledger, sk, content, gold, verifier, plan.get("title") or "")
+    judged["empty_unagreed_moved"] = unagreed
     sparse = sk["bucket_target"] == "l" and not full_labels
     judged["sparse_moved"] = keep_planned_only(gold) if sparse else 0
     if held_out:
@@ -455,6 +480,7 @@ def build_item(
             "renderer": renderer[1],
             "plan_retries": plan_retries,
             "segment_tries": [st["tries"] for st in seg_stats],
+            "segments_rescued": [k for k, st in enumerate(seg_stats) if st.get("rounds", 1) > 1],
             "segments_dropped": [k for k, st in enumerate(seg_stats) if st.get("dropped")],
             "planted_copies_removed": copies_removed,
             "phrasing": "hybrid" if free else "verbatim",
@@ -499,7 +525,7 @@ def main():
         action="append",
         help="provider:model to render with, repeatable; default: the RENDERERS rotation",
     )
-    ap.add_argument("--deepseek", choices=sorted(DEEPSEEK), default="nebius", help="host of every DeepSeek stage")
+    ap.add_argument("--deepseek", choices=sorted(HOSTS), default="nebius", help="host of every DeepSeek stage")
     ap.add_argument(
         "--hosts",
         help="host:rows,... (e.g. openrouter:8,baseten:2,nebius:4): rows in flight per DeepSeek host, filled in this"
@@ -520,6 +546,11 @@ def main():
         "--bucket-mix",
         help="bucket:weight,... (e.g. s:20,m:40,l:40): each seed's target bucket is drawn from these weights instead of"
         " the skeleton's own, so a run can aim at buckets the default mix gives few or no rows",
+    )
+    ap.add_argument("--planned-empty", action="store_true", help="start only seeds whose skeleton is planned empty")
+    ap.add_argument(
+        "--decoy-kinds",
+        help="kind|kind...: start only seeds whose skeleton holds a decoy of one of these pools.DECOY_TYPES kinds",
     )
     ap.add_argument(
         "--full-labels",
@@ -548,8 +579,8 @@ def main():
         spec = Path(args.hosts[1:]).read_text().strip() if args.hosts.startswith("@") else args.hosts
         pools = [(h, int(n)) for h, n in (x.split(":") for x in spec.split(","))]
         for h, _ in pools:
-            if h not in DEEPSEEK:
-                raise ValueError(f"unknown host {h}; choose from {sorted(DEEPSEEK)}")
+            if h not in HOSTS:
+                raise ValueError(f"unknown host {h}; choose from {sorted(HOSTS)}")
         return pools
 
     hosts = read_hosts() if args.hosts else [(args.deepseek, args.workers)]
@@ -562,9 +593,13 @@ def main():
     mix = read_quota(args.bucket_mix)
     if set(mix) - set(BUCKETS):
         raise ValueError(f"--bucket-mix names {sorted(set(mix) - set(BUCKETS))}; buckets are {list(BUCKETS)}")
+    decoy_kinds = tuple(args.decoy_kinds.split("|")) if args.decoy_kinds else ()
+    if set(decoy_kinds) - set(pools.DECOY_TYPES):
+        raise ValueError(f"--decoy-kinds names {sorted(set(decoy_kinds) - set(pools.DECOY_TYPES))}")
+    filtered = args.planned_empty or bool(decoy_kinds)
     quota = bucket_quota | type_quota
     keep = args.keep or sum(bucket_quota.values()) or sum(type_quota.values()) or args.n
-    in_flight = dict.fromkeys(DEEPSEEK, 0)
+    in_flight = dict.fromkeys(HOSTS, 0)
     kept_by, flight_by = dict.fromkeys(quota, 0), dict.fromkeys(quota, 0)
 
     def full(key):
@@ -590,10 +625,10 @@ def main():
             if host is None or (quota and all(full(k) for k in quota)):
                 return False
             for s in seeds:
-                bucket = forced_bucket(s, mix)
-                sk = build_skeleton(s, held_out=args.held_out, bucket=bucket) if quota else {}
+                bucket = forced_bucket(s, mix, args.held_out)
+                sk = build_skeleton(s, held_out=args.held_out, bucket=bucket) if quota or filtered else {}
                 keys = [k for k in (sk.get("bucket_target"), sk.get("source_type")) if k in quota]
-                if any(full(k) for k in keys):
+                if any(full(k) for k in keys) or (filtered and not wanted(sk, args.planned_empty, decoy_kinds)):
                     continue
                 fut = ex.submit(
                     build_item,

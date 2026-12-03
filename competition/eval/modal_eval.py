@@ -3,7 +3,7 @@
 Run from the repository root:
   modal run competition/eval/modal_eval.py::smoke              both routes, base model, 14 short and 6 long items,
                                                                greedy and at temperature 0.15
-  modal run competition/eval/modal_eval.py::sglang --items PATH      the held-out numbers we report: SGLang image, one H100,
+  modal run --detach competition/eval/modal_eval.py::sglang --items PATH   the held-out numbers we report: SGLang image, one H100,
                                                                      3 seeds in turn; PATH is on the halo-runs Volume
   modal run competition/eval/modal_eval.py::tune                     transformers on the smoke items, speed + seeds
   modal run competition/eval/modal_eval.py::full --items PATH        transformers in the Halo image (the training reference),
@@ -15,8 +15,10 @@ Replies and reports land on the halo-runs Volume under /mnt/halo/eval/<run>/.
 
 import json
 import os
+import secrets
 import subprocess
 import time
+import urllib.request
 from pathlib import Path
 
 import modal
@@ -52,7 +54,7 @@ def _score(
     seeds: str,
     temperature: float | None = None,
     prefill: int = 0,
-    mode: str = "whole",
+    mode: str = "chunked",
     role: str = "",
 ) -> dict:
     """Run run.sh once; return its headline per seed mean, the wall time and where the report is."""
@@ -183,9 +185,155 @@ def merge_seeds(items: str, run: str, seeds: list[str]) -> dict:
     return {k: {"mean": round(v["mean"], 4), "std": round(v["std"], 4)} for k, v in report["across_seeds"].items()}
 
 
+# The general check: the model on SGLang with Ministral's tool-call parser; IFEval-lite and the tool cases run beside
+# it, and Halo's eval_env.py (absent from the SGLang image) reaches it from the Halo image through a Modal tunnel.
+GENERAL = "/mnt/halo/eval/general"
+GENERAL_PORT = 30000
+HALO_EVALS = {  # name -> eval_env.py arguments; the sets are general/prep_halo_sets.py's output on the Volume
+    "mmlu_pro": [
+        "--env_type",
+        "exam_qa",
+        "--dataset",
+        f"{GENERAL}/mmlu_pro_test300_seed0.jsonl",
+        "--context_fields",
+        "choices",
+        "--group_by",
+        "category",
+    ],
+    "gsm8k": ["--env_type", "exam_qa", "--dataset", f"{GENERAL}/gsm8k_test250.jsonl"],
+    "gsm8k_tools": ["--env_type", "native_math", "--dataset", f"{GENERAL}/gsm8k_test250.jsonl"],
+}
+
+
+@app.function(image=halo_image, cpu=4, memory=8192, volumes={"/mnt/halo": volume}, timeout=60 * 60, retries=0)
+def general_halo_client(base_url: str, api_key: str, served: str, out: str, limit: int = 0) -> dict:
+    """Halo's eval_env.py on MMLU-Pro and GSM8K against ``base_url``, at temperature 0 and top-p 1; one JSON each."""
+    Path(out).mkdir(parents=True, exist_ok=True)
+    codes = {}
+    for name, args in HALO_EVALS.items():
+        argv = [
+            "python",
+            "scripts/environments/inference/eval_env.py",
+            *args,
+            "--prompt_field",
+            "question",
+            "--answer_field",
+            "answer",
+            "--base_url",
+            base_url,
+            "--api_key",
+            api_key,
+            "--model",
+            served,
+            "--num_examples",
+            str(limit),
+            "--temperature",
+            "0",
+            "--top_p",
+            "1",
+            "--max_tokens",
+            "2048",
+            "--max_workers",
+            "16",
+            "--output_path",
+            f"{out}/{name}.json",
+        ]
+        with open(f"{out}/{name}.log", "w") as log:
+            codes[name] = subprocess.run(
+                argv, cwd="/workspace", stdout=log, stderr=subprocess.STDOUT, check=False
+            ).returncode
+        volume.commit()
+    return codes
+
+
+def _serve(model: str, key: str, log) -> subprocess.Popen:
+    """SGLang on ``model`` with Ministral's tool-call parser and an API key; returns once it answers."""
+    args = [
+        "python3",
+        "-m",
+        "sglang.launch_server",
+        "--model-path",
+        model,
+        "--served-model-name",
+        "policy",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        str(GENERAL_PORT),
+        "--context-length",
+        "32768",
+        "--dtype",
+        "bfloat16",
+        "--random-seed",
+        "0",
+        "--tool-call-parser",
+        "mistral",
+        "--api-key",
+        key,
+    ]
+    server = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{GENERAL_PORT}/v1/models", headers={"Authorization": f"Bearer {key}"}
+    )
+    for _ in range(180):
+        if server.poll() is not None:
+            raise RuntimeError(f"SGLang exited with {server.returncode}; see {log.name}")
+        try:
+            urllib.request.urlopen(request, timeout=5)
+            return server
+        except OSError:
+            time.sleep(5)
+    server.terminate()
+    raise RuntimeError(f"SGLang did not answer in 15 minutes; see {log.name}")
+
+
+@app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=90 * 60, retries=0)
+def general_sglang(models: list[str], run: str, limit: int = 0) -> dict:
+    """Each model in turn: served, then IFEval-lite and the tool cases here and Halo's sets from the Halo image."""
+    results = {}
+    for i, model in enumerate(models):
+        out = f"{GENERAL}/{run}/model{i}"
+        Path(out).mkdir(parents=True, exist_ok=True)
+        Path(out, "model.txt").write_text(model + "\n")
+        key = secrets.token_urlsafe(24)  # the tunnel is public; only this run's two clients hold the key
+        start = time.monotonic()
+        with open(f"{out}/server.log", "w") as log:
+            server = _serve(model, key, log)
+            try:
+                with modal.forward(GENERAL_PORT) as tunnel:
+                    halo = general_halo_client.spawn(f"{tunnel.url}/v1", key, "policy", out, limit)
+                    argv = [
+                        "python3",
+                        f"{EVAL}/general/run_general.py",
+                        "--base-url",
+                        f"http://127.0.0.1:{GENERAL_PORT}/v1",
+                        "--model",
+                        "policy",
+                        "--api-key-env",
+                        "GENERAL_KEY",
+                        "--out",
+                        out,
+                        "--concurrency",
+                        "16",
+                    ]
+                    if limit:
+                        argv += ["--ifeval-limit", str(limit)]
+                    own = subprocess.run(argv, env={**os.environ, "GENERAL_KEY": key}, check=False).returncode
+                    results[model] = {
+                        "run_general": own,
+                        "halo": halo.get(),
+                        "wall_s": round(time.monotonic() - start),
+                    }
+            finally:
+                server.terminate()
+                server.wait(timeout=120)
+                volume.commit()
+    return results
+
+
 @app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600)
 def full_sglang(
-    items: str, run: str, model: str = BASE_MODEL, seeds: str = "0 1 2", mode: str = "whole", role: str = ""
+    items: str, run: str, model: str = BASE_MODEL, seeds: str = "0 1 2", mode: str = "chunked", role: str = ""
 ) -> dict:
     return _score(model, items, run, "sglang", seeds, mode=mode, role=role)
 
@@ -235,10 +383,22 @@ def sglang(
     run: str = "base-sglang",
     model: str = BASE_MODEL,
     seeds: str = "0 1 2",
-    mode: str = "whole",
+    mode: str = "chunked",
     role: str = "",
 ) -> None:
     """The held-out numbers we report: SGLang 0.5.22 in its public image, run.sh's default sampling, the seeds in turn
     in one container (continuous batching, so a reply that loops to max_tokens holds only itself). ``mode`` and
-    ``role`` are run.sh's MEMEVAL_MODE (whole | chunked) and MEMEVAL_ROLE (base | base-fewshot | tuned | hosted)."""
-    print(json.dumps(full_sglang.remote(items, run, model, seeds, mode, role), indent=2))
+    ``role`` are run.sh's MEMEVAL_MODE (chunked, the default | whole) and MEMEVAL_ROLE (base | base-fewshot | tuned | hosted)."""
+    # spawn, not remote: under `modal run --detach` a spawned call outlives a client that disconnects or sleeps.
+    call = full_sglang.spawn(items, run, model, seeds, mode, role)
+    print(f"function call {call.object_id}; results land in /mnt/halo/eval/{run}/", flush=True)
+    print(json.dumps(call.get(), indent=2))
+
+
+@app.local_entrypoint()
+def general(models: str = BASE_MODEL, run: str = "general", limit: int = 0) -> None:
+    """The general check on one or more models (comma-separated), one container; ``limit`` caps every set for a smoke.
+    Run with --detach; results land in /mnt/halo/eval/general/<run>/model<N>/."""
+    call = general_sglang.spawn(models.split(","), run, limit)
+    print(f"function call {call.object_id}; results land in {GENERAL}/{run}/", flush=True)
+    print(json.dumps(call.get(), indent=2))

@@ -17,6 +17,14 @@ Both models are served exactly as for the memory eval (`run.sh`'s server, bf16, 
 
 `general/prep_halo_sets.py` writes the three JSONL files `eval_env.py` reads and prints its commands. `general/run_general.py` runs IFEval-lite and the tool-call cases against any OpenAI-compatible endpoint.
 
+On Modal, one container runs it for several models in turn. Put the two sets on the volume first (`modal volume put halo-runs DIR/gsm8k_test250.jsonl eval/general/gsm8k_test250.jsonl`, the same for `mmlu_pro_test300_seed0.jsonl`), then run:
+
+```bash
+modal run --detach competition/eval/modal_eval.py::general --models BASE,/mnt/halo/checkpoints/MODEL --run NAME
+```
+
+The SGLang image serves each model with `--tool-call-parser mistral` and a key made for the run. IFEval-lite and the tool cases run beside the server. `eval_env.py` is not in the SGLang image, so a CPU container in the Halo image reaches the same server through a Modal tunnel. Results land in `/mnt/halo/eval/general/NAME/model<N>/`. Add `--limit 5` for a smoke run.
+
 **Tool calls need a parser on the server.** SGLang and vLLM return `tool_calls` only when launched with a tool-call parser (`mistral` for Ministral). Halo's docs list no Mistral row in the parser table, and whether the parser works under `--tokenizer-mode hf` is unverified: test one call on the GPU before trusting (a) or (b).
 
 ## What counts as a drop

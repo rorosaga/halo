@@ -9,14 +9,15 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | File | What it is |
 |---|---|
 | `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `dataset_check`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
-| `sft_dataset.py` | builds the SFT dataset folder: the train split, and whole validation sources as Halo's eval split (`datasets`) |
+| `sft_dataset.py` | builds the SFT dataset folder: the train split, and whole validation sources as Halo's eval split (`datasets`); `--max_whole_tokens` leaves out longer whole rows and keeps their chunk rows |
+| `hf_jobs.sh` | the full SFT as a Hugging Face Job on one H200, the fallback route: bucket at `/mnt/halo`, so the configs run unchanged; merges each checkpoint after training (prepared, not run: needs a write token) |
 | `sft_preflight.py` | checks an exported SFT split (roles, schema 3 targets, lengths) and prints steps, minutes and dollars from its token counts (stdlib) |
 | `modal_sample.py` | Modal app for `sample` in the vLLM image (image does not build on Modal yet) |
 | `configs/sft-smoke-ministral3-8b-lora.yaml` | (a) smoke, 1× H100, 20 steps |
 | `configs/sft-pilot-ministral3-8b-lora.yaml` | (b) pilot, 30 single-row steps at max_length 65536, 1× B200 |
-| `configs/sft-ministral3-8b-lora.yaml` | (b) real SFT, LoRA, rows up to 32k, 1× B200 |
+| `configs/sft-ministral3-8b-lora.yaml` | (b) real SFT, LoRA, rows up to 36,864, 1× B200 (an H200 holds it) |
 | `configs/dpo-ministral3-8b-lora.yaml` | stage 2, plan of record: DPO against planted instructions, pairs ≤ 16k, `[sigmoid, sft]`, one epoch, LoRA on the merged SFT model, 1× B200 |
-| `configs/dpo-long-ministral3-8b-lora.yaml` | stage 2, long-pair variant: pairs ≤ 36,864 per sequence, two epochs (`dpo_lora --config`) |
+| `configs/dpo-long-ministral3-8b-lora.yaml` | stage 2, long-pair variant: pairs ≤ 59,392 per sequence (m and l rows whole, loop pairs), two epochs (`dpo_lora --config`) |
 | `configs/dpo-smoke-ministral3-8b-lora.yaml` | stage 2 smoke: 24 single-pair steps on the pilot pairs |
 | `configs/dpo-losstest-ministral3-8b-lora.yaml` | stage 2 loss test: sigmoid against `[sigmoid, sft]` (`modal_app.py::dpo_losstest --arm sigmoid\|sft`) |
 | `reward/build_pairs.py` | halo-data's DPO pairs → Halo preference rows, quote and length filtered (stdlib) |
@@ -135,12 +136,12 @@ trains only through its chunk rows (parts of ~10k, `competition/data/gen/chunkin
 over 32k (mean 46.7k) drop out, their 41 chunk rows stay; the set falls from 939k to 612k tokens (−35 %), the
 mean row from 13.2k to 9.6k, the longest from 57.7k to 32.3k.
 
-- **Memory.** Since 17:10 (coordinator) long inputs also train whole: halo-data's export keeps whole rows up to
-  57,000 tokens beside their chunk rows, and the SFT config sets `max_length: 57344`, which covers the held-out
-  split's longest prompt (55.6k). Halo drops a longer row with only a "Filtered out" line. A 57,609-token row
-  **measured** 117.9 GB allocated, 138.9 GB in `nvidia-smi`, 7,599 tok/s on a B200 (180 GB); an H200 (141 GB) only
-  just holds it and an H100 does not, so the full SFT runs on a B200. One row per micro-batch, so shorter rows are
-  not padded to the cap. The long-pair DPO variant keeps `max_length: 36864` (the plan of record caps pairs at
+- **Memory.** The eval reads a source over 45,000 characters in parts (run.sh's chunked default, coordinator
+  19:05), the cut the chunk rows use, so long sources train as chunk rows; halo-data's export keeps whole rows up
+  to 36,000 tokens and the SFT config sets `max_length: 36864` (a 17:10 change to 57k was undone at 19:05). Halo
+  drops a longer row with only a "Filtered out" line. By the measured line a 36,864-token row needs ~82 GB
+  allocated: a B200 (180 GB) and an H200 (141 GB) hold it, an H100 does not. One row per micro-batch, so shorter
+  rows are not padded to the cap. The long-pair DPO variant takes `max_length: 59392` (the plan of record caps pairs at
   16,384, section 2, b2).
 - **Speed and price per token.** B200 **measured** 8,321 tok/s at $7.49/h: $0.25 per 1M tokens. H200 not
   measured; it has the H100's compute, so ~6,100 tok/s (**estimate** from the H100's measured 6,133) at
@@ -166,6 +167,11 @@ Setup: the Modal CLI (`uv tool install modal`), and `MODAL_TOKEN_ID` / `MODAL_TO
 Data files stay out of git: stage them in a scratch folder (`$S` below) and copy them to the `halo-runs` Volume.
 After a `modal run --detach` returns, check `modal app list`: the merge test's app stayed "ephemeral (detached)"
 with a live container after its function had returned, so stop it with `modal app stop --yes <app id>`.
+Every GPU job and every long CPU job (merge, scoring) runs with `--detach` and is followed with `modal app logs`:
+a plain `modal run` dies with its local client, so a sleeping laptop cancels it (coordinator, 18:27). Run a
+function directly (`file::function`): under `--detach` the CLI spawns it, while a `.remote()` call made from a
+local entrypoint is still cancelled on disconnect (`modal/cli/run.py`; halo-eval, 18:36). After any
+gap, check `modal app list` for hung calls before trusting a rate; stop only an app id your own command printed.
 
 ### (a) Smoke run, ~10 minutes of training, 1× H100
 
@@ -192,7 +198,8 @@ the repo; Modal keys come from the repo-root `.env`. Steps 1–3 take about a mi
 git diff --quiet a4025886 HEAD -- competition/data/gen/prompt.py && echo "prompt as frozen"
 (cd competition/data && uv run --no-project --with tokenizers python -m gen.export \
   --rows <regular rows>.jsonl --tokenizer <tokenizer.json> --out-dir $S/export)
-# 2. Preflight: roles, schema 3 targets, lengths; prints rows, steps, minutes and dollars. Exit 1 = do not upload
+# 2. Preflight: roles, schema 3 targets, lengths; prints rows, steps, minutes and dollars. Exit 1 = do not upload.
+#    Form (b) of the 19:05 pricing: add --max_whole_tokens 16000 here and in step 3 (whole rows to 16k, all chunk rows)
 python3 competition/train/sft_preflight.py $S/export
 # 3. Build the dataset folder (train split + 40 rows of whole validation sources as the eval split) and upload it;
 #    --force only to replace an earlier upload
@@ -205,7 +212,7 @@ modal app logs <app id>        # Ctrl-C once steps print; the run keeps going
 modal app list
 # 5. After the run (it saves at each epoch): merge each epoch's checkpoint, pick by memeval on validation
 modal volume ls halo-runs /checkpoints/sft-ministral3-8b-lora
-modal run competition/train/modal_app.py::merge_adapter \
+modal run --detach competition/train/modal_app.py::merge_adapter \
   --adapter-dir /mnt/halo/checkpoints/sft-ministral3-8b-lora/checkpoint-<last> \
   --output-dir /mnt/halo/checkpoints/sft-ministral3-8b-merged
 modal app list
@@ -276,9 +283,11 @@ python competition/train/reward/build_pairs.py <halo-data pairs>.jsonl $S/hc-dpo
   --max_length 16384 --tokenizer <tokenizer.json>          # needs `uv run --no-project --with tokenizers`
 # on-policy pairs: the SFT model's own replies at T 0.8, 4 seeds, on whole train rows <= 14k tokens (no GPU but the
 # sampling; full_sglang taking --temperature is pending with halo-eval). Concatenate with the pairs above before upload.
+# A reply cut off at the token cap (a loop, mostly on m and l rows) is kept as rejected, cut to --max_rejected_tokens;
+# pairs from m and l rows need items --max_tokens 55000 and the long-pair DPO variant.
 python competition/train/reward/build_policy_pairs.py items <export>/train.jsonl $S/dpo-items.jsonl
 modal volume put halo-runs $S/dpo-items.jsonl /data/hc-dpo-items.jsonl
-modal run competition/eval/modal_eval.py::full_sglang --items /mnt/halo/data/hc-dpo-items.jsonl \
+modal run --detach competition/eval/modal_eval.py::full_sglang --items /mnt/halo/data/hc-dpo-items.jsonl \
   --run dpo-sample --model /mnt/halo/checkpoints/sft-ministral3-8b-merged --seeds '0 1 2 3' --temperature 0.8
 modal volume get halo-runs /eval/dpo-sample $S/
 python competition/train/reward/build_policy_pairs.py pairs $S/dpo-items.jsonl $S/dpo-sample $S/hc-dpo-policy.jsonl \
@@ -286,9 +295,9 @@ python competition/train/reward/build_policy_pairs.py pairs $S/dpo-items.jsonl $
 modal volume put halo-runs $S/hc-dpo-train.jsonl /data/hc-dpo-train.jsonl
 modal run --detach competition/train/modal_app.py::dpo_smoke                   # done: 24 pilot pairs, then merge
 modal run --detach competition/train/modal_app.py::dpo_lora                    # plan of record: <= 16k, one epoch
-# long-pair variant: build_pairs.py --max_length 36864, then dpo_lora --config dpo-long-ministral3-8b-lora.yaml
+# long-pair variant: the builders with --max_length 59392, then dpo_lora --config dpo-long-ministral3-8b-lora.yaml
 #   (its checkpoints go to /mnt/halo/checkpoints/dpo-long-ministral3-8b-lora)
-modal run competition/train/modal_app.py::merge_adapter \
+modal run --detach competition/train/modal_app.py::merge_adapter \
   --adapter-dir /mnt/halo/checkpoints/dpo-ministral3-8b-lora/checkpoint-<last> \
   --output-dir /mnt/halo/checkpoints/dpo-ministral3-8b-merged
 ```
@@ -352,8 +361,8 @@ modal run competition/train/modal_app.py::merge_adapter \
   sequences together, less per token than SFT's 1.74: the preference trainer computes log-probs with a chunked
   fp32 log-softmax instead of a full-vocabulary cross-entropy. The longest pilot pair, 57,778 tokens per
   sequence, peaked at 107.0 GB. The plan of record caps pairs at 16,384 (42–49 GB, **measured** in the loss
-  test); the long-pair variant uses `max_length: 36864`, SFT's whole-row cap before 17:10 (section 1), and a pair at
-  that cap needs ~75 GB by the line.
+  test); the long-pair variant uses `max_length: 59392` (a 55.6k prompt plus a 2k reply, section 1), and a pair at
+  that cap needs ~109 GB by the line (a B200 only).
   **Measured** on halo-data's pilot pair file (`export-v2/train.pairs.jsonl`, 109 pairs): every pair passes the
   format and quote checks; all fit 65,536 tokens per sequence (29,487 tokens per pair on average, both
   sequences); 93 fit 32,768 (18,603 on average); 85 fit 16,384 (15,875).
@@ -369,7 +378,7 @@ M=competition/train/modal_app.py
 python competition/train/reward/build_rows.py prompts <rl items>.jsonl $S/hc-rl-prompts.jsonl --max_chars 48000
 modal volume put halo-runs $S/hc-rl-prompts.jsonl /data/hc-rl-prompts.jsonl
 # 2. Sample 8 completions per prompt from the merged SFT model (Halo's vLLM 0.32.0 image, 1× H100)
-modal run competition/train/modal_sample.py::sample --model-dir /mnt/halo/checkpoints/sft-ministral3-8b-merged \
+modal run --detach competition/train/modal_sample.py::sample --model-dir /mnt/halo/checkpoints/sft-ministral3-8b-merged \
   --prompts /mnt/halo/data/hc-rl-prompts.jsonl --out /mnt/halo/data/hc-grpo-sampled.jsonl --n 8
 modal volume get halo-runs /data/hc-grpo-sampled.jsonl $S/
 # 3. White Circle: create the policies once, then score a copy whose prompts are cut to an excerpt
@@ -378,7 +387,7 @@ modal run $M::create_policies --environment-id <id>                 # dry run: w
 modal run $M::create_policies --environment-id <id> --no-dry-run    # then paste the printed ids into configs/whitecircle-rewards.yaml
 python competition/train/reward/build_rows.py wc $S/hc-grpo-sampled.jsonl $S/hc-wc-in.jsonl
 modal volume put halo-runs $S/hc-wc-in.jsonl /data/hc-wc-in.jsonl
-modal run $M::score_whitecircle --input-path /mnt/halo/data/hc-wc-in.jsonl \
+modal run --detach $M::score_whitecircle --input-path /mnt/halo/data/hc-wc-in.jsonl \
   --output-path /mnt/halo/data/hc-wc-scored.jsonl
 modal volume get halo-runs /data/hc-wc-scored.jsonl $S/
 # 4. Combine locally: reward = memeval score + 0.1 × exact-quote share + 0.3 × White Circle
@@ -386,8 +395,8 @@ python competition/train/reward/combine_rewards.py <rl items>.jsonl $S/hc-grpo-s
   $S/hc-wc-scored.jsonl $S/hc-grpo-train.jsonl --wc_weight 0.3
 modal volume put halo-runs $S/hc-grpo-train.jsonl /data/hc-grpo-train.jsonl
 # 5. Train: smoke 10 steps, then the run
-modal run $M::grpo_offline --max-steps 10
-modal run $M::grpo_offline
+modal run --detach $M::grpo_offline --max-steps 10
+modal run --detach $M::grpo_offline
 ```
 
 Notes:

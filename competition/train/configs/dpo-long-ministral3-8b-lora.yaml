@@ -1,8 +1,9 @@
-# Stage 2, long-pair variant (not the plan of record, which is dpo-ministral3-8b-lora.yaml): pairs up to 36,864
-# tokens per sequence, SFT's whole-row cap, and two epochs: about 2.3 times the plan of record's tokens per pair
-# (pilot pair means 18.6k and 15.9k, measured; RUNBOOK section 3). Run: modal_app.py::dpo_lora --config <this file>
-# Rows: {"id", "prompt": [system, user], "chosen": [assistant gold JSON], "rejected": [assistant obeying output]},
-# built by reward/build_pairs.py from halo-data's pair set. The reference is the merged SFT model with the adapter
+# Stage 2, long-pair variant (not the plan of record, which is dpo-ministral3-8b-lora.yaml): pairs up to 59,392
+# tokens per sequence, so m and l rows read whole (prompts up to 55.6k) can carry a pair, and two epochs. It is the
+# home of the loop pairs: on the pilot's held-out run 17 of 18 cut-off replies were m or l rows (RUNBOOK section 3).
+# Run: modal_app.py::dpo_lora --config <this file>
+# Rows: {"id", "prompt": [system, user], "chosen": [assistant gold JSON], "rejected": [assistant reply]}, built by
+# reward/build_pairs.py from halo-data's pair set and reward/build_policy_pairs.py from the SFT model's samples. The reference is the merged SFT model with the adapter
 # switched off (use_peft: true), so no second model loads.
 # Launch (inside the image): halo launch dpo /opt/hc/configs/dpo-long-ministral3-8b-lora.yaml -n 1
 
@@ -42,9 +43,10 @@ warmup_steps: 10
 
 # --- Length: prompt + completion together, truncated keep_start, so build_pairs.py drops pairs over the cap.
 # MEASURED on one B200 (FA4): peak = 18.9 GB + 0.76 GB per 1k tokens of the pair (both sequences); the longest
-# pilot pair, 57,778 tokens per sequence, peaked at 107.0 GB. Pairs follow SFT's whole-row cap: a pair at
-# 36,864 per sequence needs ~75 GB by that line. build_pairs.py needs --max_length 36864 for this file. ---
-max_length: 36864
+# pilot pair, 57,778 tokens per sequence, peaked at 107.0 GB. 59,392 is a 55.6k prompt plus a 2k reply (the loop
+# pairs' rejected reply is cut to 2,048 tokens); a pair at that cap needs ~109 GB by the line, a B200 only.
+# build_pairs.py and build_policy_pairs.py need --max_length 59392 for this file. ---
+max_length: 59392
 
 # --- Output ---
 output_dir: /mnt/halo/checkpoints/dpo-long-ministral3-8b-lora

@@ -141,13 +141,23 @@ def generate_replies(
 
     if chunked:
         if few_shot:
-            raise ValueError("chunked mode takes no few-shot examples")
+            raise ValueError(
+                "chunked mode takes no few-shot examples: pass --mode whole (MEMEVAL_MODE=whole for run.sh)"
+            )
         for key, reply in ask_chunked(todo, ask, reader).items():
             record(key, reply)
     else:
         for key, reply in ask([(it["id"], messages(it)) for it in todo]):
             record(key, reply)
     return [done[it["id"]] for it in items if it["id"] in done]
+
+
+def resolve_reply_mode(replies: list[dict]) -> str:
+    """Return chunked when every reply was read in parts (it keeps them), whole when none was; raise on a mix."""
+    modes = {"chunked" if "parts" in r else "whole" for r in replies}
+    if len(modes) > 1:
+        raise ValueError("the replies mix whole and chunked readings: score each mode's replies on their own")
+    return modes.pop() if modes else "whole"
 
 
 def score_replies(

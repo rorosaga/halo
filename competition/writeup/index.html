@@ -268,6 +268,23 @@
     <li>Every metric is reported per length bucket counted with the Ministral 3 tokenizer: xs under 4k tokens, s
       4k–16k, m 16k–32k, l 32k and over.</li>
   </ul>
+  <h3>Reading long inputs in parts</h3>
+  <p id="reading-rule">
+    The eval's default reading changed after the pilot. A source longer than 45,000 characters (about 13k tokens) is
+    now read in parts of about 10k tokens, cut at blank lines, the same cut the training chunk rows use. Each part's
+    prompt lists the quotes already kept from earlier parts, and code merges the parts, keeping an item only when its
+    quote is found verbatim in its part. Shorter sources go in whole.
+  </p>
+  <p>
+    We changed it for two reasons.
+    A memory writer should read a long chat the way a person would, in parts. And read in one piece, the pilot looped on
+    long rows: <span data-r="loops"></span>.
+  </p>
+  <p>
+    The change also moves the scoring. The merge drops every quote not found
+    verbatim, so in parts only exact quotes are scored. <span data-r="split"></span> <span data-r="base"></span> Whole
+    reading stays in the eval, and Results reports it beside the headline as the harder reading.
+  </p>
   <p>
     Unmatched predictions count as wrong, and some of them are true minor facts the gold missed, so precision here is
     a lower bound. A seeded template generator writes fresh items from name and place pools that the training data
@@ -332,8 +349,15 @@
   <div class="table-wrap"><table id="heldout-tag"></table></div>
   <p class="caption" id="heldout-caption"></p>
   <p id="hosted-note"></p>
+  <p id="pilot-note"></p>
   <p id="why-base"></p>
   <p id="short-vs-xs"></p>
+
+  <div id="reading-part">
+    <h4>Reading a long input in one piece</h4>
+    <p id="reading-text"></p>
+    <div class="table-wrap"><table id="reading-table"></table></div>
+  </div>
 
   <div id="judge-part">
     <h4>A looser reading, not the headline</h4>
@@ -348,6 +372,14 @@
       understands; the strict match shows how much of it would be kept. The judge is also a model and can be wrong,
       so we report it once, beside the headline.
     </p>
+  </div>
+
+  <div id="pilot-lessons">
+    <h3>What the pilot taught us</h3>
+    <p>The pilot's errors on the held-out split set the plan for the full run. Each finding below comes with the change
+      it led to.</p>
+    <ul id="pilot-lessons-list"></ul>
+    <p class="caption" id="pilot-lessons-caption"></p>
   </div>
 
   <h3>Earlier checks on small item sets</h3>
@@ -482,15 +514,18 @@ for item in memory["facts"] + memory["notes"]:
   <h2>How to reproduce</h2>
   <p>From the root of the public fork. The eval needs no token, no hosted judge and no install. Our held-out
     numbers, base and tuned alike, come from SGLang 0.5.22 on one GPU, at 3 seeds, temperature 0.05 and replies up to
-    8,192 tokens. The reason is time: transformers holds a batch until its longest reply ends, and the base model runs
-    many of its replies to the limit (see Results), so a seed would take about 4 to 6 hours there (estimated), against
+    8,192 tokens, with long sources read in parts and, as the harder reading, whole (see Eval).</p>
+
+  <p>We serve with SGLang rather than transformers to save time. transformers holds a batch until its longest reply
+    ends, and the base model runs many of its replies to the limit (see Results), so a seed would take about 4 to 6 hours there (estimated), against
     28 minutes on SGLang, which batches continuously (measured, one H100, the server's load included).
-    transformers in the stock Halo image stays the check that the two routes agree. With
-    <code>MEMEVAL_BASE_URL</code> set the script asks a server that is already running instead.</p>
+    transformers in the stock Halo image stays the check that the two routes agree.</p>
+
+  <p>With <code>MEMEVAL_BASE_URL</code> set the script asks a server that is already running instead.</p>
   <pre><code># score a model as reported: SGLang, 3 seeds, all buckets, report.json in OUT
-MEMEVAL_BACKEND=docker bash competition/eval/run.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 EVAL_ITEMS OUT
-MEMEVAL_BACKEND=docker bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS OUT
-MEMEVAL_MODE=chunked MEMEVAL_BACKEND=docker bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS OUT   # parts
+MEMEVAL_MODE=chunked MEMEVAL_BACKEND=docker bash competition/eval/run.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 EVAL_ITEMS OUT
+MEMEVAL_MODE=chunked MEMEVAL_BACKEND=docker bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS OUT
+MEMEVAL_MODE=whole MEMEVAL_BACKEND=docker bash competition/eval/run.sh TUNED_MODEL EVAL_ITEMS OUT   # the harder reading
 modal run competition/eval/modal_eval.py::sglang --items /mnt/halo/eval/NAME.jsonl --run RUN   # the same on Modal
 
 # the agreement check on transformers, inside the Halo image

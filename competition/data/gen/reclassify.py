@@ -1,6 +1,7 @@
 """Bring rows already built to schema 3 without rebuilding them: the judge-check repairs (speaker from the quoted
 line, no relative time words, near-duplicates folded), then fade and stake, then each row's prompt and target. A
-row already grounded (and, if held-out, judged under memeval's current prompt) passes through unchanged.
+row already grounded (and, if held-out, judged under memeval's current prompt) takes only the checks added after it
+was built (the date check; on a planned-empty training row, the both-labellers rule) and its prompt rebuilt.
 
 usage: python -m gen.reclassify --rows IN.jsonl --out OUT.jsonl [--budget 1] [--deepseek openrouter]
 """
@@ -11,13 +12,15 @@ import logging
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from .build import DEEPSEEK, VERIFIER, build_target, hosted
+from .build import DEEPSEEK, LABELLERS, VERIFIER, build_target, hosted
 from .classify import classify
 from .judge_checks import (
     SUPPORT_KEEP_SHA,
     apply_judge_checks,
+    check_dates,
     drop_idle_notes,
     drop_undated_page_notes,
+    keep_agreed_on_empty,
     keep_planned_only,
     planned_lost,
     second_judge,
@@ -48,6 +51,18 @@ def mask_row_secrets(row):
     return json.dumps([row["content"], row["gold"]]) != before
 
 
+def apply_late_checks(ledger, sk, row, model):
+    """Run on a built training row the checks it was built without: the date check, and on a planned-empty row the
+    both-labellers rule (None when its items carry no labeller record). Returns whether its gold changed."""
+    jc = row["meta"]["judge_checks"]
+    before = json.dumps(row["gold"])
+    if "dates_flagged" not in jc:
+        jc |= check_dates(ledger, sk, row["content"], row["gold"], model)
+    if row["meta"]["planned_empty"] and "empty_unagreed_moved" not in jc:
+        jc["empty_unagreed_moved"] = keep_agreed_on_empty(row["gold"], len(LABELLERS))
+    return json.dumps(row["gold"]) != before
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rows", required=True)
@@ -75,6 +90,13 @@ def main():
         ):
             # Built or reclassified with the ground pass and, if held-out, judged under the current prompt: current.
             row["meta"]["judge_checks"]["secrets_masked"] = masked
+            if not row["meta"]["held_out"] and apply_late_checks(ledger, sk, row, model):
+                row["meta"]["planned_lost"] = planned_lost(row["gold"])
+                row["meta"]["empty"] = not (row["gold"]["facts"] or row["gold"]["notes"])
+                target = json.dumps(build_target(row["gold"]), ensure_ascii=False)
+                row["prompt"] = build_messages(row["source_type"], row["date"], row["owner"], row["content"]) + [
+                    {"role": "assistant", "content": target}
+                ]
             return row
         row["meta"]["judge_checks"] = apply_judge_checks(ledger, sk, row["content"], row["gold"], model, title)
         moved = keep_planned_only(row["gold"]) if row["meta"].get("sparse") else 0
