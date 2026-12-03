@@ -19,7 +19,7 @@ import modal
 HALO_TAG = "1.3.0"
 HERE = Path(__file__).resolve().parent
 WORK = HERE  # competition/train: configs/ and reward/ ride along with every job
-REPO = HERE.parents[1]
+REPO = HERE.parent.parent  # the repo root locally; in the container this module sits at /root, so never index parents
 EVAL_REPO = "/opt/hc/repo"  # memeval and the training prompt it imports, at their repo paths (run.sh checks them)
 EVAL_ITEMS = f"{EVAL_REPO}/competition/eval/items/smoke_plus_fresh.jsonl"
 DPO_LOSS_TYPES = {"sigmoid": "sigmoid", "sft": "[sigmoid, sft]"}

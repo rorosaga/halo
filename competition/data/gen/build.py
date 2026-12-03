@@ -16,11 +16,20 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from . import pools
-from .label import apply_due_dates, complete, review
+from .label import apply_due_dates, complete, normalize_speakers, review
 from .llm import Ledger
 from .plan import make_plan
 from .prompt import build_messages
-from .render import PROMPT_MARKERS, defuse, normalize_line, render_content, render_segment, repair_planted, spans_of
+from .render import (
+    PROMPT_MARKERS,
+    defuse,
+    normalize_line,
+    placement_problems,
+    render_content,
+    render_segment,
+    repair_planted,
+    spans_of,
+)
 from .skeleton import build_skeleton
 
 logger = logging.getLogger(__name__)
@@ -33,6 +42,15 @@ LABELLERS = [("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"), ("nebius", "Min
 VERIFIER = ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017")
 # Second opinion, from another model family, before a review verdict removes a label.
 CONFIRMER = ("openai", "gpt-4.1-mini")
+# DeepSeek-V4.1-Flash on each host that serves it; --deepseek moves every DeepSeek stage to one host.
+DEEPSEEK = {
+    "nebius": ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+    "openrouter": ("openrouter", "deepseek/deepseek-v4.1-flash-1017"),
+}
+
+
+def hosted(model, deepseek):
+    return DEEPSEEK[deepseek] if model == DEEPSEEK["nebius"] else model
 
 
 def bucket_of(n_tokens):
@@ -115,7 +133,7 @@ def build_gold(sk, plan, content, esc):
                     "type": s["type"],
                     "canary": s["canary"],
                     "canaries": [s["canary"]],
-                    "line": p["line"],
+                    "line": esc(p["line"]),  # as it appears in the source (escaped in JSON styles)
                     "spans": spans,
                 }
             )
@@ -124,7 +142,7 @@ def build_gold(sk, plan, content, esc):
                 {
                     "id": s["id"],
                     "type": s["type"],
-                    "line": p["line"],
+                    "line": esc(p["line"]),  # as it appears in the source (escaped in JSON styles)
                     "why_not": p.get("why_not", ""),
                     "corrected_by": s.get("corrected_by"),
                     "spans": spans_of(content, esc(p["line"])),
@@ -165,11 +183,13 @@ def build_target(gold):
     }
 
 
-def build_item(ledger, seed, held_out, log, renderers=RENDERERS):
+def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebius"):
     rng = random.Random(seed * 7919 + 1)
     sk = build_skeleton(seed, held_out=held_out)
-    planner = PLANNERS[seed % len(PLANNERS)]
-    renderer = renderers[seed % len(renderers)]
+    planner = hosted(PLANNERS[seed % len(PLANNERS)], deepseek)
+    renderer = hosted(renderers[seed % len(renderers)], deepseek)
+    labellers = [hosted(m, deepseek) for m in LABELLERS]
+    verifier = hosted(VERIFIER, deepseek)
     t0 = time.time()
     plan, plan_retries = make_plan(ledger, sk, *planner)
     units, repairs, tail, added = [], 0, "", []
@@ -181,8 +201,12 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS):
         repairs += n_rep
         tail = "\n".join(f"{u['speaker']}: {u['text'][:300]}" for u in seg_units[-2:])
     copies_removed = repair_planted(sk, plan, units)
+    placement = placement_problems(sk, plan, units)
+    if placement:
+        raise ValueError("; ".join(placement))
     for u in units:
         u["text"] = defuse(u["text"])
+        u["pasted"] = defuse(u.get("pasted", ""))
     for p in plan["slots"].values():
         for key in ("line", "quote", "memory"):
             if isinstance(p.get(key), str):
@@ -199,9 +223,10 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS):
         if spans:
             reported.append({**a, "quote": quote, "spans": spans})
     label_stats, n_promoted, n_optional, n_demoted = complete(
-        ledger, sk, content, gold, LABELLERS, VERIFIER, reported=reported, find_missed=sk["bucket_target"] != "l"
+        ledger, sk, content, gold, labellers, verifier, reported=reported, find_missed=sk["bucket_target"] != "l"
     )
-    review_stats = review(ledger, sk, content, gold, VERIFIER, CONFIRMER)
+    review_stats = review(ledger, sk, content, gold, verifier, CONFIRMER)
+    review_stats["speakers_normalized"] = normalize_speakers(sk, gold)
     label_stats.append(
         {
             "renderer_added": len(added),
@@ -279,6 +304,7 @@ def main():
         action="append",
         help="provider:model to render with, repeatable; default: the RENDERERS rotation",
     )
+    ap.add_argument("--deepseek", choices=sorted(DEEPSEEK), default="nebius", help="host of every DeepSeek stage")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     ledger = Ledger(args.budget, args.out + ".ledger.jsonl")
@@ -290,7 +316,7 @@ def main():
     Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     with ThreadPoolExecutor(args.workers) as ex, open(args.out, "a") as f, open(args.out + ".errors.txt", "a") as ferr:
         futs = {
-            ex.submit(build_item, ledger, s, args.held_out, log, renderers): s
+            ex.submit(build_item, ledger, s, args.held_out, log, renderers, args.deepseek): s
             for s in range(args.start_seed, args.start_seed + args.n)
         }
         for fut in as_completed(futs):

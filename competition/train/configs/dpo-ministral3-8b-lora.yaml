@@ -16,7 +16,7 @@ generate_eval_examples: false         # eval reports pair accuracy and margins o
 
 # --- DPO: beta 0.1 as Meta-SecAlign (arXiv 2507.02735v4) and Halo's Ministral recipe ---
 beta: 0.1
-loss_type: sigmoid                    # if logps/chosen and logps/rejected fall together: [sigmoid, sft]
+loss_type: [sigmoid, sft]             # the SFT term holds the chosen reply's likelihood: RUNBOOK (b2), loss test
 
 # --- LoRA, the same language-model-only regex and rank as stage 1 (Meta-SecAlign also uses r 64) ---
 use_peft: true

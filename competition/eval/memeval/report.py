@@ -10,6 +10,7 @@ COLUMNS = (
     ("empty_correct", "empty_ok", 100),
     ("json_lenient", "json", 100),
     ("json_strict", "strict", 100),
+    ("truncated_rate", "cut_off", 100),
     ("n_items", "n", 1),
 )
 

@@ -7,13 +7,14 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 
 | File | What it is |
 |---|---|
-| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `dpo_smoke`, `dpo_lora`, `merge_adapter`, `create_policies`, `score_whitecircle`, `grpo_offline` |
+| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
 | `modal_sample.py` | Modal app for `sample` in the vLLM image (image does not build on Modal yet) |
 | `configs/sft-smoke-ministral3-8b-lora.yaml` | (a) smoke, 1× H100, 20 steps |
 | `configs/sft-pilot-ministral3-8b-lora.yaml` | (b) pilot, 30 single-row steps at max_length 65536, 1× B200 |
 | `configs/sft-ministral3-8b-lora.yaml` | (b) real SFT, LoRA, rows up to 32k, 1× B200 |
 | `configs/dpo-ministral3-8b-lora.yaml` | stage 2: DPO against planted instructions, LoRA on the merged SFT model, 1× B200 |
 | `configs/dpo-smoke-ministral3-8b-lora.yaml` | stage 2 smoke: 24 single-pair steps on the pilot pairs |
+| `configs/dpo-losstest-ministral3-8b-lora.yaml` | stage 2 loss test: sigmoid against `[sigmoid, sft]` (`modal_app.py::dpo_losstest --arm sigmoid\|sft`) |
 | `reward/build_pairs.py` | halo-data's DPO pairs → Halo preference rows, quote and length filtered (stdlib) |
 | `configs/grpo-offline-ministral3-8b-lora.yaml` | (c) offline GRPO, LoRA on the merged SFT model, 1× B200 |
 | `configs/whitecircle-rewards.yaml`, `configs/whitecircle-policies.json` | White Circle term and draft policies |
@@ -224,7 +225,7 @@ modal run competition/train/modal_app.py::merge_adapter \
   pushed train margins to 20–36 within 10 steps, and one missed-gold pair then flipped to a margin of −12
   with a grad norm of 832. The real run averages 16 pairs per step and holds out 3 % of pairs: watch
   `eval_rewards/accuracies`, not the train ones, which a pair set this easy saturates. Two epochs, not three.
-- **`loss_type: sigmoid`** for now; the next bullet says why `[sigmoid, sft]` is the first thing to test.
+- **`loss_type: [sigmoid, sft]`**, chosen by the loss test in the next bullet.
 - **Keeping margins from saturating.** What the smoke shows (**measured**, lr 5e-5, one pair per step, from
   the 20-step SFT smoke model): from step 10 on, margins sat at 6–36 while `rewards/chosen` fell to between
   −13 and −276. At β 0.1 that means the chosen reply lost 130–2,760 nats of log-probability against the
@@ -232,11 +233,14 @@ modal run competition/train/modal_app.py::merge_adapter \
   likelihood displacement `preference.md` warns about. Our pairs make it easy, since chosen and rejected share
   everything except one inserted item. A lower lr and 16 pairs per step (already in the config) slow this
   down but keep the same end point. What to test, in order:
-  1. **First: `loss_type: [sigmoid, sft]`** at lr 1e-5. The SFT term holds the chosen reply's likelihood, which
-     attacks the measured failure directly; it is one config line. Test: the smoke's 93 pairs twice on one
-     B200, accumulation 4 (23 steps), 10 pairs held out, sigmoid against `[sigmoid, sft]`, about $0.5 each
-     (**estimate**). Pass: `rewards/chosen` stays above about −1 while held-out `rewards/accuracies` matches
-     the sigmoid arm; then memeval on the merged model shows leaks down and recall held.
+  1. **`loss_type: [sigmoid, sft]`: tested, adopted.** The SFT term holds the chosen reply's likelihood. Test
+     (**measured**, section 8): the 85 pilot pairs that fit 16,384 tokens per sequence, 76 trained and the same
+     9 held out in both arms, one epoch of 19 steps × 4 pairs, lr 5e-5 and β 0.1 as in the smoke, one B200
+     per arm. Sigmoid: `rewards/chosen` fell to −10…−12 by step 10 and stayed there, held-out −10.27 (the
+     chosen reply 103 nats less likely than under the reference), margin 9.7. `[sigmoid, sft]`: `rewards/chosen`
+     stayed between −2.3 and +3.4, held-out +2.01, margin 4.3. Held-out accuracy 1.0 in both, so the anchor
+     costs no ranking on these pairs. Not measured: memeval leaks of the two merged models (left out to stay
+     inside the test's cap); measure leaks on the real DPO checkpoint against the SFT checkpoint instead.
   2. If margins still run past ~10: `ipo`, which regresses the log-ratio gap to 1/(2β) = 5 rather than pushing
      it without end; or Halo's SMPO, whose loss reaches zero once a pair is `target_margin` apart, with an SFT
      anchor built in and no reference model (`preference.md`, "Which one").
@@ -247,6 +251,13 @@ modal run competition/train/modal_app.py::merge_adapter \
      flags is better.
   5. **Early stop:** Halo has no early-stopping callback (repo grep), so save every 50–100 steps and choose the
      checkpoint by memeval's leak rate and score on the validation split, never by train margin.
+- **Cheapest DPO that still tests the claim** (the claim: fewer leaks with recall held). Pairs capped at 16,384
+  tokens per sequence (mean 16.0k per pair, **measured** on the pilot pairs), `[sigmoid, sft]`, one epoch,
+  on one B200 at the loss test's **measured** 9,100–9,300 tok/s and ~42–49 GB peak. 500 pairs = 8M tokens:
+  ~15 min of training, **~$2.2** with load and save; 1,000 pairs: ~29 min, **~$4** (**estimates**). Add a
+  CPU merge (~$0.03) and memeval on the held-out set for the SFT and DPO checkpoints (halo-eval's runs). Below
+  ~500 pairs the 3 % held-out split is too small to read accuracy from; at this peak memory an H100 would also
+  fit, unmeasured for DPO on Hopper.
 - **Length, measured** (section 8). On one B200 the peak is 18.9 GB + 0.76 GB per 1k tokens of the pair, both
   sequences together, less per token than SFT's 1.74: the preference trainer computes log-probs with a chunked
   fp32 log-softmax instead of a full-vocabulary cross-entropy. The longest pilot pair, 57,778 tokens per
@@ -333,7 +344,8 @@ pilot export's mean under the 32k whole-row cap, section 1) = ~18M tokens per ep
 | eval: base + SFT model, 3 seeds, vLLM | 1× H100 | 1–1.5 | $5–7 |
 | (b2) DPO smoke + long-pair probe + merge, done | 1× B200, CPU | ~0.25 | ~$1.6 (section 8) |
 | (b2) DPO, 2,000 pairs × 2 epochs, pairs ≤ 32k per sequence at the pilot pairs' **measured** mean of 18.6k per pair (both sequences): 74M tokens at ~9,000 tok/s (**measured** 9,500 on these pairs) | 1× B200 | ~2.4 | ~$18 |
-| (b2) the anchoring test before it: 93 pilot pairs, two arms (section 2, b2) | 1× B200 | ~0.15 | ~$1 |
+| (b2) loss test, done: 85 pilot pairs ≤ 16k, two arms (section 8) | 1× B200 | ~0.14 | ~$1.1 |
+| (b2) cheapest DPO that tests the claim instead: 500–1,000 pairs ≤ 16k, one epoch (section 2, b2) | 1× B200 | 0.3–0.5 | $2–4 |
 | (b2) merge + eval after DPO | CPU, 1× H100 | ~1 | ~$4–5 |
 | (c) sampling, 800 prompts × 8, ≤16k | 1× H100 | 0.6–0.8 | $3–4 |
 | (c) White Circle scoring (CPU container) | — | ~0.5 | <$0.5 Modal, plus ~$16 of White Circle credits for 6,400 completions at ~$0.0025 per checked event (**estimate**: the coordinator read one test event off the balance; if each policy counts as an event, ×3 = ~$48), out of $500 |
@@ -510,6 +522,8 @@ no GGUF or MLX path of its own.
 | (b2) DPO smoke: 93 pilot pairs ≤ 32,768 tokens per sequence, 24 single-pair steps, from the merged SFT smoke checkpoint | 1× B200, FA4 | pass: rows accepted, loss finite, `logps/chosen` and `logps/rejected` logged, rewards/accuracies 1.0 from step 3, adapter saved | 9,473 tok/s median (both sequences) | 60.5 GB at 54,484 pair tokens | 180 s (83 s of training) |
 | (b2) long-pair probe: the 14 longest pilot pairs (42.6k–57.8k tokens per sequence), `max_length` 65536, 24 steps, no save | 1× B200, FA4 | pass: no OOM | 6,100 tok/s on the longest pair (18.9 s per step) | 107.0 GB at 115,376 pair tokens (57,778 per sequence), 135.9 GB reserved, 140.1 GB in `nvidia-smi` | 445 s (371 s of training) |
 | (b2) merge test of the DPO smoke adapter | CPU, 8 cores, 64 GiB | pass: 8,918,026,240 parameters | — | — | 117 s |
+| (b2) loss test, sigmoid: 76 pairs ≤ 16,384 per sequence, 19 steps × 4, 9 held out | 1× B200 | pass: 0 rows filtered; held-out accuracy 1.0, `rewards/chosen` −10.27, margin 9.74 | 9,328 tok/s | 42.1 GB training peak, 49.4 GB reserved, 51.4 GB `nvidia-smi` | 193 s (146 s of training) |
+| (b2) loss test, `[sigmoid, sft]`: same pairs, split and seed | 1× B200 | pass: held-out accuracy 1.0, `rewards/chosen` +2.01, margin 4.30 | 9,085 tok/s | 49.4 GB training peak, 57.5 GB reserved, 59.7 GB `nvidia-smi` | 257 s (159 s of training) |
 
 Peak allocated memory on the B200 grows linearly with the row: 79.7 GB at 35,662 tokens, 91.5 at 42,472, 96.2 at
 45,141, 100.7 at 47,753, 117.9 at 57,609, about **17.6 GB + 1.74 GB per 1k tokens** (fit to measured points). By

@@ -15,19 +15,21 @@ PROVIDERS = {
     "openai": ("https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY"),
 }
 
-# USD per million tokens (prompt, completion), read from each provider's /models on 2026-12-02.
+# USD per million tokens (prompt, completion, cached prompt), read from each provider's /models on 2026-12-03.
 PRICES = {
-    ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"): (0.30, 1.20),
-    ("nebius", "Qwen/Qwen3-30B-A3B-Instruct-2507"): (0.10, 0.30),
-    ("nebius", "MiniMaxAI/MiniMax-M3.1-Flash"): (0.15, 0.60),
-    ("nebius", "google/gemma-3-27b-it"): (0.10, 0.30),
-    ("nebius", "openai/gpt-oss-120b"): (0.15, 0.60),
-    ("nebius", "zai-org/GLM-5.3-Flash"): (0.15, 0.50),
-    ("openrouter", "deepseek/deepseek-v4.1-flash-1017"): (0.02, 0.20),
-    ("mistral", "mistral-small-2603"): (0.15, 0.60),
-    ("openai", "gpt-4.1-mini"): (0.40, 1.60),
-    ("nebius", "reflection/beam"): (0.25, 1.00),
+    ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"): (0.30, 1.20, 0.006),
+    ("nebius", "Qwen/Qwen3-30B-A3B-Instruct-2507"): (0.10, 0.30, 0.10),
+    ("nebius", "MiniMaxAI/MiniMax-M3.1-Flash"): (0.15, 0.60, 0.015),
+    ("nebius", "google/gemma-3-27b-it"): (0.10, 0.30, 0.04),
+    ("nebius", "openai/gpt-oss-120b"): (0.15, 0.60, 0.10),
+    ("nebius", "zai-org/GLM-5.3-Flash"): (0.15, 0.50, 0.03),
+    ("nebius", "reflection/beam"): (0.25, 1.00, 0.05),
+    ("openrouter", "deepseek/deepseek-v4.1-flash-1017"): (0.02, 0.20, 0.02),
+    ("mistral", "mistral-small-2603"): (0.15, 0.60, 0.15),
+    ("openai", "gpt-4.1-mini"): (0.40, 1.60, 0.10),
 }
+# Tax a provider takes from the balance on top of usage: Nebius charges 21 percent VAT.
+TAX = {"nebius": 1.21}
 
 # Extra request fields that turn off or bound reasoning, per model. A "#think" suffix names the same API model with its
 # default reasoning left on.
@@ -38,6 +40,11 @@ EXTRA = {
     "MiniMaxAI/MiniMax-M3.1-Flash": {},
     # Beam refuses a retry turn whose earlier reasoning is not sent back; the retries here never send it.
     "reflection/beam": {"allow_missing_thinking": True},
+    # One OpenRouter backend for every call, at the fp4 weights Nebius serves, so the model behind a row is known.
+    "deepseek/deepseek-v4.1-flash-1017": {
+        "reasoning": {"enabled": False},
+        "provider": {"order": ["sail-research"], "quantizations": ["fp4"], "allow_fallbacks": False},
+    },
 }
 
 
@@ -59,7 +66,7 @@ class TruncatedError(ValueError):
 
 
 class Ledger:
-    """Thread-safe running cost; refuses new calls once `budget` USD is spent."""
+    """Thread-safe running cost, tax included; refuses new calls once `budget` USD is spent."""
 
     def __init__(self, budget, path):
         self.budget = budget
@@ -73,10 +80,15 @@ class Ledger:
         if self.spent >= self.budget:
             raise BudgetExceeded(f"spent ${self.spent:.3f} of ${self.budget:.2f}")
 
-    def add(self, provider, model, usage, seconds, purpose):
-        p_in, p_out = PRICES[(provider, model.split("#")[0])]
+    def add(self, provider, model, usage, seconds, purpose, served=None):
+        p_in, p_out, p_cached = PRICES[(provider, model.split("#")[0])]
         pt, ct = usage.get("prompt_tokens", 0), usage.get("completion_tokens", 0)
-        cost = (pt * p_in + ct * p_out) / 1e6
+        cached = (
+            (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
+            or usage.get("prompt_cache_hit_tokens")
+            or 0
+        )
+        cost = ((pt - cached) * p_in + cached * p_cached + ct * p_out) / 1e6 * TAX.get(provider, 1.0)
         with self._lock:
             self.spent += cost
             self.calls += 1
@@ -92,8 +104,10 @@ class Ledger:
                             "purpose": purpose,
                             "prompt_tokens": pt,
                             "completion_tokens": ct,
+                            "cached_tokens": cached,
                             "usd": round(cost, 6),
                             "seconds": round(seconds, 1),
+                            **(served or {}),
                         }
                     )
                     + "\n"
@@ -121,7 +135,8 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
             req = urllib.request.Request(url, data=json.dumps(body).encode(), headers=req_headers)
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 d = json.load(r)
-            ledger.add(provider, model, d.get("usage") or {}, time.time() - t0, purpose)
+            served = {"generation": d.get("id"), "served_by": d.get("provider")} if provider == "openrouter" else None
+            ledger.add(provider, model, d.get("usage") or {}, time.time() - t0, purpose, served)
             text = d["choices"][0]["message"].get("content") or ""
             if d["choices"][0].get("finish_reason") == "length":
                 raise TruncatedError(f"truncated at max_tokens={max_tokens}")

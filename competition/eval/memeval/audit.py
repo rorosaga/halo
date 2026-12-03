@@ -6,6 +6,7 @@ decoy or injection. A miss counts when both auditors flag overlapping text and n
 a label or of an earlier miss. Headline: agreed major misses per 100 gold items, per length bucket.
 """
 
+import hashlib
 import json
 import os
 import threading
@@ -47,6 +48,17 @@ Return only JSON: {"restatements": [miss numbers]}"""
 
 def _rules() -> str:
     return SYSTEM_PROMPT.split("Rules:", 1)[-1].strip()
+
+
+# Printed in every table: a change to the auditors, their settings, the prompts or the model's rules changes it.
+AUDIT_VERSION = (
+    "audit-v1-"
+    + hashlib.sha256(
+        json.dumps(
+            [AUDITORS, WINDOW_CHARS, MAX_TOKENS, REASONING_EFFORT, AUDIT_PROMPT, RESTATE_PROMPT, _rules()]
+        ).encode()
+    ).hexdigest()[:8]
+)
 
 
 def _labels(gold: dict) -> list[dict]:
@@ -177,6 +189,7 @@ def audit_row(row: dict, clients: list[tuple[ChatClient, tuple]], ledger: _Ledge
         "n_tokens": item["n_tokens"],
         "n_windows": len(bounds),
         "n_gold": len(gold["facts"]) + len(gold["notes"]),
+        "n_planned": sum(g.get("source") == "planned" for g in gold["facts"] + gold["notes"]),
         "n_optional": len(gold["optional"]),
         "auditors": {
             m: {k: v for k, v in f.items() if k != "kept"} | {"n_kept": len(f["kept"])} for m, f in found.items()
@@ -252,6 +265,7 @@ def run_audit(args) -> dict:
         results = list(pool.map(lambda r: audit_row(r, clients, ledger, args.window_chars), rows))
     (out / "rows.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results))
     report = {
+        "version": AUDIT_VERSION,
         "auditors": [m for m, _, _ in AUDITORS],
         "prompt": {"audit": AUDIT_PROMPT, "restate": RESTATE_PROMPT},
         "window_chars": args.window_chars,
@@ -264,7 +278,10 @@ def run_audit(args) -> dict:
 
 
 def format_audit(report: dict, rows: list[dict]) -> str:
-    lines = ["bucket  rows  gold  major/100  either/100  all/100  before-restatement/100  major/row"]
+    lines = [
+        f"missed-content audit {report['version']}",
+        "bucket  rows  gold  major/100  either/100  all/100  before-restatement/100  major/row",
+    ]
     for name in ("xs", "s", "m", "l", "all"):
         b = report["by_bucket"].get(name)
         if b:
@@ -276,6 +293,15 @@ def format_audit(report: dict, rows: list[dict]) -> str:
     if report["by_bucket"]["failed_rows"]:
         lines.append(f"failed (not counted): {', '.join(report['by_bucket']['failed_rows'])}")
     lines.append(f"spent {report['spent_usd']} dollars")
+    lines.append("\nper row: gold from the plan / from the labellers, optional, agreed major misses (both / either)")
+    for r in sorted(
+        rows, key=lambda r: (["xs", "s", "m", "l"].index(r["bucket"]) if r["bucket"] in "xs s m l" else 9)
+    ):
+        misses = "failed" if r.get("failed") else f"{r['n_major']} / {r['n_major_either']}"
+        lines.append(
+            f"  {r['id']:12} {r['bucket']:3} {round(r['n_tokens']):>7} tok  gold {r['n_planned']:>3} / "
+            f"{r['n_gold'] - r['n_planned']:<3}  optional {r['n_optional']:>3}  major {misses}"
+        )
     lines.append("\nmajor misses (* = both auditors, else one):")
     for r in rows:
         for m in r.get("misses", []):

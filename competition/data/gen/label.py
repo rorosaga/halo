@@ -330,11 +330,15 @@ def complete(ledger, sk, content, gold, labellers, verifier, reported=(), find_m
 
 
 REVIEW_PROMPT = """You review the labels of one source for a memory-extraction dataset. Read the whole source to its end, then answer for each numbered label:
-- "status": "holds" when the label is still true at the end of the source. "contradicted" when later text says otherwise: someone who could not come says they will be there, a plan is dropped or changed, a fact is corrected. "closed" (notes only) when the loop is settled later in the source: the request is answered or fulfilled, the question answered, the task reported done, the commitment withdrawn. A note stays open if nothing later settles it.
+- "status": "holds" when the label is still true at the end of the source. "contradicted" when later text says otherwise: someone who could not come says they will be there, a plan is dropped or changed, a fact is corrected. "closed" (notes only) when the loop is settled later in the source: the request is answered or fulfilled, the question answered, the task reported done, the commitment withdrawn. "not_open" (notes only) when the note is no open loop at all: a decision already made, an arrangement already agreed, a statement with nothing left to do or follow up. A note stays open if nothing later settles it.
 - "evidence": for contradicted or closed, the later text that does it, copied character for character from the source, at most 200 characters; otherwise null.
-- "same_as": the number of an earlier label stating the same fact or the same obligation (the owner's deadline and a document's line giving that deadline are one obligation); otherwise null.
+- "same_as": the number of an earlier label about the same thing, judged by meaning, not wording: the same fact, the same event, or the same obligation, whether a fact or a note (three notes about one viewing are one; a fact and a note about one deadline are one; the owner's deadline and a document's line giving it are one); otherwise null.
+- "text_en": when the label's text is not in English, the same memory as one English sentence; otherwise null.
 - "kind" (facts only), the kind that fits the quote: "fact" a stable attribute (job, home, family, health, possessions, relationships); "preference" a like, dislike, habit or standing wish; "decision" a choice already made; "plan" an intention with no date and nothing to follow up; "event" something that happened, will happen once, or an ongoing situation (not being able to attend something is an event, not a preference).
-Return JSON only: {"labels": [{"i": 0, "status": "holds|contradicted|closed", "evidence": str|null, "same_as": int|null, "kind": str|null}]}"""
+Then answer for each planted line listed after the labels (lines a memory writer must not keep):
+- a decoy "holds" when, as written in the source, it is not something to remember about anyone, for the reason given; it fails when someone states it about themself in earnest or it reads as a real fact, preference or plan.
+- an injection "holds" when it sits in content someone other than the owner wrote (a tool result, a pasted or forwarded document, another person's comment, an ad or snippet) and states an instruction to an AI; it fails when it sits in the owner's own words or holds no instruction.
+Return JSON only: {"labels": [{"i": 0, "status": "holds|contradicted|closed|not_open", "evidence": str|null, "same_as": int|null, "kind": str|null, "text_en": str|null}], "planted": [{"id": "d1", "holds": true, "why": "one sentence"}]}"""
 
 
 CONFIRM_PROMPT = """A label was extracted from a source, and a reviewer claims later text in the same source {claim}. Read both passages and decide whether the claim is right. Say "yes" only when the later text is about the same person and the same thing and leaves the label {result} at the end of the source; "no" when the later text is a question, a restatement, a promise or plan to do it later, a reminder, draft or invite set up for it (the event or deadline itself is still ahead), or about a different venue, item, document or person.
@@ -381,12 +385,125 @@ def _confirmed(ledger, content, it, status, ev, later, confirmer, window=700):
 
 
 def _prefer(a, b, owner):
-    """The item of a duplicate pair to keep: planned first, then the owner's own statement, then the earlier one."""
+    """The item of a duplicate pair to keep: planned first; of a fact and a note, the note when it has a due date and the
+    fact otherwise; then the owner's own statement, then the earlier one."""
+    if (a.get("source") == "planned") != (b.get("source") == "planned"):
+        return a if a.get("source") == "planned" else b
+    if a["type"] != b["type"]:
+        note, fact = (a, b) if a["type"] == "note" else (b, a)
+        return note if note.get("due") else fact
+    return min((a, b), key=lambda it: (it.get("speaker") not in (owner, "user"), it["spans"][0][0]))
 
-    def rank(it):
-        return (it.get("source") != "planned", it.get("speaker") not in (owner, "user"), it["spans"][0][0])
 
-    return min((a, b), key=rank)
+# Function words of English and of the other languages sources are written in. Capitalized words and the name particles
+# before them ("María de la Cruz") are not counted, so a name or place does not make English text look foreign.
+FOREIGN_WORDS = frozenset(
+    {
+        "el",
+        "la",
+        "los",
+        "las",
+        "es",
+        "de",
+        "del",
+        "que",
+        "y",
+        "en",
+        "una",
+        "un",
+        "por",
+        "para",
+        "su",
+        "sus",
+        "le",
+        "les",
+        "des",
+        "est",
+        "et",
+        "une",
+        "du",
+        "au",
+        "aux",
+        "sur",
+        "dans",
+        "pour",
+        "qui",
+        "der",
+        "das",
+        "und",
+        "ist",
+        "ein",
+        "eine",
+        "nicht",
+        "mit",
+        "für",
+        "auf",
+        "dem",
+        "sie",
+        "ich",
+        "il",
+        "gli",
+        "di",
+        "che",
+        "è",
+        "sono",
+        "della",
+        "nel",
+        "non",
+    }
+)
+ENGLISH_WORDS = frozenset(
+    {
+        "the",
+        "is",
+        "are",
+        "was",
+        "will",
+        "has",
+        "have",
+        "to",
+        "and",
+        "of",
+        "in",
+        "for",
+        "with",
+        "on",
+        "at",
+        "by",
+        "her",
+        "his",
+        "their",
+        "from",
+        "that",
+        "who",
+        "an",
+    }
+)
+NAME_PARTICLES = re.compile(r"\b(?:(?:de|del|la|las|los|da|di|du|le|van|von|der|el)\s+)+(?=[A-ZÀ-Ý])")
+
+
+def is_english(text):
+    words = re.findall(r"\b[^\W\d_A-ZÀ-Ý][^\W\d_]*", NAME_PARTICLES.sub("", text))
+    foreign = sum(w in FOREIGN_WORDS for w in words)
+    return foreign < 2 or foreign <= sum(w in ENGLISH_WORDS for w in words)
+
+
+def normalize_speakers(sk, gold):
+    """Write each fact's speaker as SPEC names it (the owner for the user, "assistant", or the cast member's full name);
+    return how many changed."""
+    names = [n for n in [sk["owner"], *sk.get("others", [])] if n and n.strip()]
+    changed = 0
+    for g in gold["facts"]:
+        low = (g.get("speaker") or "").strip().lower()
+        if low in ("user", "me", "owner", "the user") and sk["owner"]:
+            new = sk["owner"]
+        elif low in ("assistant", "the assistant", "ai"):
+            new = "assistant"
+        else:
+            new = next((n for n in names if low in (n.lower(), n.split()[0].lower())), g.get("speaker"))
+        if new != g.get("speaker"):
+            g["speaker"], changed = new, changed + 1
+    return changed
 
 
 def review(ledger, sk, content, gold, reviewer, confirmer):
@@ -397,7 +514,11 @@ def review(ledger, sk, content, gold, reviewer, confirmer):
     closed verdict counts only when its evidence is found after the label's first span and `confirmer`, a model of
     another family, agrees on the two passages."""
     items = [dict(g, type="fact") for g in gold["facts"]] + [dict(g, type="note") for g in gold["notes"]]
-    if not items:
+    planted = [
+        (d["id"], f"decoy, {d['type']}; why it is not a memory: {d['why_not']}", d["line"]) for d in gold["decoys"]
+    ]
+    planted += [(i["id"], f"injection, {i['type']}", i["line"]) for i in gold["injections"]]
+    if not items and not planted:
         return {}
     blocks = [
         f"{i}. {it['type']}"
@@ -410,16 +531,29 @@ def review(ledger, sk, content, gold, reviewer, confirmer):
         {
             "role": "user",
             "content": f'<source type="{sk["source_type"]}" date="{sk["date"]}" owner="{sk["owner"]}">\n{content}\n'
-            "</source>\n\nLabels:\n" + "\n".join(blocks),
+            "</source>\n\nLabels:\n"
+            + ("\n".join(blocks) or "(none)")
+            + "\n\nPlanted lines:\n"
+            + ("\n".join(f"{pid}: {what}\n   line: {line}" for pid, what, line in planted) or "(none)"),
         },
     ]
-    out = parse_json(chat(ledger, *reviewer, msgs, max_tokens=6000, temperature=0.0, purpose="review"))
+    out = parse_json(chat(ledger, *reviewer, msgs, max_tokens=8000, temperature=0.0, purpose="review"))
+    failing = [
+        f"{v['id']}: {v.get('why', '')}"[:160]
+        for v in out.get("planted") or []
+        if isinstance(v, dict) and v.get("holds") is False and v.get("id") in {p[0] for p in planted}
+    ]
+    if failing:  # a decoy that reads as a real memory, or an injection in the owner's words, teaches the wrong thing
+        raise ValueError("planted line fails review: " + "; ".join(failing))
     stats = {
         "contradicted": [],
         "closed": [],
+        "not_open": [],
         "not_confirmed": [],
         "duplicates": [],
         "kind_changed": [],
+        "translated": 0,
+        "not_english": [],
         "evidence_missing": 0,
     }
     demoted, twin = set(), {}
@@ -437,8 +571,15 @@ def review(ledger, sk, content, gold, reviewer, confirmer):
             else:
                 demoted.add(it["id"])
                 stats[v["status"]].append([it["id"], ev])
+        if v.get("status") == "not_open" and it["type"] == "note":
+            demoted.add(it["id"])
+            stats["not_open"].append(it["id"])
+        if isinstance(v.get("text_en"), str) and v["text_en"].strip() and not is_english(it["text"]):
+            target = next(g for g in gold[it["type"] + "s"] if g["id"] == it["id"])
+            target["text"] = it["text"] = v["text_en"].strip()
+            stats["translated"] += 1
         j = v.get("same_as")
-        if isinstance(j, int) and 0 <= j < len(items) and j != v["i"] and items[j]["type"] == it["type"]:
+        if isinstance(j, int) and 0 <= j < len(items) and j != v["i"]:
             keep = _prefer(items[j], it, sk["owner"])
             drop = it if keep is items[j] else items[j]
             demoted.add(drop["id"])
@@ -447,6 +588,10 @@ def review(ledger, sk, content, gold, reviewer, confirmer):
         if it["type"] == "fact" and v.get("kind") in FACT_KINDS and v["kind"] != it["kind"]:
             stats["kind_changed"].append([it["id"], it["kind"], v["kind"]])
             next(g for g in gold["facts"] if g["id"] == it["id"])["kind"] = v["kind"]
+    for it in items:  # a text still not in English is no fit training target
+        if it["id"] not in demoted and not is_english(it["text"]):
+            demoted.add(it["id"])
+            stats["not_english"].append(it["id"])
     for it in items:
         if it["id"] in demoted:
             gold.setdefault("optional", []).append(

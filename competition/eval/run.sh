@@ -9,7 +9,7 @@
 #   OUT    where replies and report.json go, outside the checkout (default: $HALO_SCRATCH or $TMPDIR, /memeval/<model>)
 #
 # Labels written into report.json: MEMEVAL_LABEL (display name), MEMEVAL_ROLE (base | base-fewshot | tuned | hosted).
-# Settings: MEMEVAL_MODE (whole | chunked: long inputs read in parts of about 10k tokens), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (4096), CONTEXT (65536), PORT (30000),
+# Settings: MEMEVAL_MODE (whole | chunked: long inputs read in parts of about 10k tokens), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (8192), CONTEXT (65536), PORT (30000),
 # MEMEVAL_BACKEND (auto | url | sglang | docker | transformers), BATCH_TOKENS (0 = sized from free GPU memory; transformers only),
 # CONCURRENCY (requests in flight to a server: 16 for SGLang, 8 for a url; 1 for a server that answers one at a time).
 #   url           an OpenAI-compatible server already running: MEMEVAL_BASE_URL, MEMEVAL_MODEL, and
@@ -38,7 +38,7 @@ OUT=$("$PY" -c "import os,sys; print(os.path.abspath(sys.argv[1]))" "$OUT")
 case "$OUT/" in "$REPO"/*) echo "OUT ($OUT) is inside the checkout; write outside it" >&2; exit 2 ;; esac
 SEEDS=${SEEDS:-0 1 2}
 TEMPERATURE=${TEMPERATURE:-0.05}
-MAX_TOKENS=${MAX_TOKENS:-4096}
+MAX_TOKENS=${MAX_TOKENS:-8192}
 CONTEXT=${CONTEXT:-65536}
 PORT=${PORT:-30000}
 SGLANG_IMAGE=${SGLANG_IMAGE:-public.ecr.aws/whitecircle/halo:sglang-0.5.22-1.3.0}

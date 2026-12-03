@@ -781,6 +781,10 @@ class ClientTests(unittest.TestCase):
 
 
 class AuditTests(unittest.TestCase):
+    def test_every_table_names_the_protocol_version(self):
+        report = {"version": audit.AUDIT_VERSION, "by_bucket": {"failed_rows": []}, "spent_usd": 0}
+        self.assertTrue(audit.format_audit(report, []).startswith(f"missed-content audit {audit.AUDIT_VERSION}"))
+
     TEXT = "aaaa\n\nAna: I start at the bakery on Monday.\n\nAna: My sister Lia lives in Porto."
 
     def test_window_keeps_found_uncovered_quotes_with_absolute_spans(self):

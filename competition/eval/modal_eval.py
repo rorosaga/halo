@@ -30,7 +30,7 @@ def _image(ref: str) -> modal.Image:
         .entrypoint([])
         .env({"HF_HOME": "/mnt/halo/hf", "TMPDIR": "/mnt/halo/tmp", "HALO_SCRATCH": "/mnt/halo/eval"})
         .add_local_dir(COMPETITION / "eval", EVAL, ignore=["**/__pycache__", "**/.ruff_cache"])
-        .add_local_file(COMPETITION / "data" / "gen" / "prompt.py", "/opt/hc/competition/data/gen/prompt.py")
+        .add_local_dir(COMPETITION / "data" / "gen", "/opt/hc/competition/data/gen", ignore=["**/__pycache__"])
     )
 
 
@@ -119,13 +119,17 @@ def smoke_transformers(model: str = BASE_MODEL) -> list[dict]:
     ]
 
 
-@app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=60 * 60)
+# The tune job's wall-clock cap, set from the money left in its GO: each seed is its own run and lands on the Volume
+# before the next starts, so the cap loses at most the seed in flight.
+TUNE_TIMEOUT_S = 17 * 60
+
+
+@app.function(image=halo_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=TUNE_TIMEOUT_S)
 def tune_transformers(model: str = BASE_MODEL) -> list[dict]:
-    """The reference route on the smoke items: greedy (speed and replies against smoke), then run.sh's default."""
+    """The reference route on the smoke items at run.sh's default sampling, one run per seed (spread and speed)."""
     items = _smoke_items("tune-transformers")
     return [
-        _score(model, items, "tune-transformers-t0", "transformers", "0", 0.0),
-        _score(model, items, "tune-transformers-default", "transformers", "0 1 2"),
+        _score(model, items, f"tune-transformers-default-seed{seed}", "transformers", str(seed)) for seed in range(3)
     ]
 
 

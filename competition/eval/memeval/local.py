@@ -1,7 +1,8 @@
 """Generate replies in-process with transformers on one GPU: the reference route, the one the stock Halo image runs.
 
-Rows go longest first into batches sized from the GPU memory left after loading and the model's KV cache per token;
-a batch that runs out of memory is split in half and retried. At temperature 0 decoding is greedy.
+Rows go longest first into batches sized from the GPU memory left after loading and the model's KV cache per token,
+with the batch's padded prompt capped for the prefill; a batch that runs out of memory is split in half and retried.
+At temperature 0 decoding is greedy.
 """
 
 import time
@@ -9,11 +10,12 @@ import time
 import torch
 from transformers import AutoModelForImageTextToText, AutoTokenizer
 
-# Reply tokens each row reserves in the batch budget: base replies measured at most 1,523 tokens (20 items); a longer
-# reply still runs to max_tokens, and the memory headroom below absorbs it.
-REPLY_RESERVE = 2048
-# Share of free memory after loading that the KV cache of one batch may take.
+# Share of free memory after loading that the KV cache of one batch may take; each row reserves max_tokens, since one
+# reply that loops to the limit grows every row's cache.
 KV_SHARE = 0.6
+# Padded prompt tokens prefilled in one batch: the prefill's activations, not the cache, bound a batch of long rows.
+# An H100 prefilled 108,939 in one batch of Ministral 3 8B; about 290k ran out of memory.
+PREFILL_TOKENS = 108_000
 
 
 class LocalModel:
@@ -55,12 +57,13 @@ class LocalModel:
         return self.tokenizer(text, add_special_tokens=False)["input_ids"]
 
     def _batches(self, encoded: list[tuple[str, list[int]]], max_tokens: int):
-        """Longest first; a batch grows while its padded prompts plus reserved replies fit ``batch_tokens``."""
-        reserve = min(max_tokens, REPLY_RESERVE)
+        """Longest first; a batch grows while its padded prompts plus replies fit ``batch_tokens`` and its padded
+        prompts fit ``PREFILL_TOKENS``."""
         batch: list[tuple[str, list[int]]] = []
         for key, ids in sorted(encoded, key=lambda e: -len(e[1])):
-            width = (len(batch[0][1]) if batch else len(ids)) + reserve
-            if batch and (len(batch) + 1) * width > self.batch_tokens:
+            prompt = len(batch[0][1]) if batch else len(ids)
+            rows = len(batch) + 1
+            if batch and (rows * (prompt + max_tokens) > self.batch_tokens or rows * prompt > PREFILL_TOKENS):
                 yield batch
                 batch = []
             batch.append((key, ids))
@@ -74,6 +77,7 @@ class LocalModel:
         mask = torch.tensor([[0] * (width - len(ids)) + [1] * len(ids) for _, ids in batch], device="cuda")
         torch.manual_seed(seed)
         start = time.monotonic()
+        out = None
         try:
             with torch.inference_mode():
                 out = self.net.generate(
@@ -86,13 +90,15 @@ class LocalModel:
         except torch.OutOfMemoryError:
             if len(batch) == 1:
                 raise
-            del input_ids, mask
-            torch.cuda.empty_cache()
-            half = len(batch) // 2
-            first, t1 = self._generate(batch[:half], sampling, max_tokens, seed)
-            second, t2 = self._generate(batch[half:], sampling, max_tokens, seed)
-            return first + second, t1 + t2
-        return out[:, width:].tolist(), time.monotonic() - start
+        if out is not None:
+            return out[:, width:].tolist(), time.monotonic() - start
+        # Retried only here, outside the except block: inside it the traceback still holds the failed batch's tensors.
+        del input_ids, mask
+        torch.cuda.empty_cache()
+        half = len(batch) // 2
+        first, t1 = self._generate(batch[:half], sampling, max_tokens, seed)
+        second, t2 = self._generate(batch[half:], sampling, max_tokens, seed)
+        return first + second, t1 + t2
 
     def complete_many(self, jobs: list[tuple[str, list[dict]]], *, temperature, top_p, max_tokens, seed):
         """Yield (key, reply) for each (key, messages) job, a batch at a time; reply as ``ChatClient.complete``."""
