@@ -1,5 +1,6 @@
 """Bring rows already built to schema 3 without rebuilding them: the judge-check repairs (speaker from the quoted
-line, no relative time words, near-duplicates folded), then fade and stake, then each row's prompt and target.
+line, no relative time words, near-duplicates folded), then fade and stake, then each row's prompt and target. A
+row already grounded (and, if held-out, judged under memeval's current prompt) passes through unchanged.
 
 usage: python -m gen.reclassify --rows IN.jsonl --out OUT.jsonl [--budget 1] [--deepseek openrouter]
 """
@@ -13,10 +14,12 @@ from pathlib import Path
 from .build import DEEPSEEK, VERIFIER, build_target, hosted
 from .classify import classify
 from .judge_checks import (
+    SUPPORT_KEEP_SHA,
     apply_judge_checks,
     drop_idle_notes,
     drop_undated_page_notes,
     keep_planned_only,
+    planned_lost,
     second_judge,
     source_author,
 )
@@ -66,15 +69,27 @@ def main():
         model = hosted(VERIFIER, args.deepseek)
         title = row["meta"].get("title") or ""
         row["meta"]["source_author"] = source_author(sk, title)
+        earlier = row["meta"].get("judge_checks") or {}
+        if "grounded" in earlier and (
+            not row["meta"]["held_out"] or earlier.get("second_judge_prompt") == SUPPORT_KEEP_SHA
+        ):
+            # Built or reclassified with the ground pass and, if held-out, judged under the current prompt: current.
+            row["meta"]["judge_checks"]["secrets_masked"] = masked
+            return row
         row["meta"]["judge_checks"] = apply_judge_checks(ledger, sk, row["content"], row["gold"], model, title)
         moved = keep_planned_only(row["gold"]) if row["meta"].get("sparse") else 0
         row["meta"]["judge_checks"]["sparse_moved"] = moved
         if row["meta"]["held_out"]:
-            asked, gone = second_judge(ledger, row["content"], row["gold"])
-            row["meta"]["judge_checks"] |= {"second_judge_asked": asked, "second_judge_moved": gone}
+            asked, gone = second_judge(ledger, row["content"], row["gold"], row["date"])
+            row["meta"]["judge_checks"] |= {
+                "second_judge_asked": asked,
+                "second_judge_moved": gone,
+                "second_judge_prompt": SUPPORT_KEEP_SHA,
+            }
         row["meta"]["classes"] = classify(ledger, sk, row["content"], row["gold"], model)
         row["meta"]["judge_checks"]["idle_notes"] = drop_idle_notes(row["gold"])
         row["meta"]["judge_checks"]["undated_page_notes"] = drop_undated_page_notes(sk, row["gold"])
+        row["meta"]["planned_lost"] = planned_lost(row["gold"])
         row["meta"]["schema_version"] = SCHEMA_VERSION
         row["meta"]["judge_checks"]["secrets_masked"] = masked
         target = json.dumps(build_target(row["gold"]), ensure_ascii=False)
@@ -86,7 +101,7 @@ def main():
     with ThreadPoolExecutor(args.workers) as ex, open(args.out, "w") as f:
         for row in ex.map(one, rows):
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
-            logger.info("%s %s", row["id"], row["meta"]["classes"])
+            logger.info("%s %s", row["id"], row["meta"].get("classes"))
     logger.info("spent %.3f dollars on %d calls", ledger.spent, ledger.calls)
 
 

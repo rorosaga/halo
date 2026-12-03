@@ -43,6 +43,7 @@ PRICES = {
     ("openrouter", "deepseek/deepseek-v4.1-flash-1017"): (0.02, 0.20, 0.02),
     ("mistral", "mistral-small-2603"): (0.15, 0.60, 0.15),
     ("openai", "gpt-4.1-mini"): (0.40, 1.60, 0.10),
+    ("openai", "gpt-5-mini"): (0.25, 2.00, 0.025),
     ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"): (0.30, 1.20, 0.007),
 }
 # Tax a provider takes from the balance on top of usage: Nebius charges 21 percent VAT.
@@ -54,6 +55,7 @@ EXTRA = {
     "deepseek-ai/DeepSeek-V4.1-Flash-1017": {"chat_template_kwargs": {"thinking": False}},
     "openai/gpt-oss-120b": {"reasoning_effort": "low"},
     "zai-org/GLM-5.4": {"reasoning_effort": "low"},
+    "gpt-5-mini": {"reasoning_effort": "low"},
     "deepseek-ai/DeepSeek-V4.1-Flash-1017#think": {},
     "MiniMaxAI/MiniMax-M3.1-Flash": {},
     # Beam refuses a retry turn whose earlier reasoning is not sent back; the retries here never send it.
@@ -71,9 +73,14 @@ REASONING_HEADROOM = {
     "MiniMaxAI/MiniMax-M3.1-Flash": 10000,
     "openai/gpt-oss-120b": 3000,
     "zai-org/GLM-5.4": 6000,
+    "gpt-5-mini": 6000,
     "reflection/beam": 2000,
     "deepseek-ai/DeepSeek-V4.1-Flash-1017#think": 8000,
 }
+
+
+# OpenAI reasoning models take max_completion_tokens and only the default temperature.
+COMPLETION_TOKENS_ONLY = frozenset({"gpt-5-mini"})
 
 
 class BudgetExceeded(RuntimeError):
@@ -153,6 +160,9 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
             "temperature": temperature,
             **EXTRA.get(model, {}),
         }
+        if model in COMPLETION_TOKENS_ONLY:
+            body["max_completion_tokens"] = body.pop("max_tokens")
+            del body["temperature"]
         url, key_var = PROVIDERS[provider]
         req_headers = {
             "Authorization": AUTH_SCHEME.get(provider, "Bearer ") + os.environ[key_var],

@@ -102,10 +102,18 @@ With `--judge-model`, a judge reads each session's gold observations beside the 
 
 The headline is agreed major misses per 100 gold items, per length bucket. `rows.jsonl` lists every miss for reading, and `calls.jsonl` keeps every call, so a rerun pays only for what failed. A row where either auditor's reply fails or is cut off is listed and not counted. Every table prints the protocol's version (`audit-v1-` and a hash of the auditors, their settings, both prompts and the rules): numbers are comparable only under one version.
 
+## Models that build the gold and models that measure it
+
+No model measures a question it also answers in the build.
+
+- Build (`competition/data/gen`): the planners, renderers, labellers, verifier and confirmer `build.py` names. GLM-5.4 (`judge_checks.SECOND_JUDGE`) asks `judge_support_keep` about every required held-out item and moves what fails to optional. gpt-5-mini (`judge_checks.GROUND_MODEL`) rewrites each required text from its quote, with a keep verdict in the same call.
+- Missed-content audit: Kimi-K3.1-Pro and GLM-5.4 (`memeval.audit.AUDITORS`). GLM judges labels in the build but writes none, so it can still look for what they missed.
+- Gold precision: Kimi-K3.1-Pro and gpt-5.4-mini answer `judge_support_keep` at reasoning effort low. Items the two split on are asked once more, and both the single-run and the after-re-ask figures are reported. Two strict judges flip on about a fifth of borderline items, so neither figure reaches 100 on clean gold.
+
 ## Where a judge is unavoidable
 
 - Unmatched predictions. The headline counts a prediction that matches no gold as wrong. On rendered data some are true minor facts the gold missed, so deterministic precision is a lower bound. Measure the gap once with a judge on a sample, asking whether its quote supports it and whether it is worth keeping, and report it beside the headline.
-- Gold labels. `memeval.judge.judge_support_keep` asks two questions of each labelled item, separately: does its quote state it (supported), and is it worth keeping under the rules (keep). It is given the source's date, so a relative day resolved to a date counts as stated. The support check of the gold and the data build's own check both use it, so a rejected label says which fix it needs. Its prompt hash (`SUPPORT_KEEP_SHA`) follows the extraction rules and is recorded with every result.
+- Gold labels. `memeval.judge.judge_support_keep` asks two questions of each labelled item, separately: does its quote state it (supported), and is it worth keeping under the rules (keep). The passage around the quote may supply only what a pronoun or a clipped subject refers to, and the source's date resolves a relative day; anything else the item claims must be in the quote. The support check of the gold and the data build's own check both use it, so a rejected label says which fix it needs. Its prompt hash (`SUPPORT_KEEP_SHA`) follows the extraction rules and is recorded with every result.
 - Swapped relations and flipped polarity. Keys and anchors catch a wrong value. "Ana's sister is a nurse" against "Ana is a nurse", or "is not a pharmacist", needs an entailment check (MiniCheck, HHEM) or a judge. A word rule for negation would refuse idioms such as "can't stand coriander" for "dislikes coriander". A flipped statement scores no higher than the correct one, so RL gains nothing from it.
 - Paraphrases the keys do not list. "Mom" for "mum", "twenty nineteen" for "2019" and "pictures" for "photos" fail. The data generator writes keys with alternatives (`mum|mother|mom`), and a judge covers the rest.
 

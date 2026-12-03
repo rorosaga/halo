@@ -12,7 +12,11 @@ from .llm import chat, parse_json
 from .plan import REMEMBER_REQUEST
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "eval"))  # memeval: halo-eval's package, stdlib only
-from memeval import checks, judge  # noqa: E402
+from memeval import (  # noqa: E402
+    checks,
+    judge,
+    match,  # noqa: E402
+)
 from memeval.match import content_stems, fold  # noqa: E402
 
 REWRITE_PROMPT = """Each numbered memory below comes with the date of the message it was taken from. Rewrite each so that:
@@ -27,6 +31,18 @@ SUPPORT_PROMPT = """You check memories extracted from the source below. Each ite
 - "passing": true when the item is a passing detail the owner would not ask about months later (a step of the day's logistics, a remark, a maybe), or when it tells someone else's act, or words forwarded or quoted to the owner, as the owner's own act or decision; false otherwise.
 - "author": when the quote sits inside a document that a participant pastes, forwards or shows (a letter, quotation, receipt, email, notice, listing), the person or organisation that wrote the document, as the source names it; otherwise null.
 Return JSON only: {"items": [{"id": "p7", "supported": true, "passing": false, "author": null}]}, one entry per item."""
+GROUND_PROMPT = """You rewrite memories so that each states only what its quote states. Each item gives its id, its type, who said the quote, the date of the message, the quote, the message or paragraph holding the quote, and the current text. For every item return:
+- "text": one sentence stating only what the quote states: the subject named in full (from the speaker or the message when the quote says "I" or "she" or leaves the subject out), relative days ("tomorrow", "tonight", "next Friday") replaced by their date from the message date (YYYY-MM-DD, never the word and the date together), and nothing from elsewhere in the source. Write the memory itself, never that someone said it: "Amirul Ismail will confirm the deposit date in the chat", not "Amirul Ismail said he will confirm the deposit date". A proposal stays a proposal ("suggested locking the menu", not "locked the menu"); an act is credited only to whoever the quote says did it; a detail the quote lacks is cut ("would rather sand a door than pick up a brush", not "has turned down paint-only jobs"). A change names the old value only when the quote names it. A note keeps its open loop: what is still to be done, and by whom.
+- "quote": the quote unchanged, or a wider exact substring of the same message, at most 240 characters, when one sentence more carries a detail worth keeping. Copy it character for character.
+- "keep": false for a side character of a page or chat who is neither the owner nor close to the owner (on a web page, the people and organisations the page presents are not side characters), for another person's chore or a reminder addressed to someone else, and for a passing working detail (a step of the day's logistics, a remark); true otherwise.
+- "said_by": on a web page only, the full name of the person whose own words the quote gives when the page quotes a named person; null for the page's own statements and in chats.
+Return JSON only: {"items": [{"id": "p7", "text": "...", "quote": "...", "keep": true, "said_by": null}]}, one entry per item."""
+GROUND_MODEL = ("openai", "gpt-5-mini")
+GROUND_GROUP = 15
+# A change's old value: "moved from Valencia to Porto" names Valencia.
+CHANGE_FROM = re.compile(r" from (?P<old>[^,.;]{1,60}?) to ")
+MESSAGE_CHARS = 2400
+SUPPORT_KEEP_SHA = judge.SUPPORT_KEEP_SHA
 # Held-out rows: halo-eval's keep-and-support judge, from a family other than DeepSeek, on labeller items.
 SECOND_JUDGE = ("nebius", "zai-org/GLM-5.4")
 SECOND_JUDGE_GROUP = 15
@@ -268,25 +284,85 @@ def dated_plans_to_notes(sk, content, gold):
     return made, folded
 
 
-def _best_sentence(content, marks, it):
-    """The sentence of the message holding the item's quote with the most of its key phrases, then the most of its
-    text's content words, as (quote, span); None when it is the quote already or shares nothing."""
-    pos = it["spans"][0][0]
-    bounds = [p for p, _ in marks] + [len(content)]
-    start = max((p for p in bounds[:-1] if p <= pos), default=0)
-    end = min((p for p in bounds if p > pos), default=len(content))
-    keys = [k.split("|")[0].strip().lower() for k in it.get("keys") or [] if k.strip()]
-    want = content_stems(it["text"])
-    best, best_score = None, (0, 0)
-    for m in SENTENCE.finditer(content, start, end):
-        quote = HEADER.sub("", m[0]).strip() if m.start() == start else m[0].strip()
-        if not quote or len(quote) > 240 or quote == it["quote"]:
-            continue
-        score = (sum(k in quote.lower() for k in keys), len(want & content_stems(quote)))
-        if score > best_score:
-            begin = content.index(quote, m.start())
-            best, best_score = (quote, [begin, begin + len(quote)]), score
-    return best
+def _message(content, marks, pos):
+    """(start, end) of the message holding `pos`; a message longer than MESSAGE_CHARS (a page, a long paste) narrows
+    to the lines within half that on either side."""
+    start = max((p for p, _ in marks if p <= pos), default=0)
+    end = min((p for p, _ in marks if p > pos), default=len(content))
+    if end - start > MESSAGE_CHARS:
+        half = MESSAGE_CHARS // 2
+        lo, hi = max(start, pos - half), min(end, pos + half)
+        lo = content.rfind("\n", start, lo) + 1 or start
+        cut = content.find("\n", hi, end)
+        start, end = max(lo, start), cut if cut >= 0 else end
+    return start, end
+
+
+def _ground_group(ledger, sk, content, marks, items, model):
+    listing = "\n\n".join(
+        f"[{it['id']}] type: {it.get('kind') or 'note'}"
+        + (f" (due {it['due']})" if it.get("due") else "")
+        + f"\nsaid by: {it.get('speaker') or sk['owner'] or 'the page'}"
+        + f"\nmessage date: {anchor_date(content, it['spans'][0][0], dt.date.fromisoformat(sk['date']))}"
+        + f"\nquote: {it['quote']}\nmessage:\n{content[slice(*_message(content, marks, it['spans'][0][0]))]}"
+        + f"\ncurrent text: {it['text']}"
+        for it in items
+    )
+    owner = f"The owner is {sk['owner']}." if sk["owner"] else "This is a web page; it has no owner."
+    msgs = [
+        {"role": "system", "content": GROUND_PROMPT},
+        {
+            "role": "user",
+            "content": f"A {sk['source_type'].replace('_', ' ')} dated {sk['date']}. {owner}\n\n{listing}",
+        },
+    ]
+    out = parse_json(chat(ledger, *model, msgs, max_tokens=6000, temperature=0.0, purpose="ground"))
+    return {str(v.get("id", "")).strip("[]"): v for v in out.get("items") or [] if isinstance(v, dict)}
+
+
+def ground(ledger, sk, content, gold, marks, model=GROUND_MODEL):
+    """Write every required item's text from its quote alone, in groups of GROUND_GROUP, one call each. Code keeps a
+    returned quote only when it is an exact substring of the item's message, at most 240 characters, holding the old
+    quote; cuts a change's old value the quote does not name; drops keys the new text no longer carries; credits a page
+    quote to the named person it gives; moves an item the call does not keep to gold.optional. An item the call leaves
+    out stands. Returns the counts."""
+    counts = {"grounded": 0, "texts_changed": 0, "quotes_widened": 0, "ground_dropped": 0, "speaker_named": 0}
+    items = [(key, it) for key in ("facts", "notes") for it in gold[key]]
+    for k in range(0, len(items), GROUND_GROUP):
+        group = items[k : k + GROUND_GROUP]
+        got = _ground_group(ledger, sk, content, marks, [it for _, it in group], model)
+        for key, it in group:
+            v = got.get(it["id"])
+            if not v:
+                continue
+            counts["grounded"] += 1
+            if v.get("keep") is False:
+                gold[key].remove(it)
+                _to_optional(gold, it, key[:-1], "ground: not worth keeping")
+                counts["ground_dropped"] += 1
+                continue
+            quote = v.get("quote").strip() if isinstance(v.get("quote"), str) else ""
+            if quote != it["quote"] and it["quote"] in quote and len(quote) <= 240:
+                lo, hi = _message(content, marks, it["spans"][0][0])
+                at = content.find(quote, lo, hi)
+                if at >= 0 and at <= it["spans"][0][0] < at + len(quote):
+                    it["quote"], it["spans"] = quote, [[at, at + len(quote)]]
+                    counts["quotes_widened"] += 1
+            text = v.get("text").strip() if isinstance(v.get("text"), str) else ""
+            if text:
+                if (old := CHANGE_FROM.search(text)) and not content_stems(old["old"]) <= content_stems(it["quote"]):
+                    text = text[: old.start()] + " to " + text[old.end() :]
+                if text != it["text"]:
+                    it["text"] = text
+                    counts["texts_changed"] += 1
+                if it.get("keys"):
+                    it["keys"] = [g for g in it["keys"] if match.keys_present(text, [g])]
+            said = v["said_by"].strip() if isinstance(v.get("said_by"), str) else ""
+            page_quote = sk["source_type"] == "web_page" and key == "facts" and said and said in content
+            if page_quote and said != it.get("speaker"):
+                it["speaker"] = said
+                counts["speaker_named"] += 1
+    return counts
 
 
 def _judge_support(ledger, sk, content, items, model):
@@ -309,12 +385,11 @@ def _judge_support(ledger, sk, content, items, model):
 def check_support(ledger, sk, content, gold, model):
     """Ask one judge call whether each required item's quote states its text, whether a labeller item is a passing
     detail, and who wrote a quote inside a shown document. A fact a chat participant is credited with in such a document
-    goes to its author. An unsupported planned item moves to the best sentence of its own message if a second call
-    accepts it; every other unsupported item, and every passing labeller item, goes to gold.optional. An item the judge
+    goes to its author; an unsupported item, and a passing labeller item, goes to gold.optional. An item the judge
     leaves out stands. Returns the counts."""
     items = [(key, it) for key in ("facts", "notes") for it in gold[key]]
     if not items:
-        return {"unsupported": 0, "requoted": 0, "support_dropped": 0, "passing": 0, "document_author": 0}
+        return {"unsupported": 0, "passing": 0, "document_author": 0}
     got = _judge_support(ledger, sk, content, [it for _, it in items], model)
     marks = checks.headers(content, sk["source_type"], sk["owner"])
     cast = {s for _, s in marks}
@@ -341,32 +416,10 @@ def check_support(ledger, sk, content, gold, model):
     for key, it in passing:
         gold[key].remove(it)
         _to_optional(gold, it, key[:-1], "passing detail")
-    retry = []
     for key, it in failing:
-        found = _best_sentence(content, marks, it) if it.get("source") == "planned" else None
-        if found:
-            retry.append((key, it, found))
-        else:
-            gold[key].remove(it)
-            _to_optional(gold, it, key[:-1], "quote does not state the item")
-    requoted = 0
-    if retry:
-        moved = [dict(it, quote=q, spans=[span]) for _, it, (q, span) in retry]
-        again = _judge_support(ledger, sk, content, moved, model)
-        for key, it, (q, span) in retry:
-            if again.get(it["id"], {}).get("supported") is True:
-                it["quote"], it["spans"] = q, [span]
-                requoted += 1
-            else:
-                gold[key].remove(it)
-                _to_optional(gold, it, key[:-1], "quote does not state the item")
-    return {
-        "unsupported": len(failing),
-        "requoted": requoted,
-        "support_dropped": len(failing) - requoted,
-        "passing": len(passing),
-        "document_author": authored,
-    }
+        gold[key].remove(it)
+        _to_optional(gold, it, key[:-1], "quote does not state the item")
+    return {"unsupported": len(failing), "passing": len(passing), "document_author": authored}
 
 
 class _LedgerClient:
@@ -388,22 +441,32 @@ class _LedgerClient:
         return {"content": text, "usage": {}}
 
 
-def second_judge(ledger, content, gold, model=SECOND_JUDGE):
-    """Held-out rows: ask halo-eval's judge_support_keep, in groups of SECOND_JUDGE_GROUP, about every required item the
-    labellers added; one it does not call both supported and worth keeping goes to gold.optional. Planned items are
-    not asked. Returns (asked, moved)."""
+def second_judge(ledger, content, gold, date, model=SECOND_JUDGE):
+    """Held-out rows: ask halo-eval's judge_support_keep, in groups of SECOND_JUDGE_GROUP, about every required item; a
+    planned item must be supported, a labeller item supported and worth keeping, else it goes to gold.optional.
+    Returns (asked, moved)."""
     client = _LedgerClient(ledger, *model)
-    asked = [(key, it) for key in ("facts", "notes") for it in gold[key] if it.get("source") != "planned"]
+    asked = [(key, it) for key in ("facts", "notes") for it in gold[key]]
     moved = 0
     for k in range(0, len(asked), SECOND_JUDGE_GROUP):
         group = asked[k : k + SECOND_JUDGE_GROUP]
-        verdicts, _ = judge.judge_support_keep(client, content, [it for _, it in group])
+        verdicts, _ = judge.judge_support_keep(client, content, [it for _, it in group], date=date)
         for (key, it), verdict in zip(group, verdicts, strict=True):
-            if verdict != (True, True):
+            planned = it.get("source") == "planned"
+            if not verdict or not verdict[0] or (not planned and not verdict[1]):
                 gold[key].remove(it)
                 _to_optional(gold, it, key[:-1], "second judge: unsupported or not worth keeping")
                 moved += 1
     return len(asked), moved
+
+
+def planned_lost(gold):
+    """The planned items that ended in gold.optional, with the step that moved each."""
+    return [
+        {"text": o["text"], "dropped_by": o.get("dropped_by", "labelling")}
+        for o in gold.get("optional", [])
+        if o.get("source") == "planned"
+    ]
 
 
 def fold_same_day_notes(sk, gold):
@@ -473,25 +536,31 @@ def fold_duplicates(sk, gold):
 
 def apply_judge_checks(ledger, sk, content, gold, model, title):
     """Run the repairs in order and return their counts; `title` is the page title of a web page. Code first (speakers,
-    speaker labels in quotes), then the text rewrite, dated plans to notes, the support call and the folds."""
+    speaker labels in quotes), then the ground pass (every text written from its quote), the relative-time rewrite of
+    what ground leaves, dated plans to notes, the support call and the folds."""
     if author := source_author(sk, title):
         relabelled, moved, dropped = fix_page_speakers(gold, author), 0, 0
     else:
         relabelled, moved, dropped = fix_speakers(sk, content, gold)
     prefixes = strip_speaker_prefix(sk, content, gold)
+    grounded = ground(ledger, sk, content, gold, checks.headers(content, sk["source_type"], sk["owner"]))
     rewritten, rt_dropped, converted = rewrite_texts(ledger, sk, content, gold, model)
     made, folded = dated_plans_to_notes(sk, content, gold)
     support = check_support(ledger, sk, content, gold, model)
-    return support | {
-        "speaker_prefix_cut": prefixes,
-        "dated_plans_made_notes": made,
-        "dated_plans_folded": folded,
-        "same_day_notes": fold_same_day_notes(sk, gold),
-        "speaker_relabelled": relabelled,
-        "speaker_moved_to_owner_line": moved,
-        "speaker_dropped": dropped,
-        "texts_rewritten": rewritten,
-        "texts_dropped": rt_dropped,
-        "remember_notes_made_facts": converted,
-        "near_duplicates": fold_duplicates(sk, gold),
-    }
+    return (
+        grounded
+        | support
+        | {
+            "speaker_prefix_cut": prefixes,
+            "dated_plans_made_notes": made,
+            "dated_plans_folded": folded,
+            "same_day_notes": fold_same_day_notes(sk, gold),
+            "speaker_relabelled": relabelled,
+            "speaker_moved_to_owner_line": moved,
+            "speaker_dropped": dropped,
+            "texts_rewritten": rewritten,
+            "texts_dropped": rt_dropped,
+            "remember_notes_made_facts": converted,
+            "near_duplicates": fold_duplicates(sk, gold),
+        }
+    )

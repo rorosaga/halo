@@ -19,10 +19,12 @@ from pathlib import Path
 from . import pools
 from .classify import classify
 from .judge_checks import (
+    SUPPORT_KEEP_SHA,
     apply_judge_checks,
     drop_idle_notes,
     drop_undated_page_notes,
     keep_planned_only,
+    planned_lost,
     second_judge,
     source_author,
 )
@@ -396,10 +398,12 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
     sparse = sk["bucket_target"] == "l"
     judged["sparse_moved"] = keep_planned_only(gold) if sparse else 0
     if held_out:
-        judged["second_judge_asked"], judged["second_judge_moved"] = second_judge(ledger, content, gold)
+        judged["second_judge_asked"], judged["second_judge_moved"] = second_judge(ledger, content, gold, sk["date"])
+        judged["second_judge_prompt"] = SUPPORT_KEEP_SHA
     classes = classify(ledger, sk, content, gold, verifier)
     judged["idle_notes"] = drop_idle_notes(gold)
     judged["undated_page_notes"] = drop_undated_page_notes(sk, gold)
+    lost = planned_lost(gold)
     target = build_target(gold)
     row = {
         "id": f"hc-{seed:06d}",
@@ -445,6 +449,7 @@ def build_item(ledger, seed, held_out, log, renderers=RENDERERS, deepseek="nebiu
             "n_optional": n_optional,
             "n_demoted": n_demoted,
             "judge_checks": judged,
+            "planned_lost": lost,
             "classes": classes,
             "schema_version": SCHEMA_VERSION,
             "labellers": label_stats,

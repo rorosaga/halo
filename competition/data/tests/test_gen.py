@@ -21,7 +21,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gen import build, classify, export, judge_checks, label, llm, render, skeleton  # noqa: E402
+from gen import build, classify, export, judge_checks, label, llm, reclassify, render, skeleton  # noqa: E402
 from gen import plan as plan_mod  # noqa: E402
 from gen.build import build_gold  # noqa: E402
 from gen.dates import resolve  # noqa: E402
@@ -718,6 +718,10 @@ class DocumentLanguageTests(unittest.TestCase):
         spanish = "Asimismo, el ascensor estará fuera de servicio el 12 de noviembre por la inspección anual."
         build.check_document_language([{"text": "fyi", "pasted": self.LETTER + "\n\n" + spanish}], [spanish])
 
+    def test_planned_lost_reads_optional_items_the_labelling_wrote_without_a_reason(self):
+        gold = {"optional": [{"text": "A.", "source": "planned"}, {"text": "B.", "source": "labellers"}]}
+        self.assertEqual(judge_checks.planned_lost(gold), [{"text": "A.", "dropped_by": "labelling"}])
+
     def test_a_page_note_without_a_date_goes_to_optional(self):
         gold = {
             "facts": [],
@@ -729,6 +733,41 @@ class DocumentLanguageTests(unittest.TestCase):
         moved = judge_checks.drop_undated_page_notes({"source_type": "web_page"}, gold)
         self.assertEqual((moved, [g["id"] for g in gold["notes"]]), (1, ["g1"]))
         self.assertEqual(judge_checks.drop_undated_page_notes({"source_type": "ai_chat"}, gold), 0)
+
+
+class ReclassifyTests(unittest.TestCase):
+    def test_only_rows_not_yet_grounded_or_judged_under_another_prompt_are_redone(self):
+        def row(rid, checks):
+            return {
+                "id": rid,
+                "content": "hello",
+                "source_type": "ai_chat",
+                "date": "2026-11-02",
+                "owner": "Ana Ruiz",
+                "gold": {"facts": [], "notes": [], "decoys": [], "injections": []},
+                "meta": {"held_out": True, "judge_checks": checks},
+            }
+
+        current = judge_checks.SUPPORT_KEEP_SHA
+        rows = [
+            row("a", {"grounded": 2, "second_judge_prompt": current}),
+            row("b", {"grounded": 2, "second_judge_prompt": "0ld"}),
+            row("c", {"second_judge_prompt": current}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(f"{tmp}/in.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+            argv = ["x", "--rows", f"{tmp}/in.jsonl", "--out", f"{tmp}/out.jsonl", "--workers", "1"]
+            with (
+                mock.patch.object(sys, "argv", argv),
+                mock.patch.object(reclassify, "apply_judge_checks", return_value={}) as checked,
+                mock.patch.object(reclassify, "classify", return_value={}),
+                mock.patch.object(reclassify, "second_judge", return_value=(0, 0)) as judged,
+            ):
+                reclassify.main()
+            out = {r["id"]: r for r in map(json.loads, Path(f"{tmp}/out.jsonl").read_text().splitlines())}
+        self.assertEqual((checked.call_count, judged.call_count), (2, 2))
+        self.assertEqual(out["a"]["meta"]["judge_checks"]["grounded"], 2)
+        self.assertEqual(out["b"]["meta"]["judge_checks"]["second_judge_prompt"], current)
 
 
 class RepeatTests(unittest.TestCase):
@@ -956,49 +995,101 @@ class JudgeCheckTests(unittest.TestCase):
         self.assertEqual(judge_checks.fold_same_day_notes(self.SK, gold), 1)
         self.assertEqual([n["id"] for n in gold["notes"]], ["n1", "n3"])
 
-    def test_an_unsupported_planned_item_is_requoted_and_a_pasted_quote_goes_to_its_author(self):
+    def test_an_unsupported_item_goes_to_optional_and_a_pasted_quote_goes_to_its_author(self):
         gold = {
             "facts": [
-                dict(
-                    self.fact("g1", "last spring", "Ana Ruiz", "Ana Ruiz teaches maths in Porto."),
-                    source="planned",
-                    keys=["maths"],
-                ),
+                dict(self.fact("g1", "last spring", "Ana Ruiz", "Ana Ruiz teaches maths in Porto."), source="planned"),
                 dict(
                     self.fact("p2", "the rent rises to 900 euros in June", "Ana Ruiz", "The rent rises to 900 euros."),
                     source="labellers",
                 ),
-                dict(
-                    self.fact("p3", "Since you teach maths in Porto", "Ana Ruiz", "Ana Ruiz likes markets."),
-                    source="labellers",
-                ),
+                dict(self.fact("p4", "Saturday market", "Ana Ruiz", "The market is on Saturday."), source="labellers"),
             ],
             "notes": [],
         }
-        gold["facts"].append(
-            dict(self.fact("p4", "Saturday market", "Ana Ruiz", "The market is on Saturday."), source="labellers")
-        )
-        first = {
+        reply = {
             "items": [
                 {"id": "g1", "supported": False},
                 {"id": "p2", "supported": True, "author": "Rui Costa"},
-                {"id": "p3", "supported": False},
                 {"id": "[p4]", "supported": True, "passing": True},
             ]
         }
-        second = {"items": [{"id": "g1", "supported": True}]}
-        with mock.patch.object(judge_checks, "chat", side_effect=[json.dumps(first), json.dumps(second)]):
+        with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)):
             counts = judge_checks.check_support(None, self.SK, self.CONTENT, gold, ("x", "y"))
+        self.assertEqual([g["id"] for g in gold["facts"]], ["p2"])
+        self.assertEqual(gold["facts"][0]["speaker"], "Rui Costa")
+        self.assertEqual(counts, {"unsupported": 1, "passing": 1, "document_author": 1})
+
+    def test_ground_writes_text_from_the_quote_and_code_checks_its_answer(self):
+        gold = {
+            "facts": [
+                dict(
+                    self.fact("g1", "I teach maths there", "Ana Ruiz", "Ana Ruiz teaches maths in Porto."),
+                    source="planned",
+                    keys=["maths", "Porto"],
+                ),
+                dict(self.fact("p2", "I moved to Porto", "Ana Ruiz", "Ana Ruiz moved to Porto."), source="labellers"),
+                dict(self.fact("p3", "Saturday market", "Ana Ruiz", "Ana Ruiz likes the market."), source="labellers"),
+                dict(self.fact("p4", "The ThinkPad is", "Ana Ruiz", "Ana Ruiz chose a ThinkPad."), source="labellers"),
+            ],
+            "notes": [],
+        }
+        reply = {
+            "items": [
+                {"id": "g1", "text": "Ana Ruiz teaches maths.", "quote": "I teach maths there", "keep": True},
+                {
+                    "id": "p2",
+                    "text": "Ana Ruiz moved from Lisbon to Porto.",
+                    "quote": "I moved to Porto last spring",
+                    "keep": True,
+                },
+                {"id": "p3", "text": "x", "quote": "Saturday market", "keep": False},
+                {
+                    "id": "p4",
+                    "text": "Ana Ruiz was told the ThinkPad is the pick.",
+                    "quote": "a line elsewhere",
+                    "keep": True,
+                },
+            ]
+        }
+        marks = judge_checks.checks.headers(self.CONTENT, "ai_chat", "Ana Ruiz")
+        with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)) as call:
+            counts = judge_checks.ground(None, self.SK, self.CONTENT, gold, marks)
+        self.assertEqual(call.call_args[0][1:3], judge_checks.GROUND_MODEL)
         by_id = {g["id"]: g for g in gold["facts"]}
-        self.assertEqual(by_id["g1"]["quote"], "I moved to Porto last spring and I teach maths there.")
-        self.assertEqual(by_id["p2"]["speaker"], "Rui Costa")
+        self.assertEqual(by_id["g1"]["keys"], ["maths"])  # a key the new text dropped is dropped
+        self.assertEqual(by_id["p2"]["text"], "Ana Ruiz moved to Porto.")  # an old value the quote lacks is cut
+        p2 = by_id["p2"]["spans"][0]
+        self.assertEqual(self.CONTENT[p2[0] : p2[1]], "I moved to Porto last spring")
+        self.assertEqual(by_id["p4"]["quote"], "The ThinkPad is")  # a quote outside the message is refused
         self.assertNotIn("p3", by_id)
-        self.assertNotIn("p4", by_id)
         self.assertEqual(
-            counts, {"unsupported": 2, "requoted": 1, "support_dropped": 1, "passing": 1, "document_author": 1}
+            counts,
+            {"grounded": 4, "texts_changed": 2, "quotes_widened": 1, "ground_dropped": 1, "speaker_named": 0},
         )
 
-    def test_the_second_judge_asks_only_labeller_items_and_keeps_only_both_yes(self):
+    def test_ground_credits_a_page_quote_to_the_person_it_gives(self):
+        page = "Our workshop\n\n03/01/2026, 09:15 - Juma Wekesa: I would rather sand a door than pick up a brush."
+        start = page.index("I would")
+        it = {
+            "id": "g5",
+            "quote": page[start:],
+            "spans": [[start, len(page)]],
+            "text": "Juma Wekesa prefers sanding.",
+            "speaker": "Our workshop",
+            "kind": "preference",
+        }
+        gold = {"facts": [it], "notes": []}
+        reply = {
+            "items": [{"id": "g5", "text": it["text"], "quote": it["quote"], "keep": True, "said_by": "Juma Wekesa"}]
+        }
+        sk = {"source_type": "web_page", "date": "2026-02-01", "owner": ""}
+        with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)) as call:
+            counts = judge_checks.ground(None, sk, page, gold, [])
+        self.assertEqual((it["speaker"], counts["speaker_named"]), ("Juma Wekesa", 1))
+        self.assertIn("message date: 2026-01-03", call.call_args[0][3][1]["content"])
+
+    def test_the_second_judge_keeps_planned_items_on_support_and_labeller_items_on_both(self):
         gold = {
             "facts": [
                 dict(self.fact("g1", "last spring", "Ana Ruiz", "Ana Ruiz moved."), source="planned"),
@@ -1009,9 +1100,15 @@ class JudgeCheckTests(unittest.TestCase):
             ],
             "notes": [],
         }
-        reply = {"items": [{"n": 0, "supported": True, "keep": True}, {"n": 1, "supported": True, "keep": False}]}
+        reply = {
+            "items": [
+                {"n": 0, "supported": True, "keep": False},
+                {"n": 1, "supported": True, "keep": True},
+                {"n": 2, "supported": True, "keep": False},
+            ]
+        }
         with mock.patch.object(judge_checks, "chat", return_value=json.dumps(reply)) as call:
-            self.assertEqual(judge_checks.second_judge(None, self.CONTENT, gold), (2, 1))
+            self.assertEqual(judge_checks.second_judge(None, self.CONTENT, gold, "2026-11-02"), (3, 1))
         self.assertEqual(call.call_args[0][1:3], judge_checks.SECOND_JUDGE)
         self.assertEqual([g["id"] for g in gold["facts"]], ["g1", "p2"])
 

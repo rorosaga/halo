@@ -32,8 +32,10 @@ Return only JSON: {"kept": [memory numbers]}"""
 SUPPORT_KEEP_PROMPT = (
     """You check memory items written from a source, each shown with its quote and the passage around the quote.
 Answer two questions for every item, separately.
-1. supported: does the quote itself state the item? The passage may tell you who is speaking, who is addressed and
-the date, but what the item claims must be in the quote: the right person, the same meaning, the same date. An item
+1. supported: does the quote itself state the item? """
+    "The passage may tell you who is speaking, who is addressed and the date, and what a pronoun or a clipped subject "
+    'in the quote refers to ("he", "the shop", a name said just before); everything else the item claims must be in '
+    """the quote: the right person, the same meaning, the same date. An item
 that adds what the quote does not say, or credits one person's words or acts to another, is not supported. A relative
 time in the quote ("tonight", "this Sunday") turned into a date from the source date counts as stated.
 2. keep: is the item worth keeping under the rules the memory writer follows (answer this even when it is not
