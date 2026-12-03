@@ -178,11 +178,13 @@
       memories. A final review reads the whole source for duplicates, wrong kinds and labels a later message
       contradicts or settles, with a second model to agree. Doubtful or minor items go to an optional list that
       neither earns nor costs points.</li>
-    <li><b>Each label is written again from its quote.</b> A model that wrote none of the source rewrites every
-      required item's text from its quote alone: the subject named, relative days resolved from the message date,
+    <li><b>Each label is written again from its quote.</b> A model that wrote none of the source (gpt-5-mini)
+      rewrites every required item's text from its quote alone: the subject named, relative days resolved from the message date,
       nothing from elsewhere in the source. A proposal stays a proposal, and an act is credited only to whoever the
-      quote says did it. A support check then reads the new text, and on held-out rows a judge from a second model
-      family reads it too; an item either rejects goes to the optional list.</li>
+      quote says did it. A text must still read alone, so a pronoun is replaced by what it names, and a quote that
+      lacks the text's subject or object is widened to its whole sentence. A support check then reads the new text,
+      and on held-out rows a judge from a second model family (GLM-5.4) reads it too; an item either rejects goes to
+      the optional list.</li>
     <li><b>Code writes the final labels.</b> It records the character span of every quote, decoy and canary, and
       computes every due date from the quote and its message's timestamp. One judge call per row gives each fact
       its <code>fade</code> and each note its <code>stake</code>, from the final text.</li>
@@ -200,13 +202,17 @@
   </p>
   <h3>How good are the labels</h3>
   <ul>
-    <li><b>Missed-content audit.</b> Two auditor models of different families, neither used to build the data, read
-      each source beside its labels and list what the rules would keep that no label covers. A miss counts only when
+    <li><b>Missed-content audit.</b> Two auditor models of different families that write no label, Kimi-K3.1-Pro
+      and GLM-5.4 (which judges labels in the build), read each source beside its labels and list what the rules
+      would keep that no label covers. A miss counts only when
       both flag the same passage. Agreed misses per 100 gold items:
       <span class="pending">pending the final build</span>.</li>
-    <li><b>Gold precision.</b> Two judge models that built none of the labels ask of each held-out item whether its
-      quote supports its text and whether it is worth keeping; the items the two split on are asked once more. Share
-      of items both keep, before and after that second ask:
+    <li><b>Gold precision.</b> Two judge models that wrote none of the labels, Kimi-K3.1-Pro and gpt-5.4-mini, ask
+      two questions of each held-out item: does its quote state it, and do the rules keep it. The passage around
+      the quote may only say what a pronoun refers to. Items the two split on are asked once more, and both figures
+      are given. The judge prompt is pinned to one commit, its hash stored with each result. The bar, set before
+      the final measurement, for rows up to 32k tokens: 90 percent supported by both judges, 85 percent kept by
+      both after the second ask. Measured on a fixed sample of held-out rows:
       <span class="pending">pending the final build</span>.</li>
     <li><b>The labelling pipeline as a model.</b> The labellers, verifier and review run alone on eval rows, with
       nothing planned, and the eval scores their output like any model's. That score shows how close the labels the

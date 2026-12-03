@@ -21,11 +21,13 @@ PROVIDERS = {
 # How each provider takes its key; the rest use a bearer token.
 AUTH_SCHEME = {"baseten": "Api-Key "}
 # Where a call goes when its host refuses it for rate (429), spent credit (402) or no pinned backend (503): the same
-# DeepSeek-V4.1-Flash on the next host. Baseten allows 15 requests and 100k tokens a minute.
-OVERFLOW = {
-    ("openrouter", "deepseek/deepseek-v4.1-flash-1017"): ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
-    ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"): ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
-}
+# DeepSeek-V4.1-Flash on the first host of this order it has not tried, cheapest first and Nebius last. Baseten allows
+# 15 requests and 100k tokens a minute.
+OVERFLOW_ORDER = (
+    ("openrouter", "deepseek/deepseek-v4.1-flash-1017"),
+    ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+    ("nebius", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+)
 OVERFLOW_CODES = (402, 429, 503)
 # The row a thread is building, recorded on each ledger line so cost can be split by row.
 call_context = threading.local()
@@ -150,6 +152,7 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
     if model in REASONING_HEADROOM:
         max_tokens += REASONING_HEADROOM[model]
     attempt = 0
+    tried = {(provider, model)}
     while True:
         ledger.check()
         t0 = time.time()
@@ -189,9 +192,11 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
             ValueError,
         ) as e:
             code = getattr(e, "code", None)
-            if code in OVERFLOW_CODES and (provider, model) in OVERFLOW:  # a move to the next host takes no retry
-                logger.info("overflow: %s answered %s; moving to %s", provider, code, OVERFLOW[(provider, model)][0])
-                provider, model = OVERFLOW[(provider, model)]
+            nxt = next((h for h in OVERFLOW_ORDER if h not in tried), None)
+            if code in OVERFLOW_CODES and (provider, model) in OVERFLOW_ORDER and nxt:  # a move takes no retry
+                logger.info("overflow: %s answered %s; moving to %s", provider, code, nxt[0])
+                provider, model = nxt
+                tried.add(nxt)
                 continue
             if code in (400, 401, 403, 404) or attempt >= retries:
                 raise

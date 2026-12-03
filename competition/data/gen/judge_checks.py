@@ -87,9 +87,11 @@ def _document_author(content, marks, pos):
 
 
 def _to_optional(gold, it, kind, why, same_as=None):
+    """Move `it` to gold.optional. The whole item rides along under "item" (id, speaker, kind, due, keys), so a later
+    pass can put it back as it was; memeval reads only the top-level fields, which stay as they were."""
     gold.setdefault("optional", []).append(
         {k: it[k] for k in ("text", "quote", "spans")}
-        | {"type": kind, "source": it.get("source", "labellers"), "dropped_by": why}
+        | {"type": kind, "source": it.get("source", "labellers"), "dropped_by": why, "item": dict(it)}
         | ({"same_as": same_as} if same_as else {})
     )
 
