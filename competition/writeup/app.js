@@ -435,25 +435,30 @@ function platformsTable() {
     ...["Modal", "Hugging Face Jobs"].map((platform) => {
       const jobs = ((R.train_costs || { entries: [] }).entries).filter((e) => e.platform === platform);
       const done = jobs.filter((e) => e.cost !== null), runs = [...new Set(jobs.map((e) => e.run))];
-      const what = { replay: "replay rows and smoke tests", DPO: "DPO sampling", pilot: "the pilot" };
+      const what = { replay: "replay rows and smoke tests", DPO: "the DPO step", pilot: "the pilot" };
+      const ev = platform === "Modal" ? R.eval_costs : null;
+      const running = jobs.length - done.length + (ev ? ev.running : 0);
       return [platform, `Jobs for ${runs.map((r) => what[r] || `run ${r}`).join(", ")}` +
         (platform === "Modal" ? "; GPU eval" : ""), jobs.length ? `${done.length} finished jobs, ` +
-        `${money(sum(done, (e) => e.cost))} (estimate)` + (done.length < jobs.length ? `, ${jobs.length -
-        done.length} still running` : "") : pending("pending the run")];
+        `${money(sum(done, (e) => e.cost))}` + (ev ? `; ${ev.apps} eval apps, ${money(ev.cost)}` : "") +
+        " (estimates)" + (running ? `; ${running} still running` : "") : pending("pending the run")];
     }),
     ["Hugging Face", "This Space, the model and the dataset", pending("pending upload")],
   ]);
   const c = R.train_costs;
   if (c) {
     document.getElementById("platforms-caption").append(` Training and sampling amounts are measured hours times ` +
-      `the list rate, from ${c.source} (sha256 ${c.sha256.slice(0, 12)}), not an invoice either; GPU eval on Modal ` +
-      "is not counted in them." + (c.note ? " " + c.note.replace("MEASURED", "measured")
+      `the list rate, from ${c.source} (sha256 ${c.sha256.slice(0, 12)}), not an invoice either.` + (R.eval_costs
+        ? ` GPU eval is ${R.eval_costs.hours.toFixed(2)} H100 hours over ${R.eval_costs.apps} apps, at the GPU's ` +
+          `list rate alone, from ${R.eval_costs.source} (sha256 ${R.eval_costs.sha256.slice(0, 12)}); ` +
+          `${R.eval_costs.serving_only} of them count only their serving time, a lower bound.`
+        : " GPU eval on Modal is not counted in them.") + (c.note ? " " + c.note.replace("MEASURED", "measured")
       .replace("the costs here", "the amounts here").replace("on one bill", "on one invoice") : ""));
   }
 }
 
 // How long the full runs trained and what that cost, from halo-train's ledger.
-const RUN_NAME = (r) => r === "pilot" ? "The pilot" : `Run ${r}`;
+const RUN_NAME = (r) => r === "pilot" ? "The pilot" : r === "DPO" ? "The DPO step" : `Run ${r}`;
 
 function trainTime() {
   const c = R.train_costs, host = document.getElementById("train-time");
@@ -462,13 +467,14 @@ function trainTime() {
   const train = done.filter((e) => /^training/.test(e.role)).sort((a, b) => order(a.run) < order(b.run) ? -1 : 1);
   const tuned = heldout("tuned"), letter = tuned && /sft-([a-z])-e\d/.exec(tuned.model);
   const kind = (role) => /^merge/.test(role) ? "merges" : /^copy/.test(role) ? "copies"
-    : /start/.test(role) ? "stopped starts" : /eval/.test(role) ? "a gate eval" : "other jobs";
+    : /start/.test(role) ? "stopped starts" : /eval/.test(role) ? "a gate eval"
+    : /^sampling/.test(role) ? "sampling" : "other jobs";
   const guessed = done.filter((e) => e.hours_estimated).length, logged = done.filter((e) => e.hours_from_log).length;
   host.textContent = train.map((e) => {
     const epochs = /(\d+) epochs?/.exec(e.role), rest = done.filter((x) => x.run === e.run && x !== e);
     const kinds = [...new Set(rest.map((x) => kind(x.role)))];
     return `${RUN_NAME(e.run)}${letter && letter[1].toUpperCase() === e.run ? ", the model shown as Tuned," : ""} ` +
-      `trained${epochs ? ` ${epochs[1]} epochs` : ""} in ${e.hours.toFixed(2)} hours on one ${e.hardware} on ` +
+      `trained${epochs ? ` ${epochs[1]} epoch${epochs[1] === "1" ? "" : "s"}` : ""} in ${e.hours.toFixed(2)} hours on one ${e.hardware} on ` +
       `${e.platform}, about ${money(e.cost)}.` + (rest.length ? ` With its ${rest.length} other ` +
         `job${rest.length > 1 ? "s" : ""}, ${kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} and ${kinds.at(-1)}` : kinds[0]}, it came to ${money(e.cost + rest.reduce((a, x) =>
         a + x.cost, 0))}.` : "");
@@ -835,6 +841,83 @@ function undatedNotes() {
   host.textContent = `${n} of the held-out split's ${s.notes} gold notes state a date in their text but leave the ` +
     `due field empty (${ids.join(", ")}), and since the scorer refuses a note whose due differs from the gold's, a ` +
     `model that dates its notes faithfully loses up to ${n} required items there, by a rule the same for every model.`;
+}
+
+// The replay ablation: run A and run B (no replay rows) at the same epoch, on held-out seed 0 and the tool probes.
+function ablationPart() {
+  const runs = R.ablation || [], wrap = document.getElementById("ablation-table").closest(".table-wrap");
+  const a = runs.find((r) => r.name === "runA-e2"), b = runs.find((r) => r.name === "runB-e2");
+  if (!a || !b) { wrap.hidden = true; return; }
+  const tuned = heldout("tuned"), f = (v) => v.toFixed(1), fc = "tool use a (function calls)",
+    mcp = "tool use c (MCP probe)";
+  const name = (r) => { const m = /run([A-Z])-e(\d)/.exec(r.name);
+    return `Run ${m[1]}, epoch ${m[2]}` + (tuned && tuned.model === r.model ? " (Tuned)" : ""); };
+  const base = heldout("base"), b0 = base && base.per_seed["0"] && base.per_seed["0"].overall;
+  const replay = (r) => /runB/.test(r.name) ? "none" : (R.sft ? R.sft.replay.rows.toLocaleString("en") : "–");
+  table("ablation-table", ["Model", "Replay rows", "Held-out score, seed 0", "Recall", "Precision",
+    "Function calls", "MCP probe", "MCP calls on the first turn"], [
+    ...(b0 ? [["Base", "–", f(b0.score), pct(b0.recall), pct(b0.precision), f(a.tools[fc].base), f(a.tools[mcp].base),
+      `${a.mcp_base_first_call} of ${a.mcp_turns.first_call[1]}`]] : []),
+    ...runs.map((r) => [name(r), replay(r), f(r.heldout.score), pct(r.heldout.recall), pct(r.heldout.precision),
+      f(r.tools[fc].tuned), f(r.tools[mcp].tuned), `${r.mcp_turns.first_call[0]} of ${r.mcp_turns.first_call[1]}`]),
+  ]);
+  const P = (R.ablation_pairs || { pairs: [] }).pairs, q = b.mcp_turns, verdict = (r) => VERDICT_NAME[r.verdict] ||
+    r.verdict, sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const said = (x) => `${sg(x.diff)} (interval ${sg(x.low)} to ${sg(x.high)}, ${x.n_paired} items): ` +
+    (x.low > 0 ? "a clear gain" : x.high < 0 ? "a clear drop" : "no clear difference");
+  const ab = P.find((x) => x.reference === a.name && x.run === b.name);
+  const later = P.find((x) => x.reference === a.name && x.run !== b.name);
+  const missed = q.first_call[1] - q.first_call[0];
+  document.getElementById("ablation-text").textContent = `On held-out seed 0, run A scores ${f(a.heldout.score)} ` +
+    `and run B ${f(b.heldout.score)}.` + (ab ? ` Paired item by item, B minus A is ${said(ab)}` +
+      (ab.low <= 0 && ab.high >= 0 ? ", so the replay rows cost nothing measurable on memory." : ".")
+      : " The paired comparison over items is pending.") +
+    (later ? ` One more epoch of run A adds ${said(later)}.` : "") +
+    ` The replay rows are what keep tool use. Without them, run B's function calls fall from the base's ` +
+    `${f(b.tools[fc].base)}% to ${f(b.tools[fc].tuned)}%, ` +
+    `${b.tools[fc].verdict === "CLEAR DROP" ? "a clear drop" : verdict(b.tools[fc]).toLowerCase()}, and its MCP ` +
+    `probe from ${f(b.tools[mcp].base)} to ${f(b.tools[mcp].tuned)}. It opens ${q.first_call[0]} of ` +
+    `${q.first_call[1]} conversations with a call, against run A's ${a.mcp_turns.first_call[0]}. In ` +
+    `${q.first_call_bare_json === missed ? `all ${missed}` : `${q.first_call_bare_json} of its ${missed}`} misses ` +
+    "there it writes the arguments as bare JSON with no call, the pilot's failure again.";
+  document.getElementById("ablation-caption").textContent = "Measured, one seed on the held-out split, temperature " +
+    "0 on the tool probes, base tool scores from the base's own run. From " + [...runs.flatMap((r) => r.sources),
+      ...(R.ablation_pairs ? [R.ablation_pairs] : [])].map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`)
+      .join(", ") + ".";
+}
+
+// halo-data's audit of the train labels and its re-read of 50 of the audit's changes.
+function labelAudit() {
+  const L = R.label_audit, wrap = document.getElementById("audit-table").closest(".table-wrap");
+  if (!L) { document.getElementById("audit-text").replaceChildren(pending("pending the audit's counts")); wrap.hidden =
+    true; return; }
+  const n = (v) => v.toLocaleString("en"), b = L.before, a = L.after, k = L.reread.by_kind;
+  document.getElementById("audit-text").textContent = `They cut ${n(L.rows_cut.rows)} rows, the ` +
+    `${Math.round(100 * L.rows_cut.rows / b.rows)} percent with the most faults, which held ${n(L.rows_cut.facts)} facts and ${n(L.rows_cut.notes)} notes. In the rows kept ` +
+    `they moved ${n(L.moved.duplicate)} duplicate items and ${n(L.moved.trivial)} trivial ones to optional, each ` +
+    `kept whole so it can be put back. They also rewrote ${n(L.rewritten)} item texts of ${n(L.rewrite_asked)} ` +
+    `asked, named ${n(L.speakers)} speakers from a header and filled ${n(L.dues_filled)} due dates. Train gold went ` +
+    `from ${n(b.rows)} rows, ${n(b.facts)} facts and ${n(b.notes)} notes to ${n(a.rows)} rows, ${n(a.facts)} ` +
+    `facts and ${n(a.notes)} notes, and notes with no due from ${n(b.notes_without_due)} to ` +
+    `${n(a.notes_without_due)}. Every model on this page trained on the rows from before the audit.`;
+  const moved = ["duplicate", "trivial", "unsupported"], sum = (kinds, f) => kinds.reduce((s, x) => s + k[x][f], 0);
+  const kept = moved.filter((x) => x !== "unsupported"), u = k.unsupported;
+  document.getElementById("audit-reread").textContent = `We re-checked ${L.reread.changes} of the audit's ` +
+    `changes, all those in ${L.reread.rows_drawn} rows drawn by seed from the ${n(L.reread.rows_changed)} it changed, ` +
+    `each against its source. Of the ${sum(moved, "checked")} items it moved to optional, ${sum(moved, "right")} ` +
+    `were right, ${sum(moved, "wrong")} wrong and ${sum(moved, "unsure")} unsure. Most of the wrong ones came from ` +
+    `one verdict, unsupported: ${u.wrong} of its ${u.checked} moves were wrong. Its prompt counted a detail from ` +
+    "beside the quote as unsupported, such as a date in the next sentence or the city, though a label is meant to " +
+    `carry one. Both judge passes shared that bias, so we threw that verdict out and put its ${n(L.put_back)} items ` +
+    `back. Without it, ${sum(kept, "right")} of ${sum(kept, "checked")} moves were right, ${sum(kept, "wrong")} ` +
+    `wrong and ${sum(kept, "unsure")} unsure.`;
+  const NAME = { rewrite: "Text rewritten", due: "Due date filled", duplicate: "Moved: duplicate",
+    trivial: "Moved: trivial", unsupported: "Moved: unsupported (undone)", speaker: "Speaker named" };
+  table("audit-table", ["Change", "Checked", "Right", "Wrong", "Unsure"], Object.keys(NAME).filter((x) => k[x])
+    .map((x) => [NAME[x], k[x].checked, k[x].right, k[x].wrong, k[x].unsure]));
+  document.getElementById("audit-caption").textContent = "Measured: our re-check of the audit, from " +
+    `${L.reread.source} (sha256 ${L.reread.sha256.slice(0, 12)}). Counts from ${L.source} (sha256 ` +
+    `${L.sha256.slice(0, 12)}), each recounted from the rows files it names.`;
 }
 
 // What the full SFT trains on (sft_dataset.py's stats.json, checked against the export by the collector).
@@ -1519,6 +1602,8 @@ tunedGeneralPart();
 undatedNotes();
 methodPart();
 trainTime();
+ablationPart();
+labelAudit();
 labelAudits();
 heldoutTables();
 platformsTable();

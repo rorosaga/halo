@@ -346,6 +346,58 @@ def full_sglang(
     return _score(model, items, run, "sglang", seeds, temperature=temperature, mode=mode, role=role)
 
 
+CHAIN_STEPS = {"sglang": full_sglang, "general": general_sglang}
+CHAIN_POLL_S = 60
+CHAIN_WAIT_S = 8 * 3600
+CHAIN_EVAL_S = 3 * 3600 + 15 * 60  # the longest step, full_sglang's cap, after the wait
+CHAINS = "/mnt/halo/eval/chains"
+
+
+@app.function(
+    image=modal.Image.debian_slim(python_version="3.12"),
+    volumes={"/mnt/halo": volume},
+    timeout=CHAIN_WAIT_S + CHAIN_EVAL_S,
+    retries=0,
+)
+def wait_then_eval(marker: str, plan: list[dict], name: str, wait_s: int = CHAIN_WAIT_S) -> dict:
+    """CPU only: wait up to ``wait_s`` for ``marker`` on the Volume (a FAILED file beside it ends the wait), then
+    start every step of ``plan`` on its GPU function at once and wait for all. Each step is {"fn": "sglang" | "general", "args": {...}}. The summary, errors
+    included, lands in /mnt/halo/eval/chains/<name>.json."""
+    start = time.monotonic()
+    summary = {
+        "name": name,
+        "marker": marker,
+        "plan": plan,
+        "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    while True:
+        volume.reload()
+        if Path(marker).exists():
+            break
+        if Path(marker).with_name("FAILED").exists():  # the training side's merge leaves FAILED instead of DONE
+            summary |= {"status": "FAILED marker beside it", "waited_s": round(time.monotonic() - start)}
+            break
+        if time.monotonic() - start > wait_s:
+            summary |= {"status": "marker never appeared", "waited_s": round(time.monotonic() - start)}
+            break
+        time.sleep(CHAIN_POLL_S)
+    if "status" not in summary:
+        summary["waited_s"] = round(time.monotonic() - start)
+        calls = [(step, CHAIN_STEPS[step["fn"]].spawn(**step["args"])) for step in plan]
+        steps = []
+        for step, call in calls:
+            try:
+                steps.append({**step, "call": call.object_id, "result": call.get()})
+            except Exception as e:  # noqa: BLE001  one failed step is reported; the others still finish
+                steps.append({**step, "call": call.object_id, "error": f"{type(e).__name__}: {e}"})
+        summary |= {"status": "ran", "steps": steps, "failed": sum("error" in s for s in steps)}
+    summary["ended_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    Path(CHAINS).mkdir(parents=True, exist_ok=True)
+    Path(CHAINS, f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
+    volume.commit()
+    return summary
+
+
 @app.local_entrypoint()
 def smoke(model: str = BASE_MODEL) -> None:
     calls = [smoke_sglang.spawn(model), smoke_transformers.spawn(model)]
@@ -411,4 +463,18 @@ def general(models: str = BASE_MODEL, run: str = "general", limit: int = 0) -> N
     Run with --detach; results land in /mnt/halo/eval/general/<run>/model<N>/."""
     call = general_sglang.spawn(models.split(","), run, limit)
     print(f"function call {call.object_id}; results land in {GENERAL}/{run}/", flush=True)
+    print(json.dumps(call.get(), indent=2))
+
+
+@app.local_entrypoint()
+def chain(marker: str, plan: str, name: str, wait_s: int = CHAIN_WAIT_S) -> None:
+    """Evals that start when a checkpoint is done, with no local step: ``plan`` is a JSON list of
+    {"fn": "sglang" | "general", "args": {...}} (the keyword arguments of full_sglang or general_sglang). A CPU
+    container polls for ``marker`` every minute for up to ``wait_s``, then runs the steps on their GPUs.
+    Run with --detach; the summary lands in /mnt/halo/eval/chains/<name>.json."""
+    steps = json.loads(plan)
+    if unknown := {s["fn"] for s in steps} - CHAIN_STEPS.keys():
+        raise SystemExit(f"unknown step functions {sorted(unknown)}; use one of {sorted(CHAIN_STEPS)}")
+    call = wait_then_eval.spawn(marker, steps, name, wait_s)
+    print(f"function call {call.object_id}; waits for {marker}; summary in {CHAINS}/{name}.json", flush=True)
     print(json.dumps(call.get(), indent=2))

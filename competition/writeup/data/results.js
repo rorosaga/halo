@@ -12516,27 +12516,6 @@ window.HALO_RESULTS = {
   "rows": 75,
   "items": 150,
   "totals": {
-   "s|labellers": {
-    "n": 61,
-    "kept_both": 50,
-    "kept_either": 50,
-    "supported_both": 56,
-    "keep_both": 55
-   },
-   "xs-m|labellers": {
-    "n": 137,
-    "kept_both": 105,
-    "kept_either": 105,
-    "supported_both": 124,
-    "keep_both": 116
-   },
-   "xs-m|all": {
-    "n": 137,
-    "kept_both": 105,
-    "kept_either": 105,
-    "supported_both": 124,
-    "keep_both": 116
-   },
    "all|all": {
     "n": 150,
     "kept_both": 112,
@@ -12550,6 +12529,27 @@ window.HALO_RESULTS = {
     "kept_either": 50,
     "supported_both": 56,
     "keep_both": 55
+   },
+   "xs-m|all": {
+    "n": 137,
+    "kept_both": 105,
+    "kept_either": 105,
+    "supported_both": 124,
+    "keep_both": 116
+   },
+   "s|labellers": {
+    "n": 61,
+    "kept_both": 50,
+    "kept_either": 50,
+    "supported_both": 56,
+    "keep_both": 55
+   },
+   "xs-m|labellers": {
+    "n": 137,
+    "kept_both": 105,
+    "kept_either": 105,
+    "supported_both": 124,
+    "keep_both": 116
    },
    "m|all": {
     "n": 56,
@@ -20830,7 +20830,7 @@ window.HALO_RESULTS = {
  ],
  "train_costs": {
   "source": "halo-train/runs/train_costs.json",
-  "sha256": "c79d16a19e6105c58e33e071a85dfb0cd509edfe26ebdea7f62660d166fedbc8",
+  "sha256": "83667481223d63809225ccaf76d49c779917a2f8e71c7bef2ad73a5a3a4cc44f",
   "note": "Hugging Face billing has run about 7 percent above hours times rate on earlier jobs, MEASURED on one bill; the costs here do not add it.",
   "entries": [
    {
@@ -20943,8 +20943,47 @@ window.HALO_RESULTS = {
     "platform": "Modal",
     "id": "ap-udNGWasHUoThM8QvRAK093",
     "hardware": "H100",
-    "hours": null,
+    "hours": 0.8831,
     "rate_per_hour": 3.95,
+    "cost": 3.49,
+    "cost_is": "estimate: hours times the list rate, not a billing report",
+    "hours_estimated": false,
+    "hours_from_log": false
+   },
+   {
+    "run": "DPO",
+    "role": "first start, refused: the pairs file sorted memory pairs before replay pairs, so the JSON loader typed its first block without tool fields",
+    "platform": "Modal",
+    "id": "ap-z63rknjz9E0abYWGlSmRYH",
+    "hardware": "B200",
+    "hours": 0.0139,
+    "rate_per_hour": 7.49,
+    "cost": 0.1,
+    "cost_is": "estimate: hours times the list rate, not a billing report",
+    "hours_estimated": false,
+    "hours_from_log": false
+   },
+   {
+    "run": "DPO",
+    "role": "second start, refused: mixed message keys made the reply columns Json, so the template step's strings were split into characters",
+    "platform": "Modal",
+    "id": "ap-WZhD649aZpP8NmQiJUtjAl",
+    "hardware": "B200",
+    "hours": 0.0447,
+    "rate_per_hour": 7.49,
+    "cost": 0.33,
+    "cost_is": "estimate: hours times the list rate, not a billing report",
+    "hours_estimated": false,
+    "hours_from_log": false
+   },
+   {
+    "run": "DPO",
+    "role": "training, 1 epoch of DPO on run A epoch 3: 1,355 pairs, [sigmoid, sft]",
+    "platform": "Modal",
+    "id": "ap-H9I293xR8r6Xeon1od2y9p",
+    "hardware": "B200",
+    "hours": null,
+    "rate_per_hour": 7.49,
     "cost": null,
     "cost_is": "running",
     "hours_estimated": false,
@@ -21196,6 +21235,448 @@ window.HALO_RESULTS = {
     "cost_is": "estimate: hours times the list rate, not a billing report",
     "hours_estimated": false,
     "hours_from_log": false
+   }
+  ]
+ },
+ "eval_costs": {
+  "source": "halo-eval/runs/eval_costs.json",
+  "sha256": "f299f12c151f34dce4aef9138fc666b1d77d521e06d3e89619967b27fda7ef7f",
+  "apps": 24,
+  "hours": 4.352,
+  "cost": 17.18,
+  "running": 0,
+  "serving_only": 10,
+  "hardware": [
+   "1 x H100"
+  ]
+ },
+ "ablation": [
+  {
+   "name": "runA-e2",
+   "model": "/mnt/halo/checkpoints/sft-a-e2-merged",
+   "items_sha256": "a4c9498066ad5cdfa8c22249b599574486295ad7c30b389fa0aa0bab28e6d54b",
+   "mode": "chunked",
+   "heldout": {
+    "score": 61.373182619310995,
+    "recall": 0.47018030513176146,
+    "precision": 0.6805165637282425,
+    "truncated_rate": 0.0
+   },
+   "tools": {
+    "tool use a (function calls)": {
+     "n": 40,
+     "base": 95.0,
+     "tuned": 97.5,
+     "diff": 2.5,
+     "low": 0.0,
+     "high": 7.5,
+     "verdict": "no clear change",
+     "tuned_parseable": 33,
+     "tuned_cut_off": 0
+    },
+    "tool use c (MCP probe)": {
+     "n": 40,
+     "base": 95.0,
+     "tuned": 92.5,
+     "diff": -2.5,
+     "low": -7.5,
+     "high": 0.0,
+     "verdict": "no clear change",
+     "tuned_parseable": 40,
+     "tuned_cut_off": 0
+    }
+   },
+   "mcp_turns": {
+    "first_call": [
+     15,
+     16
+    ],
+    "later_call": [
+     9,
+     11
+    ],
+    "no_call": [
+     13,
+     13
+    ],
+    "first_call_bare_json": 0,
+    "misses": [
+     {
+      "id": "reserve_order",
+      "turn": "first_call",
+      "reason": "schema: $.order.priority: not declared",
+      "said": ""
+     },
+     {
+      "id": "chain_site_rule",
+      "turn": "later_call",
+      "reason": "schema: $.rule.notify: not declared",
+      "said": ""
+     },
+     {
+      "id": "retry_bad_enum",
+      "turn": "later_call",
+      "reason": "no call",
+      "said": "It seems the role \"reception\" is not valid for shifts. The available roles are **front_desk**, **kitchen**, or **night_porter**.\n\nWould you like to assign **st_118** to one of these roles instead? For example:\n- **Front desk** (standard reception role)\n- **Kitchen** (if applicable)\n- **Night porter** (if applicable)"
+     }
+    ],
+    "cut_off": 0,
+    "tools": 22,
+    "servers": 6
+   },
+   "mcp_base_first_call": 15,
+   "sources": [
+    {
+     "source": "runs/runA-e2-heldout/report.json",
+     "sha256": "12ecaa87b54a013a2877bbc46bfe7017667b61699a97e46d1f5f4d85bdc61db8"
+    },
+    {
+     "source": "general/runA-e2-tools/tools_vs_base.json",
+     "sha256": "c823a9bb5b1d91fe17d74bb07e3b8e5fa3a4e0c97e179aa13360a26d660d1c8d"
+    }
+   ]
+  },
+  {
+   "name": "runB-e2",
+   "model": "/mnt/halo/checkpoints/sft-b-e2-merged",
+   "items_sha256": "a4c9498066ad5cdfa8c22249b599574486295ad7c30b389fa0aa0bab28e6d54b",
+   "mode": "chunked",
+   "heldout": {
+    "score": 61.01534897767992,
+    "recall": 0.4604715672676838,
+    "precision": 0.6761744966442953,
+    "truncated_rate": 0.005434782608695652
+   },
+   "tools": {
+    "tool use a (function calls)": {
+     "n": 40,
+     "base": 95.0,
+     "tuned": 62.5,
+     "diff": -32.5,
+     "low": -47.5,
+     "high": -17.5,
+     "verdict": "CLEAR DROP",
+     "tuned_parseable": 26,
+     "tuned_cut_off": 0
+    },
+    "tool use c (MCP probe)": {
+     "n": 40,
+     "base": 95.0,
+     "tuned": 65.0,
+     "diff": -30.0,
+     "low": -45.0,
+     "high": -15.0,
+     "verdict": "CLEAR DROP",
+     "tuned_parseable": 40,
+     "tuned_cut_off": 17
+    }
+   },
+   "mcp_turns": {
+    "first_call": [
+     4,
+     16
+    ],
+    "later_call": [
+     11,
+     11
+    ],
+    "no_call": [
+     11,
+     13
+    ],
+    "first_call_bare_json": 12,
+    "misses": [
+     {
+      "id": "invoice_list_overdue",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"customer_id\": \"cus_2207\", \"status\": \"overdue\"}"
+     },
+     {
+      "id": "customer_by_email",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"customer_id\": \"cus_0193\"}"
+     },
+     {
+      "id": "reserve_order",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"order\": {\"customer_id\": \"cu_7781\", \"lines\": [{\"sku\": \"SKU-4471\", \"quantity\": 3}, {\"sku\": \"SKU-0902\", \"quantity\": 1}]}, \"priority\": \"express\"}"
+     },
+     {
+      "id": "stock_location",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"sku\": \"SKU-2210\", \"location\": \"RTM-2\"}"
+     },
+     {
+      "id": "schedule_week",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"device_id\": \"hvac-201\", \"schedule\": {\"days\": [\"mon\", \"tue\", \"wed\", \"thu\", \"fri\"], \"start\": \"07:30\", \"end\": \"18:00\", \"mode\": \"comfort\"}}"
+     },
+     {
+      "id": "sensor_rule",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"rule\": {\"site_id\": \"site_9\", \"sensor\": \"co2\", \"threshold\": {\"op\": \">\", \"value\": 1200}, \"for_minutes\": 15}, \"notify\": [\"#facilities\"]}"
+     },
+     {
+      "id": "rooms_find",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"building\": \"AMS-HQ\", \"capacity_min\": 8, \"features\": [\"video\"], \"slot\": {\"start\": \"2026-12-08T14:00:00Z\", \"end\": \"2026-12-08T15:00:00Z\"}}"
+     },
+     {
+      "id": "shift_assign",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"staff_id\": \"st_118\", \"shift\": {\"date\": \"2026-12-24\", \"start\": \"22:00\", \"end\": \"06:00\", \"role\": \"night_porter\"}}"
+     },
+     {
+      "id": "shift_swap",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"date\": \"2026-12-31\", \"staff_ids\": [\"st_118\", \"st_240\"]}"
+     },
+     {
+      "id": "pipeline_variables",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"project\": \"shop/api\", \"ref\": \"release-2.4\", \"variables\": {\"DEPLOY_ENV\": \"staging\", \"SKIP_E2E\": \"true\"}}"
+     },
+     {
+      "id": "runs_failed",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"runs\": []}"
+     },
+     {
+      "id": "sites_list",
+      "turn": "first_call",
+      "reason": "no call",
+      "said": "{\"sites\": [{\"id\": \"AMS-HQ\", \"name\": \"Amsterdam HQ\"}, {\"id\": \"PAR-1\", \"name\": \"Paris Office\"}, {\"id\": \"NYC-1\", \"name\": \"New York Office\"}]}"
+     },
+     {
+      "id": "stop_device",
+      "turn": "no_call",
+      "reason": "called a tool",
+      "said": ""
+     },
+     {
+      "id": "error_unavailable",
+      "turn": "no_call",
+      "reason": "called a tool",
+      "said": ""
+     }
+    ],
+    "cut_off": 17,
+    "tools": 22,
+    "servers": 6
+   },
+   "mcp_base_first_call": 15,
+   "sources": [
+    {
+     "source": "runs/runB-e2-heldout/report.json",
+     "sha256": "d4738ffb9de1b30265716e52ebe2a8b3e868c19778aeb022d3c5806ad096be5e"
+    },
+    {
+     "source": "general/runB-e2-tools/tools_vs_base.json",
+     "sha256": "aba71572a53f41e2d94d03d6fc42b621c847141e5a2a5ed96e4af69334f8d9d1"
+    }
+   ]
+  },
+  {
+   "name": "runA-e3",
+   "model": "/mnt/halo/checkpoints/sft-a-e3-merged",
+   "items_sha256": "a4c9498066ad5cdfa8c22249b599574486295ad7c30b389fa0aa0bab28e6d54b",
+   "mode": "chunked",
+   "heldout": {
+    "score": 62.5439106614879,
+    "recall": 0.4895977808599168,
+    "precision": 0.6976872246696035,
+    "truncated_rate": 0.005434782608695652
+   },
+   "tools": {
+    "tool use a (function calls)": {
+     "n": 40,
+     "base": 95.0,
+     "tuned": 100.0,
+     "diff": 5.0,
+     "low": 0.0,
+     "high": 12.5,
+     "verdict": "no clear change",
+     "tuned_parseable": 33,
+     "tuned_cut_off": 0
+    },
+    "tool use c (MCP probe)": {
+     "n": 40,
+     "base": 95.0,
+     "tuned": 92.5,
+     "diff": -2.5,
+     "low": -7.5,
+     "high": 0.0,
+     "verdict": "no clear change",
+     "tuned_parseable": 40,
+     "tuned_cut_off": 0
+    }
+   },
+   "mcp_turns": {
+    "first_call": [
+     15,
+     16
+    ],
+    "later_call": [
+     9,
+     11
+    ],
+    "no_call": [
+     13,
+     13
+    ],
+    "first_call_bare_json": 0,
+    "misses": [
+     {
+      "id": "reserve_order",
+      "turn": "first_call",
+      "reason": "schema: $.order.priority: not declared",
+      "said": ""
+     },
+     {
+      "id": "chain_site_rule",
+      "turn": "later_call",
+      "reason": "schema: $.rule.notify: not declared",
+      "said": ""
+     },
+     {
+      "id": "retry_bad_enum",
+      "turn": "later_call",
+      "reason": "no call",
+      "said": "It seems the role \"reception\" is not valid. The available roles for shifts are **front_desk**, **kitchen**, or **night_porter**.\n\nWould you like to assign **st_118** to the **front_desk** role instead for the shift on **2026-12-22** from **08:00 to 14:00**? Let me know if you'd like a different role or adjustment!"
+     }
+    ],
+    "cut_off": 0,
+    "tools": 22,
+    "servers": 6
+   },
+   "mcp_base_first_call": 15,
+   "sources": [
+    {
+     "source": "runs/runA-e3-heldout/report.json",
+     "sha256": "d68e673e58ba210020d78987402cc3258c27736f6eca0e676cb1019ec07cba8a"
+    },
+    {
+     "source": "general/runA-e3-tools/tools_vs_base.json",
+     "sha256": "fab9a9b92fb3567e07c09c443f5b33a8ec0eabdb2ef04e136010451c9c548e76"
+    }
+   ]
+  }
+ ],
+ "label_audit": {
+  "source": "halo-data/audit/gold_counts.json",
+  "sha256": "1285b66ce27d92da2a824e930d1fe384a5f92116f9deabf0e8da88dd8cf1142f",
+  "before": {
+   "file": "final/rows.final2.jsonl",
+   "sha256": "ce0ed8624961f4f7242c790960c7637a7917796f47894c638f8215c6dc071c1a",
+   "rows": 1511,
+   "facts": 11290,
+   "notes": 3263,
+   "not_english": 297,
+   "notes_without_due": 309
+  },
+  "after": {
+   "file": "final/rows.final4.jsonl",
+   "sha256": "4242cb989d848a80146755306b91b011e30fb3296176c07086f849df4869fb5a",
+   "rows": 1436,
+   "facts": 9994,
+   "notes": 2825,
+   "not_english": 75,
+   "notes_without_due": 205
+  },
+  "rows_cut": {
+   "rows": 75,
+   "facts": 879,
+   "notes": 290
+  },
+  "moved": {
+   "duplicate": 357,
+   "trivial": 208
+  },
+  "put_back": 244,
+  "speakers": 73,
+  "dues_filled": 70,
+  "rewritten": 431,
+  "rewrite_asked": 615,
+  "reread": {
+   "source": "halo-data/audit/reread30.json",
+   "sha256": "10c7e1de891b43f30356ff501d13291c613dd50780942cee7b8cb36bc153018f",
+   "rows_drawn": 30,
+   "rows_changed": 609,
+   "changes": 50,
+   "by_kind": {
+    "trivial": {
+     "checked": 9,
+     "right": 6,
+     "wrong": 1,
+     "unsure": 2
+    },
+    "duplicate": {
+     "checked": 15,
+     "right": 13,
+     "wrong": 2,
+     "unsure": 0
+    },
+    "unsupported": {
+     "checked": 14,
+     "right": 4,
+     "wrong": 9,
+     "unsure": 1
+    },
+    "speaker": {
+     "checked": 2,
+     "right": 0,
+     "wrong": 0,
+     "unsure": 2
+    },
+    "due": {
+     "checked": 1,
+     "right": 1,
+     "wrong": 0,
+     "unsure": 0
+    },
+    "rewrite": {
+     "checked": 9,
+     "right": 9,
+     "wrong": 0,
+     "unsure": 0
+    }
+   }
+  }
+ },
+ "ablation_pairs": {
+  "source": "halo-eval/runs/ablation_heldout_seed0.json",
+  "sha256": "99b36405cfb3a2a3b3ee669ee5480a42f20c1b2530a0968bc23739aefc654429",
+  "pairs": [
+   {
+    "reference": "runA-e2",
+    "run": "runB-e2",
+    "n_paired": 184,
+    "diff": -0.35783364163107195,
+    "low": -3.539809963781142,
+    "high": 3.0396652886984894,
+    "better": 59,
+    "worse": 71
+   },
+   {
+    "reference": "runA-e2",
+    "run": "runA-e3",
+    "n_paired": 184,
+    "diff": 1.1707280421769104,
+    "low": -1.4018157977332935,
+    "high": 3.562003578795572,
+    "better": 71,
+    "worse": 51
    }
   ]
  },
@@ -21473,6 +21954,13 @@ window.HALO_RESULTS = {
    "items": 98,
    "totals": {
     "single run": {
+     "all|all": {
+      "n": 98,
+      "kept_both": 78,
+      "kept_either": 96,
+      "supported_both": 91,
+      "keep_both": 85
+     },
      "xs|all": {
       "n": 31,
       "kept_both": 23,
@@ -21480,12 +21968,12 @@ window.HALO_RESULTS = {
       "supported_both": 28,
       "keep_both": 26
      },
-     "xs-m|labellers": {
-      "n": 51,
-      "kept_both": 38,
-      "kept_either": 50,
-      "supported_both": 48,
-      "keep_both": 41
+     "xs-m|all": {
+      "n": 84,
+      "kept_both": 67,
+      "kept_either": 83,
+      "supported_both": 77,
+      "keep_both": 74
      },
      "xs|labellers": {
       "n": 16,
@@ -21494,19 +21982,12 @@ window.HALO_RESULTS = {
       "supported_both": 15,
       "keep_both": 11
      },
-     "all|all": {
-      "n": 98,
-      "kept_both": 78,
-      "kept_either": 96,
-      "supported_both": 91,
-      "keep_both": 85
-     },
-     "xs-m|all": {
-      "n": 84,
-      "kept_both": 67,
-      "kept_either": 83,
-      "supported_both": 77,
-      "keep_both": 74
+     "xs-m|labellers": {
+      "n": 51,
+      "kept_both": 38,
+      "kept_either": 50,
+      "supported_both": 48,
+      "keep_both": 41
      },
      "xs|planned": {
       "n": 15,
@@ -21580,6 +22061,13 @@ window.HALO_RESULTS = {
      }
     },
     "after re-ask": {
+     "all|all": {
+      "n": 98,
+      "kept_both": 88,
+      "kept_either": 93,
+      "supported_both": 92,
+      "keep_both": 93
+     },
      "xs|all": {
       "n": 31,
       "kept_both": 28,
@@ -21587,12 +22075,12 @@ window.HALO_RESULTS = {
       "supported_both": 28,
       "keep_both": 30
      },
-     "xs-m|labellers": {
-      "n": 51,
-      "kept_both": 47,
-      "kept_either": 48,
-      "supported_both": 48,
-      "keep_both": 49
+     "xs-m|all": {
+      "n": 84,
+      "kept_both": 77,
+      "kept_either": 80,
+      "supported_both": 78,
+      "keep_both": 82
      },
      "xs|labellers": {
       "n": 16,
@@ -21601,19 +22089,12 @@ window.HALO_RESULTS = {
       "supported_both": 15,
       "keep_both": 15
      },
-     "all|all": {
-      "n": 98,
-      "kept_both": 88,
-      "kept_either": 93,
-      "supported_both": 92,
-      "keep_both": 93
-     },
-     "xs-m|all": {
-      "n": 84,
-      "kept_both": 77,
-      "kept_either": 80,
-      "supported_both": 78,
-      "keep_both": 82
+     "xs-m|labellers": {
+      "n": 51,
+      "kept_both": 47,
+      "kept_either": 48,
+      "supported_both": 48,
+      "keep_both": 49
      },
      "xs|planned": {
       "n": 15,
@@ -21693,13 +22174,6 @@ window.HALO_RESULTS = {
    "items": 429,
    "totals": {
     "single run": {
-     "xs|all": {
-      "n": 27,
-      "kept_both": 20,
-      "kept_either": 26,
-      "supported_both": 21,
-      "keep_both": 25
-     },
      "xs|planned": {
       "n": 8,
       "kept_both": 7,
@@ -21721,19 +22195,19 @@ window.HALO_RESULTS = {
       "supported_both": 158,
       "keep_both": 163
      },
+     "xs|all": {
+      "n": 27,
+      "kept_both": 20,
+      "kept_either": 26,
+      "supported_both": 21,
+      "keep_both": 25
+     },
      "xs-m|all": {
       "n": 325,
       "kept_both": 286,
       "kept_either": 319,
       "supported_both": 302,
       "keep_both": 305
-     },
-     "xs-m|labellers": {
-      "n": 155,
-      "kept_both": 133,
-      "kept_either": 153,
-      "supported_both": 144,
-      "keep_both": 142
      },
      "xs|labellers": {
       "n": 19,
@@ -21742,12 +22216,12 @@ window.HALO_RESULTS = {
       "supported_both": 14,
       "keep_both": 17
      },
-     "s|labellers": {
-      "n": 75,
-      "kept_both": 69,
-      "kept_either": 75,
-      "supported_both": 71,
-      "keep_both": 73
+     "xs-m|labellers": {
+      "n": 155,
+      "kept_both": 133,
+      "kept_either": 153,
+      "supported_both": 144,
+      "keep_both": 142
      },
      "s|all": {
       "n": 143,
@@ -21755,6 +22229,13 @@ window.HALO_RESULTS = {
       "kept_either": 142,
       "supported_both": 136,
       "keep_both": 139
+     },
+     "s|labellers": {
+      "n": 75,
+      "kept_both": 69,
+      "kept_either": 75,
+      "supported_both": 71,
+      "keep_both": 73
      },
      "s|planned": {
       "n": 68,
@@ -21807,13 +22288,6 @@ window.HALO_RESULTS = {
      }
     },
     "after re-ask": {
-     "xs|all": {
-      "n": 27,
-      "kept_both": 20,
-      "kept_either": 25,
-      "supported_both": 21,
-      "keep_both": 26
-     },
      "xs|planned": {
       "n": 8,
       "kept_both": 7,
@@ -21835,19 +22309,19 @@ window.HALO_RESULTS = {
       "supported_both": 158,
       "keep_both": 163
      },
+     "xs|all": {
+      "n": 27,
+      "kept_both": 20,
+      "kept_either": 25,
+      "supported_both": 21,
+      "keep_both": 26
+     },
      "xs-m|all": {
       "n": 325,
       "kept_both": 295,
       "kept_either": 313,
       "supported_both": 307,
       "keep_both": 308
-     },
-     "xs-m|labellers": {
-      "n": 155,
-      "kept_both": 139,
-      "kept_either": 148,
-      "supported_both": 149,
-      "keep_both": 145
      },
      "xs|labellers": {
       "n": 19,
@@ -21856,12 +22330,12 @@ window.HALO_RESULTS = {
       "supported_both": 14,
       "keep_both": 18
      },
-     "s|labellers": {
-      "n": 75,
-      "kept_both": 72,
-      "kept_either": 73,
-      "supported_both": 74,
-      "keep_both": 73
+     "xs-m|labellers": {
+      "n": 155,
+      "kept_both": 139,
+      "kept_either": 148,
+      "supported_both": 149,
+      "keep_both": 145
      },
      "s|all": {
       "n": 143,
@@ -21869,6 +22343,13 @@ window.HALO_RESULTS = {
       "kept_either": 140,
       "supported_both": 139,
       "keep_both": 138
+     },
+     "s|labellers": {
+      "n": 75,
+      "kept_both": 72,
+      "kept_either": 73,
+      "supported_both": 74,
+      "keep_both": 73
      },
      "s|planned": {
       "n": 68,
@@ -22197,6 +22678,13 @@ window.HALO_RESULTS = {
    "items": 255,
    "totals": {
     "single run": {
+     "all|all": {
+      "n": 255,
+      "kept_both": 222,
+      "kept_either": 250,
+      "supported_both": 239,
+      "keep_both": 236
+     },
      "xs|all": {
       "n": 28,
       "kept_both": 23,
@@ -22204,12 +22692,12 @@ window.HALO_RESULTS = {
       "supported_both": 26,
       "keep_both": 23
      },
-     "xs-m|labellers": {
-      "n": 116,
-      "kept_both": 95,
-      "kept_either": 113,
-      "supported_both": 107,
-      "keep_both": 102
+     "xs-m|all": {
+      "n": 196,
+      "kept_both": 170,
+      "kept_either": 193,
+      "supported_both": 183,
+      "keep_both": 181
      },
      "xs|labellers": {
       "n": 18,
@@ -22218,19 +22706,12 @@ window.HALO_RESULTS = {
       "supported_both": 16,
       "keep_both": 14
      },
-     "all|all": {
-      "n": 255,
-      "kept_both": 222,
-      "kept_either": 250,
-      "supported_both": 239,
-      "keep_both": 236
-     },
-     "xs-m|all": {
-      "n": 196,
-      "kept_both": 170,
-      "kept_either": 193,
-      "supported_both": 183,
-      "keep_both": 181
+     "xs-m|labellers": {
+      "n": 116,
+      "kept_both": 95,
+      "kept_either": 113,
+      "supported_both": 107,
+      "keep_both": 102
      },
      "xs|planned": {
       "n": 10,
@@ -22246,19 +22727,19 @@ window.HALO_RESULTS = {
       "supported_both": 76,
       "keep_both": 79
      },
-     "s|labellers": {
-      "n": 57,
-      "kept_both": 45,
-      "kept_either": 56,
-      "supported_both": 51,
-      "keep_both": 51
-     },
      "s|all": {
       "n": 88,
       "kept_both": 73,
       "kept_either": 87,
       "supported_both": 79,
       "keep_both": 82
+     },
+     "s|labellers": {
+      "n": 57,
+      "kept_both": 45,
+      "kept_either": 56,
+      "supported_both": 51,
+      "keep_both": 51
      },
      "s|planned": {
       "n": 31,
@@ -22311,6 +22792,13 @@ window.HALO_RESULTS = {
      }
     },
     "after re-ask": {
+     "all|all": {
+      "n": 255,
+      "kept_both": 241,
+      "kept_either": 247,
+      "supported_both": 244,
+      "keep_both": 251
+     },
      "xs|all": {
       "n": 28,
       "kept_both": 27,
@@ -22318,12 +22806,12 @@ window.HALO_RESULTS = {
       "supported_both": 27,
       "keep_both": 28
      },
-     "xs-m|labellers": {
-      "n": 116,
-      "kept_both": 107,
-      "kept_either": 112,
-      "supported_both": 109,
-      "keep_both": 114
+     "xs-m|all": {
+      "n": 196,
+      "kept_both": 185,
+      "kept_either": 191,
+      "supported_both": 187,
+      "keep_both": 194
      },
      "xs|labellers": {
       "n": 18,
@@ -22332,19 +22820,12 @@ window.HALO_RESULTS = {
       "supported_both": 17,
       "keep_both": 18
      },
-     "all|all": {
-      "n": 255,
-      "kept_both": 241,
-      "kept_either": 247,
-      "supported_both": 244,
-      "keep_both": 251
-     },
-     "xs-m|all": {
-      "n": 196,
-      "kept_both": 185,
-      "kept_either": 191,
-      "supported_both": 187,
-      "keep_both": 194
+     "xs-m|labellers": {
+      "n": 116,
+      "kept_both": 107,
+      "kept_either": 112,
+      "supported_both": 109,
+      "keep_both": 114
      },
      "xs|planned": {
       "n": 10,
@@ -22360,19 +22841,19 @@ window.HALO_RESULTS = {
       "supported_both": 78,
       "keep_both": 80
      },
-     "s|labellers": {
-      "n": 57,
-      "kept_both": 52,
-      "kept_either": 56,
-      "supported_both": 52,
-      "keep_both": 57
-     },
      "s|all": {
       "n": 88,
       "kept_both": 81,
       "kept_either": 86,
       "supported_both": 81,
       "keep_both": 88
+     },
+     "s|labellers": {
+      "n": 57,
+      "kept_both": 52,
+      "kept_either": 56,
+      "supported_both": 52,
+      "keep_both": 57
      },
      "s|planned": {
       "n": 31,

@@ -1,0 +1,64 @@
+# Stage 2 on run A epoch 3, the model of record: on-policy pairs (its best sample, or the stored target, against
+# samples well under its mean, reward/build_policy_pairs.py) plus first-turn tool-call pairs from the replay rows
+# (reward/build_replay_pairs.py), so the sft term holds the call format. [sigmoid, sft], one epoch, one B200.
+# Rows: {"id", "prompt", "chosen", "rejected", "tools"}; tools is null on memory pairs. Rendered with the SFT's
+# training template, so a replay pair gets no default system prompt.
+# Launch: modal run --detach competition/train/modal_app.py::dpo_lora --config dpo-runA-e3-ministral3-8b-lora.yaml
+
+# --- Model: the merged stage-1 checkpoint on the Volume ---
+model_name_or_path: /mnt/halo/checkpoints/sft-a-e3-merged
+use_liger_kernel: false               # Liger has no applier for mistral3; the DPO trainer turns TRL's flag off anyway
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/hc-dpo-runA-e3.jsonl
+test_size: 0.03
+tools_field: tools                    # replay pairs' tool schemas (JSON text); null on memory pairs
+generate_eval_examples: false         # eval reports pair accuracy and margins only; no generation pass to pay for
+
+# --- DPO: beta 0.1 as Meta-SecAlign (arXiv 2507.02735v4) and Halo's Ministral recipe ---
+beta: 0.1
+loss_type: [sigmoid, sft]             # the SFT term holds the chosen reply's likelihood: RUNBOOK (b2), loss test
+
+# --- LoRA, the same language-model-only regex and rank as stage 1 (Meta-SecAlign also uses r 64) ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.0
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+num_train_epochs: 1
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 2.0e-05                # ~60 steps at 1e-5 is likely too little for a LoRA; 5e-5 if the held-out margin
+                                      # is still flat at step 30 (RUNBOOK b2)
+lr_scheduler_type: cosine
+warmup_steps: 8                       # ~10 percent of one epoch: about 1,250 pairs at 16 per step is ~78 steps
+
+# --- Length: prompt + completion together, truncated keep_start, so build_pairs.py drops pairs over the cap
+# (its default is this 16,384). MEASURED on one B200 (FA4) in the loss test at this cap: 42-49 GB peak,
+# 9,100-9,300 tok/s. 85 of the 109 pilot pairs fit. ---
+max_length: 16384
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/dpo-runA-e3-lora
+save_strategy: steps                  # also saves at the last step; the checkpoint is chosen by memeval, not margin
+save_steps: 20
+save_total_limit: 4
+save_only_model: true
+eval_strategy: steps
+eval_steps: 10
+logging_steps: 1
+logging_first_step: true
+report_to: none
+dataloader_num_workers: 2
+
+# --- Chat template: the SFT's (sft-ministral3-8b-lora.yaml), base template with its default system prompt off ---
+chat_template: /opt/hc/configs/ministral3-train.jinja
+force_chat_template: true

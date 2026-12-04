@@ -9,8 +9,9 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 
 from .build import DEEPSEEK, MINIMAX
+from .classify import classify
 from .export import split_of
-from .judge_checks import _to_optional, checks, content_stems
+from .judge_checks import _to_optional, checks, content_stems, drop_idle_notes, drop_undated_page_notes
 from .label import _prefer, is_english
 from .llm import Ledger, call_context, chat, parse_json
 from .prompt import SYSTEM_PROMPT, build_user_message
@@ -73,6 +74,7 @@ AUDIT_PROMPT = (
 REWRITE_PROMPT = """Each numbered memory below gives its text, its quote (an exact span of the source) and the passage holding the quote. Rewrite each text as one English sentence that reads alone months later: it names its subject and any object by name (never "it", "the form", "their mother"), and it is in English even when the source is not. State only what the text already states: keep every name, place, number and date, add no detail, and never change the quote.
 Return JSON only: {"texts": [{"i": 0, "text": "..."}]}"""
 PASSAGE = 600
+SPARSE_MOVE = "sparse row: planned items only"
 ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 
 
@@ -186,6 +188,36 @@ def fill_due(gold, skip=()):
     return n
 
 
+def _put_back(gold, why):
+    """Move every gold.optional entry moved there for `why` back to facts or notes, as it was, with the entry's own
+    text, quote and spans: a span repair after the move fixes those and not the copy under "item". Returns the items."""
+    back = [x for x in gold.get("optional", []) if x.get("dropped_by") == why]
+    items = [x["item"] | {k: x[k] for k in ("text", "quote", "spans")} for x in back]
+    for x, it in zip(back, items, strict=True):
+        gold["optional"].remove(x)
+        gold[x["type"] + "s"].append(it)
+    return items
+
+
+def restore(gold, fault):
+    """Put every item the audit moved to gold.optional for `fault` back where it was, as it was. Returns the count."""
+    return len(_put_back(gold, f"audit {fault}"))
+
+
+def promote_row(ledger, row, model=REWRITER):
+    """On a sparse source, put back the labellers' items the sparse rule moved to gold.optional, then run the steps
+    the build runs after that rule: classify on those items only, the undated page note rule and the idle note rule.
+    Returns (promoted, moved back by the two rules)."""
+    call_context.row = row["id"]
+    gold = row["gold"]
+    back = _put_back(gold, SPARSE_MOVE)
+    if not back:
+        return 0, 0
+    promoted = {"facts": [x for x in back if x in gold["facts"]], "notes": [x for x in back if x in gold["notes"]]}
+    classify(ledger, row, row["content"], promoted, model)
+    return len(back), drop_undated_page_notes(row, gold) + drop_idle_notes(gold)
+
+
 def mark_dropped(row, verdict):
     """Mark a row the audit's ranking cut, keeping the judge's source faults as its evidence."""
     row["meta"]["dropped_by"] = "audit"
@@ -270,11 +302,29 @@ def main():
     a.add_argument("--ledger", required=True)
     a.add_argument("--budget", type=float, required=True)
     a.add_argument("--workers", type=int, default=8)
+    s = sub.add_parser("promote-sparse", help="promote the sparse rule's items on sparse train sources")
+    s.add_argument("--rows", required=True)
+    s.add_argument("--out", required=True)
+    s.add_argument("--ledger", required=True)
+    s.add_argument("--budget", type=float, required=True)
+    s.add_argument("--workers", type=int, default=8)
+    b = sub.add_parser("restore", help="put back the items the audit moved for one fault")
+    b.add_argument("--rows", required=True)
+    b.add_argument("--fault", required=True, choices=DROPS + ("duplicate",))
+    b.add_argument("--out", required=True)
     k = sub.add_parser("rank", help="rank judged rows by the source faults a reader sees at a glance")
     k.add_argument("--verdicts", required=True)
     k.add_argument("--top", type=int, default=40)
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if args.cmd == "restore":
+        rows = _read_jsonl(args.rows)
+        n = sum(restore(r["gold"], args.fault) for r in rows)
+        with open(args.out, "w") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        logger.info("restored %d items moved for %s", n, args.fault)
+        return
     if args.cmd == "rank":
         judged = [v for v in _read_jsonl(args.verdicts) if "source" in v]
         judged.sort(key=lambda v: glance_score(v["source"]), reverse=True)
@@ -290,7 +340,17 @@ def main():
         return
     ledger = Ledger(args.budget, args.ledger)
     rows = _read_jsonl(args.rows)
-    if args.cmd == "judge":
+    if args.cmd == "promote-sparse":
+        jobs = [r for r in rows if r["meta"].get("sparse") and split_of(r) == "train"]
+        with ThreadPoolExecutor(args.workers) as ex:
+            done = list(ex.map(lambda r: promote_row(ledger, r), jobs))
+        for r, (n, back) in zip(jobs, done, strict=True):
+            r["meta"]["sparse_promoted"] = {"promoted": n, "moved_back": back}
+        with open(args.out, "w") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        logger.info("rows %d, promoted %d, moved back %d", len(jobs), sum(n for n, _ in done), sum(b for _, b in done))
+    elif args.cmd == "judge":
         todo = [r for r in rows if split_of(r) == "train"]
         if args.flagged_by:
             flagged = {

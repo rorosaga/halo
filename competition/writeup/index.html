@@ -302,6 +302,14 @@
   <p id="generation-text" hidden></p>
   <div class="table-wrap"><table id="generation-table"></table></div>
   <p class="caption" id="generation-caption"></p>
+  <h3>An audit of the training labels, after the runs</h3>
+  <p>
+    After runs A and B were trained, two judge passes read every train row for faults in the source and its labels.
+    Validation, test and held-out rows were left alone. <span id="audit-text"></span>
+  </p>
+  <p id="audit-reread"></p>
+  <div class="table-wrap"><table id="audit-table"></table></div>
+  <p class="caption" id="audit-caption"></p>
 </section>
 
 <section id="eval">
@@ -520,7 +528,7 @@
 
   <p>The first cause was in the weights. The pilot had seen only memory rows, and every memory reply is one JSON object. The full
       run adds replay rows answered by the base model itself, tool calls included (see Data). A second full run with
-      the same data and seed but no replay rows will show what replay costs on the memory score.</p>
+      the same data and seed but no replay rows measures what replay costs on the memory score (below).</p>
 
   <p>The second was in the export. The merged folder lacked the base's tokenizer files, <code>tekken.json</code> among them.
       Served from that folder, every prompt without a system turn got the chat template's default system prompt.
@@ -533,6 +541,15 @@
   <p id="lost-more" hidden></p>
   <div class="table-wrap"><table id="lost-table"></table></div>
   <p class="caption" id="lost-caption"></p>
+
+  <h3>What the replay rows cost and keep</h3>
+  <p>
+    Run B is run A without the replay rows: the same memory rows, recipe and seed. Both are compared after the same
+    two epochs, so each has passed over the memory rows equally often, with the model shown as Tuned beside them.
+  </p>
+  <p id="ablation-text"><span class="pending">Pending: run B's held-out and tool runs.</span></p>
+  <div class="table-wrap"><table id="ablation-table"></table></div>
+  <p class="caption" id="ablation-caption"></p>
 </section>
 
 <section id="try">

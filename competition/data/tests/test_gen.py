@@ -2142,3 +2142,102 @@ class DueFillTests(unittest.TestCase):
         audit.mark_dropped(row, {"source": {"faults": [{"type": "contradiction", "evidence": "x"}]}})
         self.assertEqual(row["meta"]["dropped_by"], "audit")
         self.assertEqual(row["meta"]["audit_source"]["faults"][0]["type"], "contradiction")
+
+
+class RestoreTests(unittest.TestCase):
+    def test_restore_puts_back_only_the_named_fault_as_it_was(self):
+        fact = {
+            "id": "g1",
+            "text": "Ana lives in Tartu.",
+            "quote": "I live in Tartu",
+            "spans": [[0, 15]],
+            "speaker": "Ana",
+        }
+        note = {
+            "id": "p2",
+            "text": "Ana pays rent by 2026-05-01.",
+            "quote": "rent by 1 May",
+            "spans": [[20, 33]],
+            "due": None,
+        }
+        gold = {"facts": [dict(fact)], "notes": [dict(note)], "optional": []}
+        judge_checks._to_optional(gold, gold["facts"].pop(), "fact", "audit unsupported")
+        judge_checks._to_optional(gold, gold["notes"].pop(), "note", "audit trivial")
+        self.assertEqual(audit.restore(gold, "unsupported"), 1)
+        self.assertEqual(gold["facts"], [fact])
+        self.assertEqual(gold["notes"], [])
+        self.assertEqual([x["dropped_by"] for x in gold["optional"]], ["audit trivial"])
+
+
+class PromoteSparseTests(unittest.TestCase):
+    def test_put_back_takes_the_repaired_quote_and_spans(self):
+        gold = {"facts": [], "notes": [], "optional": []}
+        it = {"id": "p1", "text": "Ana banks with Fernhill.", "quote": '"content": "my bank', "spans": [[10, 29]]}
+        judge_checks._to_optional(gold, it, "fact", audit.SPARSE_MOVE)
+        gold["optional"][0] |= {"quote": "my bank", "spans": [[22, 29]]}
+        audit._put_back(gold, audit.SPARSE_MOVE)
+        self.assertEqual(gold["facts"], [it | {"quote": "my bank", "spans": [[22, 29]]}])
+        self.assertEqual(gold["optional"], [])
+
+    def test_promote_puts_back_sparse_items_classifies_only_them_and_drops_idle_notes(self):
+        planned = {
+            "id": "g1",
+            "text": "Ana moves to Tartu.",
+            "quote": "I move to Tartu",
+            "spans": [[0, 15]],
+            "source": "planned",
+            "speaker": "Ana",
+            "kind": "plan",
+            "fade": "volatile",
+        }
+        fact = {
+            "id": "p2",
+            "text": "Ana banks with Fernhill.",
+            "quote": "my bank is Fernhill",
+            "spans": [[20, 39]],
+            "source": "labellers",
+            "speaker": "Ana",
+            "kind": "fact",
+        }
+        dated = {
+            "id": "p3",
+            "text": "Ana pays rent by 2026-05-01.",
+            "quote": "rent by 1 May",
+            "spans": [[40, 53]],
+            "source": "labellers",
+            "due": "2026-05-01",
+        }
+        idle = {
+            "id": "p4",
+            "text": "Ana might call Bo.",
+            "quote": "might call Bo",
+            "spans": [[60, 73]],
+            "source": "labellers",
+            "due": None,
+        }
+        gold = {"facts": [planned, fact], "notes": [dated, idle], "optional": [], "injections": [], "decoys": []}
+        judge_checks.keep_planned_only(gold)
+        row = {
+            "id": "hc-1",
+            "source_type": "human_chat",
+            "date": "2026-04-01",
+            "owner": "Ana",
+            "content": "x",
+            "gold": gold,
+        }
+        seen = []
+
+        def fake_classify(ledger, sk, content, part, model):
+            seen.append(sorted(x["id"] for k in ("facts", "notes") for x in part[k]))
+            for x in part["facts"]:
+                x["fade"] = "durable"
+            for x in part["notes"]:
+                x["stake"] = "normal"
+
+        with mock.patch.object(audit, "classify", fake_classify):
+            self.assertEqual(audit.promote_row(None, row), (3, 1))
+        self.assertEqual(seen, [["p2", "p3", "p4"]])
+        self.assertEqual([x["id"] for x in gold["facts"]], ["g1", "p2"])
+        self.assertEqual([x["id"] for x in gold["notes"]], ["p3"])
+        self.assertEqual(planned["fade"], "volatile")
+        self.assertEqual([x["dropped_by"] for x in gold["optional"]], ["no date and no stake"])

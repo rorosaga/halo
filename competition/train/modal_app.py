@@ -126,13 +126,15 @@ def sft_pilot() -> int:
 # its checkpoints and log under that name, so a pilot leaves the plan of record's directory untouched. The 5-hour cap
 # holds run A (3 epochs, 70.1M tokens, 2.2 to 3.7 hours estimated) under its 45-dollar cap at 7.49 an hour.
 @app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=5 * 3600)
-def sft_lora(max_steps: int = -1, run: str = "", save_strategy: str = "") -> int:
+def sft_lora(
+    max_steps: int = -1, run: str = "", save_strategy: str = "", config: str = "sft-ministral3-8b-lora.yaml"
+) -> int:
     extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
     if run:
         extra.append(f"--output_dir=/mnt/halo/checkpoints/{run}")
     if save_strategy:
         extra.append(f"--save_strategy={save_strategy}")
-    return _sft("sft-ministral3-8b-lora.yaml", run or "sft-lora", extra)
+    return _sft(config, run or "sft-lora", extra)
 
 
 # Stage 2: DPO against planted instructions, LoRA on the merged SFT model, one B200. The default config is the plan
@@ -213,6 +215,31 @@ def merge_adapter(adapter_dir: str, output_dir: str) -> int:
         shutil.copy(Path(BASE_TOKENIZER_DIR) / name, Path(output_dir) / name)
     volume.commit()
     return _run(["python", "-m", "export_check", output_dir, BASE_TOKENIZER_DIR], "export-check")
+
+
+# Merges with no local watcher: waits on the volume for each adapter's trainer_state.json (the trainer writes it after
+# the weights), merges it through merge_adapter, and leaves DONE or FAILED in the merged folder.
+@app.function(image=hopper, cpu=0.25, memory=1024, volumes={"/mnt/halo": volume}, timeout=12 * 3600, retries=0)
+def merge_when_ready(pairs: str, poll_s: int = 60) -> int:
+    """Merge ``pairs``, ``adapter_dir=output_dir`` items joined by commas, in order as each adapter lands; return how
+    many failed."""
+    failed = 0
+    for item in pairs.split(","):
+        adapter_dir, output_dir = item.split("=")
+        while True:
+            volume.reload()
+            if all(Path(adapter_dir, name).exists() for name in ("adapter_model.safetensors", "trainer_state.json")):
+                break
+            time.sleep(poll_s)
+        time.sleep(poll_s)  # the checkpoint's last files reach the volume
+        rc = merge_adapter.remote(adapter_dir, output_dir)
+        volume.reload()
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        Path(output_dir, "DONE" if rc == 0 else "FAILED").write_text(f"{adapter_dir} rc={rc}\n")
+        volume.commit()
+        sys.stdout.write(f"{adapter_dir} -> {output_dir}: rc={rc}\n")
+        failed += rc != 0
+    return failed
 
 
 # A merged folder from the Hugging Face Jobs lane (hf_jobs.sh writes it to the private bucket) onto this volume, so the
