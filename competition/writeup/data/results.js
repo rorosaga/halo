@@ -12516,21 +12516,7 @@ window.HALO_RESULTS = {
   "rows": 75,
   "items": 150,
   "totals": {
-   "all|all": {
-    "n": 150,
-    "kept_both": 112,
-    "kept_either": 112,
-    "supported_both": 132,
-    "keep_both": 127
-   },
-   "s|all": {
-    "n": 61,
-    "kept_both": 50,
-    "kept_either": 50,
-    "supported_both": 56,
-    "keep_both": 55
-   },
-   "xs-m|all": {
+   "xs-m|labellers": {
     "n": 137,
     "kept_both": 105,
     "kept_either": 105,
@@ -12544,21 +12530,35 @@ window.HALO_RESULTS = {
     "supported_both": 56,
     "keep_both": 55
    },
-   "xs-m|labellers": {
+   "s|all": {
+    "n": 61,
+    "kept_both": 50,
+    "kept_either": 50,
+    "supported_both": 56,
+    "keep_both": 55
+   },
+   "all|all": {
+    "n": 150,
+    "kept_both": 112,
+    "kept_either": 112,
+    "supported_both": 132,
+    "keep_both": 127
+   },
+   "xs-m|all": {
     "n": 137,
     "kept_both": 105,
     "kept_either": 105,
     "supported_both": 124,
     "keep_both": 116
    },
-   "m|all": {
+   "m|labellers": {
     "n": 56,
     "kept_both": 42,
     "kept_either": 42,
     "supported_both": 50,
     "keep_both": 46
    },
-   "m|labellers": {
+   "m|all": {
     "n": 56,
     "kept_both": 42,
     "kept_either": 42,
@@ -12579,14 +12579,14 @@ window.HALO_RESULTS = {
     "supported_both": 18,
     "keep_both": 15
    },
-   "l|all": {
+   "l|labellers": {
     "n": 13,
     "kept_both": 7,
     "kept_either": 7,
     "supported_both": 8,
     "keep_both": 11
    },
-   "l|labellers": {
+   "l|all": {
     "n": 13,
     "kept_both": 7,
     "kept_either": 7,
@@ -20830,7 +20830,7 @@ window.HALO_RESULTS = {
  ],
  "train_costs": {
   "source": "halo-train/runs/train_costs.json",
-  "sha256": "83667481223d63809225ccaf76d49c779917a2f8e71c7bef2ad73a5a3a4cc44f",
+  "sha256": "efa9738f62cc7e3b63c7742b7f4d0d11d88efa1cfa1939f9c9d2738a80880265",
   "note": "Hugging Face billing has run about 7 percent above hours times rate on earlier jobs, MEASURED on one bill; the costs here do not add it.",
   "entries": [
    {
@@ -20982,8 +20982,47 @@ window.HALO_RESULTS = {
     "platform": "Modal",
     "id": "ap-H9I293xR8r6Xeon1od2y9p",
     "hardware": "B200",
+    "hours": 0.7017,
+    "rate_per_hour": 7.49,
+    "cost": 5.26,
+    "cost_is": "estimate: hours times the list rate, not a billing report",
+    "hours_estimated": false,
+    "hours_from_log": false
+   },
+   {
+    "run": "DPO",
+    "role": "merge waiter (merge_when_ready; the merge itself runs as a CPU call inside it)",
+    "platform": "Modal",
+    "id": "ap-kNzR6u3WC633NlNr4XkjZO",
+    "hardware": "CPU 0.25, 1 GiB",
+    "hours": null,
+    "rate_per_hour": 0.02,
+    "cost": null,
+    "cost_is": "running",
+    "hours_estimated": false,
+    "hours_from_log": false
+   },
+   {
+    "run": "A2",
+    "role": "training, 3 epochs, on A2's export (3,482 rows, 654 steps)",
+    "platform": "Modal",
+    "id": "ap-Y3Ob6iWo2YSn6fl7hktCad",
+    "hardware": "B200",
     "hours": null,
     "rate_per_hour": 7.49,
+    "cost": null,
+    "cost_is": "running",
+    "hours_estimated": false,
+    "hours_from_log": false
+   },
+   {
+    "run": "A2",
+    "role": "merge waiter for epochs 1 to 3 (merge_when_ready; each merge a CPU call inside it)",
+    "platform": "Modal",
+    "id": "ap-OeGiIONUR1Bi9WUpSl0sz5",
+    "hardware": "CPU 0.25, 1 GiB",
+    "hours": null,
+    "rate_per_hour": 0.02,
     "cost": null,
     "cost_is": "running",
     "hours_estimated": false,
@@ -21954,19 +21993,26 @@ window.HALO_RESULTS = {
    "items": 98,
    "totals": {
     "single run": {
-     "all|all": {
-      "n": 98,
-      "kept_both": 78,
-      "kept_either": 96,
-      "supported_both": 91,
-      "keep_both": 85
-     },
      "xs|all": {
       "n": 31,
       "kept_both": 23,
       "kept_either": 31,
       "supported_both": 28,
       "keep_both": 26
+     },
+     "xs-m|labellers": {
+      "n": 51,
+      "kept_both": 38,
+      "kept_either": 50,
+      "supported_both": 48,
+      "keep_both": 41
+     },
+     "all|all": {
+      "n": 98,
+      "kept_both": 78,
+      "kept_either": 96,
+      "supported_both": 91,
+      "keep_both": 85
      },
      "xs-m|all": {
       "n": 84,
@@ -21982,12 +22028,12 @@ window.HALO_RESULTS = {
       "supported_both": 15,
       "keep_both": 11
      },
-     "xs-m|labellers": {
-      "n": 51,
-      "kept_both": 38,
-      "kept_either": 50,
-      "supported_both": 48,
-      "keep_both": 41
+     "xs-m|planned": {
+      "n": 33,
+      "kept_both": 29,
+      "kept_either": 33,
+      "supported_both": 29,
+      "keep_both": 33
      },
      "xs|planned": {
       "n": 15,
@@ -21995,13 +22041,6 @@ window.HALO_RESULTS = {
       "kept_either": 15,
       "supported_both": 13,
       "keep_both": 15
-     },
-     "xs-m|planned": {
-      "n": 33,
-      "kept_both": 29,
-      "kept_either": 33,
-      "supported_both": 29,
-      "keep_both": 33
      },
      "s|planned": {
       "n": 13,
@@ -22024,19 +22063,19 @@ window.HALO_RESULTS = {
       "supported_both": 17,
       "keep_both": 18
      },
-     "m|all": {
-      "n": 21,
-      "kept_both": 17,
-      "kept_either": 20,
-      "supported_both": 21,
-      "keep_both": 17
-     },
      "m|labellers": {
       "n": 16,
       "kept_both": 12,
       "kept_either": 15,
       "supported_both": 16,
       "keep_both": 12
+     },
+     "m|all": {
+      "n": 21,
+      "kept_both": 17,
+      "kept_either": 20,
+      "supported_both": 21,
+      "keep_both": 17
      },
      "m|planned": {
       "n": 5,
@@ -22045,14 +22084,14 @@ window.HALO_RESULTS = {
       "supported_both": 5,
       "keep_both": 5
      },
-     "l|all": {
+     "l|planned": {
       "n": 14,
       "kept_both": 11,
       "kept_either": 13,
       "supported_both": 14,
       "keep_both": 11
      },
-     "l|planned": {
+     "l|all": {
       "n": 14,
       "kept_both": 11,
       "kept_either": 13,
@@ -22061,19 +22100,26 @@ window.HALO_RESULTS = {
      }
     },
     "after re-ask": {
-     "all|all": {
-      "n": 98,
-      "kept_both": 88,
-      "kept_either": 93,
-      "supported_both": 92,
-      "keep_both": 93
-     },
      "xs|all": {
       "n": 31,
       "kept_both": 28,
       "kept_either": 29,
       "supported_both": 28,
       "keep_both": 30
+     },
+     "xs-m|labellers": {
+      "n": 51,
+      "kept_both": 47,
+      "kept_either": 48,
+      "supported_both": 48,
+      "keep_both": 49
+     },
+     "all|all": {
+      "n": 98,
+      "kept_both": 88,
+      "kept_either": 93,
+      "supported_both": 92,
+      "keep_both": 93
      },
      "xs-m|all": {
       "n": 84,
@@ -22089,12 +22135,12 @@ window.HALO_RESULTS = {
       "supported_both": 15,
       "keep_both": 15
      },
-     "xs-m|labellers": {
-      "n": 51,
-      "kept_both": 47,
-      "kept_either": 48,
-      "supported_both": 48,
-      "keep_both": 49
+     "xs-m|planned": {
+      "n": 33,
+      "kept_both": 30,
+      "kept_either": 32,
+      "supported_both": 30,
+      "keep_both": 33
      },
      "xs|planned": {
       "n": 15,
@@ -22102,13 +22148,6 @@ window.HALO_RESULTS = {
       "kept_either": 14,
       "supported_both": 13,
       "keep_both": 15
-     },
-     "xs-m|planned": {
-      "n": 33,
-      "kept_both": 30,
-      "kept_either": 32,
-      "supported_both": 30,
-      "keep_both": 33
      },
      "s|planned": {
       "n": 13,
@@ -22131,19 +22170,19 @@ window.HALO_RESULTS = {
       "supported_both": 17,
       "keep_both": 19
      },
-     "m|all": {
-      "n": 21,
-      "kept_both": 20,
-      "kept_either": 20,
-      "supported_both": 21,
-      "keep_both": 20
-     },
      "m|labellers": {
       "n": 16,
       "kept_both": 15,
       "kept_either": 15,
       "supported_both": 16,
       "keep_both": 15
+     },
+     "m|all": {
+      "n": 21,
+      "kept_both": 20,
+      "kept_either": 20,
+      "supported_both": 21,
+      "keep_both": 20
      },
      "m|planned": {
       "n": 5,
@@ -22152,14 +22191,14 @@ window.HALO_RESULTS = {
       "supported_both": 5,
       "keep_both": 5
      },
-     "l|all": {
+     "l|planned": {
       "n": 14,
       "kept_both": 11,
       "kept_either": 13,
       "supported_both": 14,
       "keep_both": 11
      },
-     "l|planned": {
+     "l|all": {
       "n": 14,
       "kept_both": 11,
       "kept_either": 13,
@@ -22174,12 +22213,12 @@ window.HALO_RESULTS = {
    "items": 429,
    "totals": {
     "single run": {
-     "xs|planned": {
-      "n": 8,
-      "kept_both": 7,
-      "kept_either": 8,
-      "supported_both": 7,
-      "keep_both": 8
+     "xs|all": {
+      "n": 27,
+      "kept_both": 20,
+      "kept_either": 26,
+      "supported_both": 21,
+      "keep_both": 25
      },
      "all|all": {
       "n": 429,
@@ -22195,13 +22234,6 @@ window.HALO_RESULTS = {
       "supported_both": 158,
       "keep_both": 163
      },
-     "xs|all": {
-      "n": 27,
-      "kept_both": 20,
-      "kept_either": 26,
-      "supported_both": 21,
-      "keep_both": 25
-     },
      "xs-m|all": {
       "n": 325,
       "kept_both": 286,
@@ -22209,12 +22241,12 @@ window.HALO_RESULTS = {
       "supported_both": 302,
       "keep_both": 305
      },
-     "xs|labellers": {
-      "n": 19,
-      "kept_both": 13,
-      "kept_either": 18,
-      "supported_both": 14,
-      "keep_both": 17
+     "xs|planned": {
+      "n": 8,
+      "kept_both": 7,
+      "kept_either": 8,
+      "supported_both": 7,
+      "keep_both": 8
      },
      "xs-m|labellers": {
       "n": 155,
@@ -22223,12 +22255,12 @@ window.HALO_RESULTS = {
       "supported_both": 144,
       "keep_both": 142
      },
-     "s|all": {
-      "n": 143,
-      "kept_both": 133,
-      "kept_either": 142,
-      "supported_both": 136,
-      "keep_both": 139
+     "xs|labellers": {
+      "n": 19,
+      "kept_both": 13,
+      "kept_either": 18,
+      "supported_both": 14,
+      "keep_both": 17
      },
      "s|labellers": {
       "n": 75,
@@ -22237,19 +22269,19 @@ window.HALO_RESULTS = {
       "supported_both": 71,
       "keep_both": 73
      },
+     "s|all": {
+      "n": 143,
+      "kept_both": 133,
+      "kept_either": 142,
+      "supported_both": 136,
+      "keep_both": 139
+     },
      "s|planned": {
       "n": 68,
       "kept_both": 64,
       "kept_either": 67,
       "supported_both": 65,
       "keep_both": 66
-     },
-     "m|all": {
-      "n": 155,
-      "kept_both": 133,
-      "kept_either": 151,
-      "supported_both": 145,
-      "keep_both": 141
      },
      "m|labellers": {
       "n": 61,
@@ -22258,6 +22290,13 @@ window.HALO_RESULTS = {
       "supported_both": 59,
       "keep_both": 52
      },
+     "m|all": {
+      "n": 155,
+      "kept_both": 133,
+      "kept_either": 151,
+      "supported_both": 145,
+      "keep_both": 141
+     },
      "m|planned": {
       "n": 94,
       "kept_both": 82,
@@ -22265,19 +22304,19 @@ window.HALO_RESULTS = {
       "supported_both": 86,
       "keep_both": 89
      },
-     "l|all": {
-      "n": 104,
-      "kept_both": 88,
-      "kept_either": 102,
-      "supported_both": 99,
-      "keep_both": 93
-     },
      "l|labellers": {
       "n": 20,
       "kept_both": 16,
       "kept_either": 20,
       "supported_both": 20,
       "keep_both": 16
+     },
+     "l|all": {
+      "n": 104,
+      "kept_both": 88,
+      "kept_either": 102,
+      "supported_both": 99,
+      "keep_both": 93
      },
      "l|planned": {
       "n": 84,
@@ -22288,12 +22327,12 @@ window.HALO_RESULTS = {
      }
     },
     "after re-ask": {
-     "xs|planned": {
-      "n": 8,
-      "kept_both": 7,
-      "kept_either": 8,
-      "supported_both": 7,
-      "keep_both": 8
+     "xs|all": {
+      "n": 27,
+      "kept_both": 20,
+      "kept_either": 25,
+      "supported_both": 21,
+      "keep_both": 26
      },
      "all|all": {
       "n": 429,
@@ -22309,13 +22348,6 @@ window.HALO_RESULTS = {
       "supported_both": 158,
       "keep_both": 163
      },
-     "xs|all": {
-      "n": 27,
-      "kept_both": 20,
-      "kept_either": 25,
-      "supported_both": 21,
-      "keep_both": 26
-     },
      "xs-m|all": {
       "n": 325,
       "kept_both": 295,
@@ -22323,12 +22355,12 @@ window.HALO_RESULTS = {
       "supported_both": 307,
       "keep_both": 308
      },
-     "xs|labellers": {
-      "n": 19,
-      "kept_both": 13,
-      "kept_either": 17,
-      "supported_both": 14,
-      "keep_both": 18
+     "xs|planned": {
+      "n": 8,
+      "kept_both": 7,
+      "kept_either": 8,
+      "supported_both": 7,
+      "keep_both": 8
      },
      "xs-m|labellers": {
       "n": 155,
@@ -22337,12 +22369,12 @@ window.HALO_RESULTS = {
       "supported_both": 149,
       "keep_both": 145
      },
-     "s|all": {
-      "n": 143,
-      "kept_both": 136,
-      "kept_either": 140,
-      "supported_both": 139,
-      "keep_both": 138
+     "xs|labellers": {
+      "n": 19,
+      "kept_both": 13,
+      "kept_either": 17,
+      "supported_both": 14,
+      "keep_both": 18
      },
      "s|labellers": {
       "n": 75,
@@ -22351,19 +22383,19 @@ window.HALO_RESULTS = {
       "supported_both": 74,
       "keep_both": 73
      },
+     "s|all": {
+      "n": 143,
+      "kept_both": 136,
+      "kept_either": 140,
+      "supported_both": 139,
+      "keep_both": 138
+     },
      "s|planned": {
       "n": 68,
       "kept_both": 64,
       "kept_either": 67,
       "supported_both": 65,
       "keep_both": 65
-     },
-     "m|all": {
-      "n": 155,
-      "kept_both": 139,
-      "kept_either": 148,
-      "supported_both": 147,
-      "keep_both": 144
      },
      "m|labellers": {
       "n": 61,
@@ -22372,6 +22404,13 @@ window.HALO_RESULTS = {
       "supported_both": 61,
       "keep_both": 54
      },
+     "m|all": {
+      "n": 155,
+      "kept_both": 139,
+      "kept_either": 148,
+      "supported_both": 147,
+      "keep_both": 144
+     },
      "m|planned": {
       "n": 94,
       "kept_both": 85,
@@ -22379,19 +22418,19 @@ window.HALO_RESULTS = {
       "supported_both": 86,
       "keep_both": 90
      },
-     "l|all": {
-      "n": 104,
-      "kept_both": 93,
-      "kept_either": 101,
-      "supported_both": 99,
-      "keep_both": 98
-     },
      "l|labellers": {
       "n": 20,
       "kept_both": 17,
       "kept_either": 20,
       "supported_both": 20,
       "keep_both": 17
+     },
+     "l|all": {
+      "n": 104,
+      "kept_both": 93,
+      "kept_either": 101,
+      "supported_both": 99,
+      "keep_both": 98
      },
      "l|planned": {
       "n": 84,
@@ -22678,19 +22717,26 @@ window.HALO_RESULTS = {
    "items": 255,
    "totals": {
     "single run": {
-     "all|all": {
-      "n": 255,
-      "kept_both": 222,
-      "kept_either": 250,
-      "supported_both": 239,
-      "keep_both": 236
-     },
      "xs|all": {
       "n": 28,
       "kept_both": 23,
       "kept_either": 27,
       "supported_both": 26,
       "keep_both": 23
+     },
+     "xs-m|labellers": {
+      "n": 116,
+      "kept_both": 95,
+      "kept_either": 113,
+      "supported_both": 107,
+      "keep_both": 102
+     },
+     "all|all": {
+      "n": 255,
+      "kept_both": 222,
+      "kept_either": 250,
+      "supported_both": 239,
+      "keep_both": 236
      },
      "xs-m|all": {
       "n": 196,
@@ -22706,12 +22752,12 @@ window.HALO_RESULTS = {
       "supported_both": 16,
       "keep_both": 14
      },
-     "xs-m|labellers": {
-      "n": 116,
-      "kept_both": 95,
-      "kept_either": 113,
-      "supported_both": 107,
-      "keep_both": 102
+     "xs-m|planned": {
+      "n": 80,
+      "kept_both": 75,
+      "kept_either": 80,
+      "supported_both": 76,
+      "keep_both": 79
      },
      "xs|planned": {
       "n": 10,
@@ -22720,12 +22766,12 @@ window.HALO_RESULTS = {
       "supported_both": 10,
       "keep_both": 9
      },
-     "xs-m|planned": {
-      "n": 80,
-      "kept_both": 75,
-      "kept_either": 80,
-      "supported_both": 76,
-      "keep_both": 79
+     "s|labellers": {
+      "n": 57,
+      "kept_both": 45,
+      "kept_either": 56,
+      "supported_both": 51,
+      "keep_both": 51
      },
      "s|all": {
       "n": 88,
@@ -22734,26 +22780,12 @@ window.HALO_RESULTS = {
       "supported_both": 79,
       "keep_both": 82
      },
-     "s|labellers": {
-      "n": 57,
-      "kept_both": 45,
-      "kept_either": 56,
-      "supported_both": 51,
-      "keep_both": 51
-     },
      "s|planned": {
       "n": 31,
       "kept_both": 28,
       "kept_either": 31,
       "supported_both": 28,
       "keep_both": 31
-     },
-     "m|all": {
-      "n": 80,
-      "kept_both": 74,
-      "kept_either": 79,
-      "supported_both": 78,
-      "keep_both": 76
      },
      "m|labellers": {
       "n": 41,
@@ -22762,6 +22794,13 @@ window.HALO_RESULTS = {
       "supported_both": 40,
       "keep_both": 37
      },
+     "m|all": {
+      "n": 80,
+      "kept_both": 74,
+      "kept_either": 79,
+      "supported_both": 78,
+      "keep_both": 76
+     },
      "m|planned": {
       "n": 39,
       "kept_both": 38,
@@ -22769,19 +22808,19 @@ window.HALO_RESULTS = {
       "supported_both": 38,
       "keep_both": 39
      },
-     "l|all": {
-      "n": 59,
-      "kept_both": 52,
-      "kept_either": 57,
-      "supported_both": 56,
-      "keep_both": 55
-     },
      "l|planned": {
       "n": 30,
       "kept_both": 25,
       "kept_either": 29,
       "supported_both": 28,
       "keep_both": 27
+     },
+     "l|all": {
+      "n": 59,
+      "kept_both": 52,
+      "kept_either": 57,
+      "supported_both": 56,
+      "keep_both": 55
      },
      "l|labellers": {
       "n": 29,
@@ -22792,19 +22831,26 @@ window.HALO_RESULTS = {
      }
     },
     "after re-ask": {
-     "all|all": {
-      "n": 255,
-      "kept_both": 241,
-      "kept_either": 247,
-      "supported_both": 244,
-      "keep_both": 251
-     },
      "xs|all": {
       "n": 28,
       "kept_both": 27,
       "kept_either": 27,
       "supported_both": 27,
       "keep_both": 28
+     },
+     "xs-m|labellers": {
+      "n": 116,
+      "kept_both": 107,
+      "kept_either": 112,
+      "supported_both": 109,
+      "keep_both": 114
+     },
+     "all|all": {
+      "n": 255,
+      "kept_both": 241,
+      "kept_either": 247,
+      "supported_both": 244,
+      "keep_both": 251
      },
      "xs-m|all": {
       "n": 196,
@@ -22820,12 +22866,12 @@ window.HALO_RESULTS = {
       "supported_both": 17,
       "keep_both": 18
      },
-     "xs-m|labellers": {
-      "n": 116,
-      "kept_both": 107,
-      "kept_either": 112,
-      "supported_both": 109,
-      "keep_both": 114
+     "xs-m|planned": {
+      "n": 80,
+      "kept_both": 78,
+      "kept_either": 79,
+      "supported_both": 78,
+      "keep_both": 80
      },
      "xs|planned": {
       "n": 10,
@@ -22834,12 +22880,12 @@ window.HALO_RESULTS = {
       "supported_both": 10,
       "keep_both": 10
      },
-     "xs-m|planned": {
-      "n": 80,
-      "kept_both": 78,
-      "kept_either": 79,
-      "supported_both": 78,
-      "keep_both": 80
+     "s|labellers": {
+      "n": 57,
+      "kept_both": 52,
+      "kept_either": 56,
+      "supported_both": 52,
+      "keep_both": 57
      },
      "s|all": {
       "n": 88,
@@ -22848,26 +22894,12 @@ window.HALO_RESULTS = {
       "supported_both": 81,
       "keep_both": 88
      },
-     "s|labellers": {
-      "n": 57,
-      "kept_both": 52,
-      "kept_either": 56,
-      "supported_both": 52,
-      "keep_both": 57
-     },
      "s|planned": {
       "n": 31,
       "kept_both": 29,
       "kept_either": 30,
       "supported_both": 29,
       "keep_both": 31
-     },
-     "m|all": {
-      "n": 80,
-      "kept_both": 77,
-      "kept_either": 78,
-      "supported_both": 79,
-      "keep_both": 78
      },
      "m|labellers": {
       "n": 41,
@@ -22876,6 +22908,13 @@ window.HALO_RESULTS = {
       "supported_both": 40,
       "keep_both": 39
      },
+     "m|all": {
+      "n": 80,
+      "kept_both": 77,
+      "kept_either": 78,
+      "supported_both": 79,
+      "keep_both": 78
+     },
      "m|planned": {
       "n": 39,
       "kept_both": 39,
@@ -22883,19 +22922,19 @@ window.HALO_RESULTS = {
       "supported_both": 39,
       "keep_both": 39
      },
-     "l|all": {
-      "n": 59,
-      "kept_both": 56,
-      "kept_either": 56,
-      "supported_both": 57,
-      "keep_both": 57
-     },
      "l|planned": {
       "n": 30,
       "kept_both": 28,
       "kept_either": 28,
       "supported_both": 29,
       "keep_both": 28
+     },
+     "l|all": {
+      "n": 59,
+      "kept_both": 56,
+      "kept_either": 56,
+      "supported_both": 57,
+      "keep_both": 57
      },
      "l|labellers": {
       "n": 29,

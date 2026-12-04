@@ -1,6 +1,7 @@
 """OpenAI-compatible chat client for Nebius, OpenRouter, Mistral, OpenAI, Baseten and the Hugging Face router, with a
 spend ledger and a hard budget."""
 
+import http.client
 import json
 import logging
 import os
@@ -34,6 +35,9 @@ OVERFLOW_ORDER = (
 )
 GPT_OSS_ORDER = (("baseten", "openai/gpt-oss-120b"), ("nebius", "openai/gpt-oss-120b"))
 OVERFLOW_CODES = (402, 429, 503)
+# Seconds a call waits out a dead connection on its own host before it fails. time.monotonic stops while the Mac
+# sleeps, so a lid closed for hours spends none of it and the call waits for the network after the wake.
+OFFLINE_PATIENCE = 15 * 60
 # The file a spend guard writes a provider's name to when it stops it (one name a line); overflow skips those.
 STOPPED_HOSTS_VAR = "HC_STOPPED_HOSTS"
 # The row a thread is building, recorded on each ledger line so cost can be split by row.
@@ -161,12 +165,21 @@ class Ledger:
         return cost
 
 
+def is_offline(e):
+    """Whether `e` is a connection-level failure (refused, reset, DNS, a timeout, a body cut off) rather than an
+    answer from the host."""
+    return isinstance(e, (OSError, http.client.HTTPException)) and not isinstance(e, urllib.error.HTTPError)
+
+
 def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purpose="", retries=4, timeout=300):
-    """One chat completion; returns the message text. Retries transient HTTP errors with backoff, sends a call its host
-    refuses with an OVERFLOW_CODES status to the OVERFLOW host, and raises TruncatedError at once."""
+    """One chat completion; returns the message text. Waits out a dead connection on the same host for up to
+    OFFLINE_PATIENCE seconds of awake time, retries transient HTTP errors with backoff, sends a call its host refuses
+    with an OVERFLOW_CODES status to the OVERFLOW host, and raises TruncatedError at once. Only an answered call is
+    written to the ledger."""
     if model in REASONING_HEADROOM:
         max_tokens += REASONING_HEADROOM[model]
     attempt = 0
+    offline_since, offline_tries = None, 0
     tried = {(provider, model)}
     while True:
         ledger.check()
@@ -198,14 +211,16 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
             return text
         except TruncatedError:
             raise  # the same request would be cut again; the caller decides whether to retry
-        except (
-            urllib.error.HTTPError,
-            urllib.error.URLError,
-            TimeoutError,
-            ConnectionError,
-            KeyError,
-            ValueError,
-        ) as e:
+        except (OSError, http.client.HTTPException, KeyError, ValueError) as e:
+            if is_offline(e):
+                offline_since = offline_since or time.monotonic()
+                if time.monotonic() - offline_since >= OFFLINE_PATIENCE:
+                    raise
+                logger.info("offline: %s %r; waiting to retry", provider, e)
+                time.sleep(min(60, 2**offline_tries) + random.random())
+                offline_tries += 1
+                continue
+            offline_since, offline_tries = None, 0
             code = getattr(e, "code", None)
             order = next((o for o in (OVERFLOW_ORDER, GPT_OSS_ORDER) if (provider, model) in o), ())
             stopped = stopped_hosts()

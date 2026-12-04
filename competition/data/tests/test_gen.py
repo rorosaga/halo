@@ -7,6 +7,7 @@ import collections
 import copy
 import datetime as dt
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -2241,3 +2242,70 @@ class PromoteSparseTests(unittest.TestCase):
         self.assertEqual([x["id"] for x in gold["notes"]], ["p3"])
         self.assertEqual(planned["fade"], "volatile")
         self.assertEqual([x["dropped_by"] for x in gold["optional"]], ["no date and no stake"])
+
+
+class TypographyTests(unittest.TestCase):
+    def test_exact_stretch_returns_the_text_as_written(self):
+        units = [{"speaker": "Ana", "text": "I\u2019ll keep it under 20\u202fkm, a 16\u2011GB laptop."}]
+        self.assertEqual(render.exact_stretch("I'll keep it under 20 km", units), "I\u2019ll keep it under 20\u202fkm")
+        self.assertIsNone(render.exact_stretch("under 30 km", units))
+
+    def test_folding_is_one_for_one(self):
+        text = "a\u00a0b\u2011c\u201cd\u201d"
+        self.assertEqual(len(text.translate(render.TYPOGRAPHY)), len(text))
+
+
+class OfflineTests(unittest.TestCase):
+    REPLY = json.dumps({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}})
+
+    def _chat(self, urlopen, clock):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(llm.urllib.request, "urlopen", urlopen),
+            mock.patch.object(llm.time, "sleep", lambda s: None),
+            mock.patch.object(llm.time, "monotonic", clock),
+            mock.patch.dict(os.environ, {"NEBIUS_API_KEY": "k"}),
+        ):
+            ledger = llm.Ledger(1.0, f"{tmp}/l.jsonl")
+            try:
+                return llm.chat(ledger, "nebius", build.DEEPSEEK["nebius"][1], [], max_tokens=5, retries=0)
+            finally:
+                self.spent_calls = (
+                    len(Path(f"{tmp}/l.jsonl").read_text().splitlines()) if Path(f"{tmp}/l.jsonl").exists() else 0
+                )
+
+    def test_dead_connections_wait_on_the_same_host_and_are_not_spent(self):
+        failures = [
+            urllib.error.URLError(ConnectionRefusedError()),
+            ConnectionResetError(),
+            OSError(49, "Can't assign requested address"),
+            TimeoutError(),
+            http.client.IncompleteRead(b""),
+        ]
+        hosts = []
+
+        def urlopen(req, timeout):
+            hosts.append(req.full_url)
+            if failures:
+                raise failures.pop(0)
+            return io.BytesIO(self.REPLY.encode())
+
+        self.assertEqual(self._chat(urlopen, lambda: 0.0), "ok")
+        self.assertEqual(len(set(hosts)), 1)
+        self.assertEqual(len(hosts), 6)
+        self.assertEqual(self.spent_calls, 1)
+
+    def test_a_dead_connection_fails_after_the_patience_and_http_errors_keep_their_handling(self):
+        t = iter([0.0, llm.OFFLINE_PATIENCE + 1])
+
+        def offline(req, timeout):
+            raise urllib.error.URLError(ConnectionRefusedError())
+
+        with self.assertRaises(urllib.error.URLError):
+            self._chat(offline, lambda: next(t))
+
+        def server_error(req, timeout):
+            raise urllib.error.HTTPError(req.full_url, 500, "boom", {}, io.BytesIO())
+
+        with self.assertRaises(urllib.error.HTTPError):
+            self._chat(server_error, lambda: 0.0)

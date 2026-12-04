@@ -467,7 +467,7 @@ function trainTime() {
   const train = done.filter((e) => /^training/.test(e.role)).sort((a, b) => order(a.run) < order(b.run) ? -1 : 1);
   const tuned = heldout("tuned"), letter = tuned && /sft-([a-z])-e\d/.exec(tuned.model);
   const kind = (role) => /^merge/.test(role) ? "merges" : /^copy/.test(role) ? "copies"
-    : /start/.test(role) ? "stopped starts" : /eval/.test(role) ? "a gate eval"
+    : /start, refused/.test(role) ? "refused starts" : /start/.test(role) ? "stopped starts" : /eval/.test(role) ? "a gate eval"
     : /^sampling/.test(role) ? "sampling" : "other jobs";
   const guessed = done.filter((e) => e.hours_estimated).length, logged = done.filter((e) => e.hours_from_log).length;
   host.textContent = train.map((e) => {

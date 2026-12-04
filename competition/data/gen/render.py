@@ -20,6 +20,22 @@ ADDED_RULE = """In "added", report every sentence of your text outside the requi
 
 
 PASTED_FIELD = ', "pasted": "the pasted document, only on the message that pastes it"'
+# Typography a writer swaps for its plain twin (no-break and thin spaces, non-breaking hyphens, curly quotes). Each
+# maps one character to one, so an index into folded text is an index into the text.
+TYPOGRAPHY = str.maketrans(
+    {
+        "\u00a0": " ",
+        "\u2007": " ",
+        "\u2009": " ",
+        "\u202f": " ",
+        "\u2010": "-",
+        "\u2011": "-",
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+    }
+)
 
 
 def _pastes(seg):
@@ -131,9 +147,20 @@ def find_free(sk, b, keys, units):
         for u in units
         if _placed(False, b["speaker"], u, "text", sk["source_type"])
         for m in SENTENCE.finditer(u["text"])
-        if all(k in m[0] for k in keys)
+        if all(k.translate(TYPOGRAPHY) in m[0].translate(TYPOGRAPHY) for k in keys)
     }
     return hits.pop() if len(hits) == 1 else None
+
+
+def exact_stretch(quote, units):
+    """The stretch of a unit's text that `quote` matches once typography is folded, as the text writes it; None when
+    no unit holds it."""
+    q = quote.translate(TYPOGRAPHY)
+    for u in units:
+        i = u["text"].translate(TYPOGRAPHY).find(q)
+        if i >= 0:
+            return u["text"][i : i + len(q)]
+    return None
 
 
 def locate_free(sk, b, quote, units):
@@ -443,10 +470,14 @@ def render_segment(
             slot = next(x for x in sk["slots"] if x["id"] == b["id"])
             if not reported.get(b["id"]):
                 reported[b["id"]] = find_free(sk, b, key_phrases(slot, plan["slots"][b["id"]]), units)
+            said = reported[b["id"]]
+            if isinstance(said, str) and said.strip() and not any(said.strip() in u["text"] for u in units):
+                reported[b["id"]] = exact_stretch(said.strip(), units) or said
             why = locate_free(sk, b, reported.get(b["id"]), units)
             if why is None:
                 quote = reported[b["id"]].strip()
-                lost = [k for k in key_phrases(slot, plan["slots"][b["id"]]) if k not in quote]
+                folded = quote.translate(TYPOGRAPHY)
+                lost = [k for k in key_phrases(slot, plan["slots"][b["id"]]) if k.translate(TYPOGRAPHY) not in folded]
                 if lost:
                     why = "it drops the exact phrases " + ", ".join(f'"{k}"' for k in lost)
                 elif (
