@@ -3,10 +3,11 @@
 Seeded templates, no model calls. Kinds: tool (a request one declared tool fits), no_tool (tools declared, none fits),
 format (an answer under a checkable constraint), math (a word problem), general (a short question or multiple
 choice), math_tool (a word problem with an arithmetic tool declared; sample_base.py runs the calls), long_form (prose
-of several hundred words, kept only where the base finishes it). No tool name or domain of competition/eval/general/toolcall_check.py is used, so the check stays unseen.
+of several hundred words, kept only where the base finishes it), mcp_tool (tools as an MCP client passes them:
+mcp_servers.py). No tool name or domain of competition/eval/general/toolcall_check.py is used, so the check stays unseen.
 
   python competition/train/replay/build_prompts.py OUT.jsonl [--seed 0] [--tool 240] [--no_tool 60] [--format 150]
-      [--math 75] [--general 75] [--math_tool 200] [--long_form 260]
+      [--math 75] [--general 75] [--math_tool 200] [--long_form 260] [--mcp_tool 150] [--mcp_error 30]
 """
 
 import argparse
@@ -14,6 +15,8 @@ import json
 import random
 import sys
 from collections import Counter
+
+import mcp_servers
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -698,6 +701,8 @@ def main() -> None:
         ("general", 75),
         ("math_tool", 200),
         ("long_form", 260),
+        ("mcp_tool", 150),
+        ("mcp_error", 30),
     )
     for kind, default in kinds:
         parser.add_argument(f"--{kind}", type=int, default=default)
@@ -711,6 +716,8 @@ def main() -> None:
         + _general_rows(args.general, rng)
         + _math_tool_rows(args.math_tool, rng)
         + _long_form_rows(args.long_form, rng)
+        + mcp_servers.build_rows(args.mcp_tool, rng)
+        + mcp_servers.build_rows(args.mcp_error, rng, mcp_servers.FAILING_REQUESTS)
     )
     seen, kept = set(), []
     for row in rows:

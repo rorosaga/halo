@@ -313,6 +313,8 @@ def general_sglang(models: list[str], run: str, limit: int = 0) -> dict:
                         "GENERAL_KEY",
                         "--out",
                         out,
+                        "--cache-dir",
+                        f"{GENERAL}/cache",  # one IFEval copy on the Volume, fetched once
                         "--concurrency",
                         "16",
                     ]

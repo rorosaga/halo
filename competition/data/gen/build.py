@@ -44,6 +44,7 @@ from .prompt import SCHEMA_VERSION, build_messages
 from .render import (
     PROMPT_MARKERS,
     check_secret_shapes,
+    dash_excess,
     defuse,
     normalize_line,
     placement_problems,
@@ -70,14 +71,21 @@ DEEPSEEK = {
     "openrouter": ("openrouter", "deepseek/deepseek-v4.1-flash-1017"),
     "baseten": ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
     "mistral": ("mistral", "deepseek-v4-1-flash-1017"),
+    "hf": ("hf", "deepseek-ai/DeepSeek-V4.1-Flash-1017:deepinfra"),
 }
+# MiniMax-M3.1-Flash on each host that serves it; --minimax moves the labeller (and a MiniMax writer) to one host. On HF
+# it is pinned to Nebius as the host, so the labels come from the same model on the same host.
+MINIMAX = {"nebius": ("nebius", "MiniMaxAI/MiniMax-M3.1-Flash"), "hf": ("hf", "MiniMaxAI/MiniMax-M3.1-Flash:nebius")}
 # Models of another family that can take every DeepSeek stage of a run, named like hosts (--hosts gpt41mini:3).
 STAND_INS = {"gpt41mini": ("openai", "gpt-4.1-mini"), "gpt5mini": ("openai", "gpt-5-mini")}
 HOSTS = DEEPSEEK | STAND_INS
 
 
-def hosted(model, deepseek):
-    return HOSTS[deepseek] if model == DEEPSEEK["nebius"] else model
+def hosted(model, deepseek, minimax="nebius"):
+    """The (provider, model) a stage calls: DeepSeek on the run's DeepSeek host, MiniMax on its MiniMax host."""
+    if model == DEEPSEEK["nebius"]:
+        return HOSTS[deepseek]
+    return MINIMAX[minimax] if model == MINIMAX["nebius"] else model
 
 
 def bucket_of(n_tokens):
@@ -305,7 +313,7 @@ def _render_checked(ledger, sk, plan, seg, seg_units, renderer, verifier, free):
         if attempt == 0:
             fix = ""  # a fresh round starts from the plan alone, without the findings of the round before
         tries += 1
-        soft = []
+        soft, dashes = [], ""
         try:
             units, _, added = render_segment(
                 ledger, sk, plan, seg, tail, *renderer, earlier=earlier, free=free, fix=fix, attempts=2
@@ -342,10 +350,15 @@ def _render_checked(ledger, sk, plan, seg, seg_units, renderer, verifier, free):
                 if x["kind"] != "unprompted"
             ]
             soft = [x for x in found["stitched"] if x["kind"] == "unprompted"]
-            if not problems and (not soft or (rnd, attempt) == (rounds - 1, SEGMENT_TRIES - 1)):
+            dashes = dash_excess(sk, units, planted_lines)
+            last = (rnd, attempt) == (rounds - 1, SEGMENT_TRIES - 1)
+            if not problems and (not (soft or dashes) or last):
                 seg_units[i] = units
                 return [dict(a, segment=i) for a in added], {"tries": tries, "rounds": rnd + 1, "stitched": soft}
-        fix = "\n".join(f"- {x}" for x in problems + [f'"{x["excerpt"][:120]}": {x["why"]}' for x in soft])
+        fix = "\n".join(
+            f"- {x}"
+            for x in problems + [f'"{x["excerpt"][:120]}": {x["why"]}' for x in soft] + [dashes] * bool(dashes)
+        )
     if here:
         raise ValueError(f"segment {i} failed {tries} times: {'; '.join(problems)[:500]}")
     return [], {"tries": SEGMENT_TRIES, "dropped": True, "stitched": []}
@@ -432,13 +445,14 @@ def build_item(
     family=None,
     chat_v2=False,
     alone=False,
+    minimax="nebius",
 ):
     call_context.row = f"hc-{seed:06d}"
     sk = build_skeleton(seed, held_out=held_out, bucket=bucket, family=family, chat_v2=chat_v2, alone=alone)
-    planner = hosted(PLANNERS[seed % len(PLANNERS)], deepseek)
-    renderer = hosted(renderers[seed % len(renderers)], deepseek)
-    labellers = [hosted(m, deepseek) for m in LABELLERS]
-    verifier = hosted(VERIFIER, deepseek)
+    planner = hosted(PLANNERS[seed % len(PLANNERS)], deepseek, minimax)
+    renderer = hosted(renderers[seed % len(renderers)], deepseek, minimax)
+    labellers = [hosted(m, deepseek, minimax) for m in LABELLERS]
+    verifier = hosted(VERIFIER, deepseek, minimax)
     t0 = time.time()
     plan, plan_retries = make_plan(ledger, sk, *planner)
     # Every check that needs only the plan and the source runs per segment, before any labelling call.
@@ -560,6 +574,7 @@ def main():
         help="provider:model to render with, repeatable; default: the RENDERERS rotation",
     )
     ap.add_argument("--deepseek", choices=sorted(HOSTS), default="nebius", help="host of every DeepSeek stage")
+    ap.add_argument("--minimax", choices=sorted(MINIMAX), default="nebius", help="host of the MiniMax labeller")
     ap.add_argument(
         "--hosts",
         help="host:rows,... (e.g. openrouter:8,baseten:2,nebius:4): rows in flight per DeepSeek host, filled in this"
@@ -706,6 +721,7 @@ def main():
                     family,
                     args.chat_v2,
                     args.alone,
+                    minimax=args.minimax,
                 )
                 futs[fut] = (s, host, keys)
                 in_flight[host] += 1

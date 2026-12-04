@@ -56,6 +56,33 @@ def key_phrases(slot, p):
     return ([slot["due_phrase"]] if slot.get("due_phrase") else []) + keys
 
 
+# An em dash, a spaced en dash or a spaced double hyphen joining two clauses: written text's commonest machine tell.
+CONNECTOR_DASH = re.compile(r"—|\s–\s|\s--\s")
+DASH_RULE = (
+    "{who} joins clauses with a period, comma, colon or parentheses, never an em dash, an en dash or a double hyphen,"
+    " and states a point plainly rather than as 'not X but Y'."
+)
+
+
+def dash_excess(sk, units, planted_lines):
+    """A request to drop connector dashes when the segment's own words hold more than one per 1,000 words (at least one
+    allowed), else an empty string. Planted lines, pasted documents, tool output and an AI assistant's turns are not
+    counted."""
+    own = [
+        u["text"]
+        for u in units
+        if not u["speaker"].startswith("tool:")
+        and not (sk["source_type"] == "ai_chat" and u["speaker"] == "assistant")
+    ]
+    text = "\n".join(own)
+    for line in planted_lines:
+        text = text.replace(line, "")
+    n, words = len(CONNECTOR_DASH.findall(text)), len(re.findall(r"\w+", text))
+    if n <= max(1, words // 1000):
+        return ""
+    return f"{n} clauses are joined by a dash in {words} words; " + DASH_RULE.format(who="Write so the text").lower()
+
+
 def _beat_lines(sk, plan, seg_index, free=False):
     beats = []
     for s in sk["slots"]:
@@ -227,6 +254,7 @@ Facts that hold throughout the source (never contradict, restate or "correct" th
 Open items that stay open to the very end (nobody answers, fulfils, completes, cancels or reschedules them later in the source; they may simply not come up again): {loops}
 {FILLER_RULE.format(filler_kind=FILLER_KIND[st], extra_names=", ".join(sk["extra_names"]))}
 {ADDED_RULE}
+{DASH_RULE.format(who="The user" if st == "ai_chat" else "Everyone")}
 Write in {sk["language"]}. Voice sheets, followed in every message (an assistant, tool or document keeps its own neutral voice): {_voice_text(sk)}
 Length: about {WORDS[seg["flavor"]]} words, and the length comes from the topic itself: the work, tool output, documents, explanations and talk about the subject, never from more talk about anyone's life.
 Return {shape}""",

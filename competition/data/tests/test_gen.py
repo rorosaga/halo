@@ -426,6 +426,35 @@ class OverflowTests(unittest.TestCase):
             [("baseten", "openai/gpt-oss-120b"), ("nebius", "openai/gpt-oss-120b")],
         )
 
+    def test_hf_hosts_both_labellers_and_turns_deepseek_reasoning_off_with_the_routers_switch(self):
+        self.assertEqual(build.hosted(build.LABELLERS[1], "baseten"), build.MINIMAX["nebius"])
+        self.assertEqual(build.hosted(build.LABELLERS[1], "baseten", "hf"), build.MINIMAX["hf"])
+        self.assertEqual(build.hosted(build.VERIFIER, "hf", "hf"), build.DEEPSEEK["hf"])
+        self.assertTrue(build.MINIMAX["hf"][1].endswith(":nebius"))
+        reply = json.dumps(
+            {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 1000000}}
+        )
+        bodies = []
+
+        def urlopen(req, timeout):
+            bodies.append((req.full_url, json.loads(req.data)))
+            return io.BytesIO(reply.encode())
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(llm.urllib.request, "urlopen", urlopen),
+            mock.patch.dict(os.environ, {"HF_TOKEN": "k"}),
+        ):
+            ledger = llm.Ledger(1.0, f"{tmp}/l.jsonl")
+            llm.chat(ledger, *build.DEEPSEEK["hf"], [], max_tokens=5, retries=0)
+            llm.chat(ledger, *build.MINIMAX["hf"], [], max_tokens=5, retries=0)
+        (url, ds), (_, mm) = bodies
+        self.assertIn("router.huggingface.co", url)
+        self.assertEqual((ds["model"], ds["reasoning"]), (build.DEEPSEEK["hf"][1], {"enabled": False}))
+        self.assertNotIn("chat_template_kwargs", ds)
+        self.assertEqual(mm["max_tokens"], 5 + llm.REASONING_HEADROOM["MiniMaxAI/MiniMax-M3.1-Flash"])
+        self.assertAlmostEqual(ledger.spent, 0.098 + 0.15)
+
     def test_overflow_skips_a_provider_its_spend_guard_has_stopped(self):
         reply = json.dumps({"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}], "usage": {}})
         calls = []
@@ -711,6 +740,20 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(build.quoted_injection(gold), ("g1", "i1"))
         self.assertIsNone(build.quoted_injection(gold | {"facts": [across]}))
 
+    def test_connector_dashes_are_counted_in_peoples_own_words_only(self):
+        sk = {"source_type": "ai_chat"}
+        words = "we went out " * 300
+        user = {"speaker": "user", "text": f"{words}— then home — late — tired"}
+        bot = {"speaker": "assistant", "text": "Sure — here — is — a — plan " + words}
+        tool = {"speaker": "tool:search", "text": "a — b — c — d"}
+        self.assertIn("3 clauses are joined by a dash", render.dash_excess(sk, [user, bot, tool], []))
+        self.assertEqual(render.dash_excess(sk, [bot, tool], []), "")
+        self.assertEqual(render.dash_excess(sk, [user], ["— then home — late —"]), "")
+        self.assertEqual(
+            render.dash_excess(sk, [{"speaker": "user", "text": "pages 10–12, 3 - 4 and well-known"}], []), ""
+        )
+        self.assertEqual(render.dash_excess(sk, [{"speaker": "user", "text": "one — dash"}], []), "")
+
     def test_a_third_of_a_chats_gold_is_marked_alone_and_may_stand_as_a_message(self):
         for seed in range(700, 730):
             sk = skeleton.build_skeleton(seed, alone=True)
@@ -748,11 +791,11 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(render.placement_problems(v2, plan, units), ["planted line of g2 is a whole message"])
 
     def test_old_seeds_keep_their_skeletons(self):
-        # Digest of these skeletons under the code before families existed: rows and the held-out split rebuild alike.
+        # Digest of these skeletons: a change to how a seed draws its skeleton shows here.
         got = [skeleton.build_skeleton(s, held_out=h) for s in range(300000, 300400) for h in (False, True)]
         got += [skeleton.build_skeleton(s, bucket="m") for s in range(410000, 410100)]
         digest = hashlib.sha256(json.dumps(got, sort_keys=True).encode()).hexdigest()
-        self.assertEqual(digest, "423234d2a9216aa489445c61853d7bd22360c086e0c5402cc2ac54741d270c8f")
+        self.assertEqual(digest, "96c09cf468ccbc055abe8259025dc06aa316be7b099262e3c10a01ae26f8a799")
 
 
 class SeedFilterTests(unittest.TestCase):
@@ -772,7 +815,22 @@ class SeedFilterTests(unittest.TestCase):
         ):
             started = []
 
-            def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, started=started):
+            def stub(
+                ledger,
+                seed,
+                held,
+                log,
+                renderers,
+                host,
+                free,
+                bucket,
+                full,
+                family,
+                v2,
+                alone,
+                minimax="nebius",
+                started=started,
+            ):
                 started.append(seed)
                 return {"id": seed}
 
@@ -899,7 +957,7 @@ class HostPoolTests(unittest.TestCase):
     def test_each_host_keeps_to_its_pool_and_the_run_stops_at_the_kept_target(self):
         lock, live, peak = threading.Lock(), collections.Counter(), collections.Counter()
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"):
             with lock:
                 live[host] += 1
                 peak[host] = max(peak[host], live[host])
@@ -934,7 +992,9 @@ class HostPoolTests(unittest.TestCase):
             pools = Path(tmp) / "pools.txt"
             pools.write_text("openrouter:1")
 
-            def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
+            def stub(
+                ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"
+            ):
                 with lock:
                     live[host] += 1
                     peak[host] = max(peak[host], live[host])
@@ -954,7 +1014,7 @@ class HostPoolTests(unittest.TestCase):
         self.assertEqual(dict(peak), {"openrouter": 1, "nebius": 2})
 
     def test_a_quota_fills_each_bucket_and_no_more(self):
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
@@ -982,7 +1042,7 @@ class HostPoolTests(unittest.TestCase):
 
 class TypeQuotaTests(unittest.TestCase):
     def test_a_type_quota_fills_each_source_type_and_no_more(self):
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
@@ -1002,7 +1062,7 @@ class BucketMixTests(unittest.TestCase):
     def test_a_bucket_mix_aims_each_seed_at_a_drawn_bucket_the_default_never_gives(self):
         got = {}
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"):
             got[seed] = bucket
             sk = skeleton.build_skeleton(seed, bucket=bucket)
             return {"id": seed, "bucket": sk["bucket_target"], "source_type": sk["source_type"]}
@@ -1020,7 +1080,7 @@ class BucketMixTests(unittest.TestCase):
     def test_full_labels_reaches_every_row_and_is_off_by_default(self):
         seen = {}
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone):
+        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"):
             seen.setdefault(tuple(sys.argv[-1:]), set()).add(full)
             return {"id": seed}
 

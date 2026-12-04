@@ -1,5 +1,5 @@
-"""What a replay episode's tool calls return: evaluate_expression computed, every other invented tool a synthetic
-result built from its arguments, seeded by the call so a rerun returns the same. All of it is made up for training
+"""What a replay episode's tool calls return: evaluate_expression computed, an MCP server's tool in MCP's shape
+(mcp_servers.py), every other invented tool a synthetic result built from its arguments, seeded by the call so a rerun returns the same. All of it is made up for training
 rows; none of it is presented as real data."""
 
 import ast
@@ -7,6 +7,8 @@ import json
 import math
 import operator
 import random
+
+from mcp_servers import is_mcp_tool, run_mcp_call
 
 _BINARY = {
     ast.Add: operator.add,
@@ -181,6 +183,8 @@ def run_call(name: str, arguments: str, seed: str) -> str:
         return json.dumps({"error": "arguments are not valid JSON"})
     if name == "evaluate_expression":
         return json.dumps(evaluate_expression(args.get("expression", "")))
+    if is_mcp_tool(name):
+        return run_mcp_call(name, args, random.Random(f"{seed}:{name}:{arguments}"))
     try:
         return json.dumps(_synthetic(name, args, random.Random(f"{seed}:{name}:{arguments}")), ensure_ascii=False)
     except (KeyError, TypeError, ValueError, ZeroDivisionError) as error:

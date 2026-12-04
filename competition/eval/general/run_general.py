@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE.parent), str(HERE)]
 
 import ifeval_lite  # noqa: E402
+import mcp_probe  # noqa: E402
 import toolcall_check  # noqa: E402
 
 from memeval.client import ChatClient  # noqa: E402
@@ -143,6 +144,23 @@ def run_toolcall(args, client, out_dir: Path) -> tuple[dict, list[dict]]:
     return {**toolcall_check.aggregate(graded), "n_missing_reply": len(toolcall_check.CASES) - len(answered)}, answered
 
 
+def run_mcp(args, client, out_dir: Path) -> tuple[dict, list[dict]]:
+    params = {"temperature": args.temperature, "max_tokens": 1024, "seed": args.seed, "tool_choice": "auto"}
+
+    def payload(case):
+        messages, tools = mcp_probe.build_request(case)
+        return {"messages": messages, "tools": tools, **params}
+
+    jobs = [(case["id"], payload(case)) for case in mcp_probe.CASES]
+    replies = collect(
+        jobs, lambda p: client.complete(**p), out_dir / "mcp_replies.jsonl", args.model, args.concurrency
+    )
+    graded = [mcp_probe.grade(case, replies.get(case["id"], {})) for case in mcp_probe.CASES]
+    (out_dir / "mcp_scores.jsonl").write_text("".join(json.dumps(g) + "\n" for g in graded))
+    answered = [replies[c["id"]] for c in mcp_probe.CASES if c["id"] in replies]
+    return {**mcp_probe.aggregate(graded), "n_missing_reply": len(mcp_probe.CASES) - len(answered)}, answered
+
+
 def _pct(value) -> str:
     return "  n/a" if value is None else f"{100 * value:5.1f}%"
 
@@ -156,6 +174,9 @@ def format_table(report: dict) -> str:
         f"instr loose {_pct(ife.get('instruction_loose'))}  (excluded {ife['n_excluded']}/{ife['n_dataset']})",
         f"tools   n={tc['n_cases']:<4} accuracy {_pct(tc['accuracy'])}  call {_pct(tc['call_accuracy'])}  "
         f"no-call {_pct(tc['no_call_accuracy'])}  parseable {_pct(tc['parseable_rate'])}",
+        f"mcp     n={report['mcp']['n_cases']:<4} accuracy {_pct(report['mcp']['accuracy'])}  "
+        + "  ".join(f"{k} {_pct(v['accuracy'])}" for k, v in report["mcp"]["by_kind"].items())
+        + f"  parseable {_pct(report['mcp']['parseable_rate'])}  cut off {report['mcp']['cut_off']}",
         f"usage   {report['usage']['prompt_tokens']} in / {report['usage']['completion_tokens']} out tokens, "
         f"errors {report['usage']['errors']}, truncated {report['usage']['truncated']}"
         + "".join(
@@ -178,13 +199,15 @@ def main(argv=None) -> int:
 
     ifeval, ife_replies = run_ifeval(args, client, out_dir)
     toolcall, tc_replies = run_toolcall(args, client, out_dir)
+    mcp, mcp_replies = run_mcp(args, client, out_dir)
     report = {
         "model": args.model,
         "base_url": args.base_url,
         "sampling": {"temperature": args.temperature, "seed": args.seed, "max_tokens": args.max_tokens},
         "ifeval": ifeval,
         "toolcall": toolcall,
-        "usage": usage_summary(ife_replies + tc_replies, args.price_in, args.price_out),
+        "mcp": mcp,
+        "usage": usage_summary(ife_replies + tc_replies + mcp_replies, args.price_in, args.price_out),
     }
     (out_dir / "report.json").write_text(json.dumps(report, indent=2))
     print(format_table(report))

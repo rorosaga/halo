@@ -35,6 +35,10 @@ def load_parts(model_dir: Path) -> tuple[dict, dict]:
     scores["tool use a (function calls)"] = {
         g["id"]: float(g["correct"]) for g in _jsonl(model_dir / "toolcall_scores.jsonl")
     }
+    if (model_dir / "mcp_scores.jsonl").exists():
+        scores["tool use c (MCP probe)"] = {
+            g["id"]: float(g["correct"]) for g in _jsonl(model_dir / "mcp_scores.jsonl")
+        }
     cutoffs = {
         "IFEval replies": {
             r["id"]: float(r["finish_reason"] == "length") for r in _jsonl(model_dir / "ifeval_replies.jsonl")
@@ -68,6 +72,8 @@ def compare(run: Path) -> dict:
     base_scores, base_cut = load_parts(run / "model0")
     tuned_scores, tuned_cut = load_parts(run / "model1")
     rng = random.Random(0)
+    if base_scores.keys() != tuned_scores.keys():
+        raise ValueError(f"the runs measured different parts: {sorted(base_scores.keys() ^ tuned_scores.keys())}")
     parts = {label: paired(base_scores[label], tuned_scores[label], rng) for label in base_scores}
     for row in parts.values():
         row["verdict"] = "CLEAR DROP" if row["high"] < 0 else ("clear gain" if row["low"] > 0 else "no clear change")

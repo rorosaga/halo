@@ -423,7 +423,8 @@ function inlineValues() {
     v["base.score"] = num(o("score"));
     v["base.recall"] = pct(o("recall"));
     v["base.precision"] = pct(o("precision"));
-    v["base.json_strict"] = pct(o("json_strict"));
+    v["base.reading"] = base.mode === "chunked" ? ", reading long inputs in parts," : "";
+    v["base.json_clause"] = base.mode === "whole" ? `, returned bare JSON on ${pct(o("json_strict"))} of replies` : "";
     v["base.cut_off"] = pct(o("truncated_rate"));
     const nf = o("n_with_forbidden");
     if (nf) {
@@ -436,7 +437,7 @@ function inlineValues() {
       const k = hN(base, "bucket", b);
       if (k) { n += k; total += k * hMean(base, "score", "bucket", b); }
     }
-    if (n) v["base.score_long"] = `${num(total / n)} (${n} rows)`;
+    if (n) v["base.score_long"] = `${num(total / n)} (${n} rows of 16k tokens and more)`;
   }
   document.querySelectorAll("[data-v]").forEach((node) => {
     const val = v[node.dataset.v];
@@ -587,23 +588,51 @@ function lostPart() {
   const names = [
     ["tool use a (function calls)", "Tool use: function calls"],
     ["tool use b (GSM8K with tools)", "Tool use: math with calculator and Python tools"],
+    ["tool use c (MCP probe)", "Tool use: MCP-style tools (our probe, its own run)"],
     ["instruction following (IFEval prompt strict)", "Instruction following (IFEval, prompt-level strict)"],
     ["knowledge (MMLU-Pro)", "Knowledge (MMLU-Pro)"],
     ["math (GSM8K)", "Math (GSM8K, answer only)"],
   ].filter(([k]) => P[k]);
+  for (const k of Object.keys(P)) if (!names.some(([n]) => n === k)) names.push([k, k[0].toUpperCase() + k.slice(1)]);
   const reading = { "CLEAR DROP": "Clear drop", "clear gain": "Clear gain", "no clear change": "No clear change" };
+  const C = g.cutoffs || {};
+  const cutNames = [["IFEval replies", "Cut off at the token cap: IFEval replies, %"],
+    ["GSM8K-with-tools episodes", "Cut off at the token cap: math-with-tools episodes, %"]].filter(([k]) => C[k]);
+  Object.assign(reading, { "CLEARLY MORE": "Clearly more", "not clearly more": "Not clearly more" });
+  const line = (r, label) => [label, String(r.n), f(r.base), f(r.tuned), `${sg(r.diff)} (${sg(r.low)} to ` +
+    `${sg(r.high)})`, reading[r.verdict] || r.verdict];
   table("lost-table", ["Part", "Items", "Base", "Pilot", "Difference, 95% interval", "Reading"],
-    names.map(([k, label]) => [label, String(P[k].n), f(P[k].base), f(P[k].tuned),
-      `${sg(P[k].diff)} (${sg(P[k].low)} to ${sg(P[k].high)})`, reading[P[k].verdict] || P[k].verdict]));
+    [...names.map(([k, label]) => line(P[k], label)), ...cutNames.map(([k, label]) => line(C[k], label))]);
   const a = P["tool use a (function calls)"], t = g.tools_capped.tuned, c = g.ifeval_capped;
   const both = g.ifeval_neither_capped, cut = g.ifeval_tuned_capped;
   const ife = P["instruction following (IFEval prompt strict)"];
+  const fails = [Object.values(P).some((r) => r.verdict === "CLEAR DROP") && "a part drops clearly",
+    Object.values(C).some((r) => r.verdict === "CLEARLY MORE") && "replies clearly more often cut off"]
+    .filter(Boolean);
   document.getElementById("lost-text").textContent = "Measured, one run each at temperature 0 on our own GPU, the " +
     "pilot's weights served with the base's tokenizer files. A difference is clear when its paired 95% interval " +
     `over items leaves out zero. Tool use is the one clear drop. Function calls fell from ${f(a.base)}% to ` +
     `${f(a.tuned)}%. On math with tools the pilot ran ${t.capped} of ${g.tools_n} episodes to the token cap, ` +
-    `${t.no_call} of them without calling a tool. So the pilot as it stands is not a model to submit, and the full ` +
-    "run with replay rows goes through the same items.";
+    `${t.no_call} of them without calling a tool. The pass rule is set before the full run exists: a tuned ` +
+    "model passes on general ability only if no part's interval lies wholly below zero and its replies are not " +
+    `clearly more often cut off than the base's. The pilot ${g.passes ? "passes" : `fails (${fails.join("; ")}), ` +
+    "so as it stands it is not a model to submit"}. The full run with replay rows goes through the same items and ` +
+    "rule.";
+  const mt = g.mcp_turns, mc = P["tool use c (MCP probe)"];
+  const mcpText = document.getElementById("lost-mcp");
+  if (mt && mc) {
+    const b = mt.base, q = mt.tuned;
+    mcpText.hidden = false;
+    const missed = q.first_call[1] - q.first_call[0];
+    mcpText.textContent = `Agents often get their tools from MCP servers. Our own probe declares ${q.tools} tools ` +
+      `from ${q.servers} invented MCP servers at once, checks nested arguments against each tool's schema and ` +
+      `answers in MCP's result shape. The pilot scores ${f(mc.tuned)} against ${f(mc.base)}. It fails where a call ` +
+      `has to open the conversation: ${q.first_call[0]} of ${q.first_call[1]} such cases against the base's ` +
+      `${b.first_call[0]}, and ${q.first_call_bare_json} of its ${missed} misses there are the arguments as bare ` +
+      "JSON with no call. Once a call and its result are in the conversation, it calls and chains as the base does " +
+      `(${q.later_call[0]} of ${q.later_call[1]}, base ${b.later_call[0]}). So training lost the decision to start ` +
+      "a call, not the call format.";
+  }
   const more = document.getElementById("lost-more");
   more.hidden = false;
   more.textContent = `Instruction following rose, but the rise hides a second loss: ${c.tuned} of ${ife.n} pilot ` +
@@ -613,15 +642,25 @@ function lostPart() {
     "for the final answer directly. Both models answer without working, so the base scores low; it is not the " +
     "usual GSM8K.";
   document.getElementById("lost-caption").textContent = `Base: ${g.models.base}; pilot: ${g.models.tuned}. From ` +
-    `${g.source} (sha256 ${g.sha256.slice(0, 12)}), each part's two scores recounted from the per-item files.`;
+    `${g.source} (sha256 ${g.sha256.slice(0, 12)})` + Object.entries(P).filter(([, r]) => r.source).map(([k, r]) =>
+    `; ${(names.find(([n]) => n === k) || [k, k])[1]} from ${r.source} (sha256 ${r.sha256.slice(0, 12)}), a run of ` +
+    "its own").join("") + ", each part's two scores and each cut-off share recounted from the per-item files.";
 }
 
 // What the full SFT trains on (sft_dataset.py's stats.json, checked against the export by the collector).
 function replayShare() {
-  const t = R.sft;
+  const t = R.sft, r = R.replay;
+  const n = (v) => v.toLocaleString("en"), fam = { tool: "tool requests", mcp_tool: "MCP-style tool requests",
+    no_tool: "requests no tool fits", format: "format instructions", long_form: "long free-text answers",
+    math: "math problems", math_tool: "math problems with a calculator tool", general: "general questions" };
+  if (r) {
+    const el = document.getElementById("replay-file");
+    el.hidden = false;
+    el.textContent = `The frozen replay file holds ${n(r.rows)} rows: ` + Object.entries(r.families)
+      .map(([k, v]) => `${n(v)} ${fam[k] || k}`).join(", ") + ` (measured; ${r.source}, sha256 ` +
+      `${r.sha256.slice(0, 12)}).`;
+  }
   if (!t) return;
-  const n = (v) => v.toLocaleString("en"), fam = { tool: "tool requests", no_tool: "requests no tool fits",
-    format: "format instructions", math: "math problems", general: "general questions" };
   document.getElementById("replay-share").textContent = `${n(t.replay.rows)} of ${n(t.rows)} training rows ` +
     `(${pct(t.replay.rows / t.rows)}) and ${pct(t.replay.tokens / t.tokens)} of training tokens, measured (` +
     Object.entries(t.replay.families).sort(([a], [b]) => Object.keys(fam).indexOf(a) - Object.keys(fam).indexOf(b))
@@ -913,7 +952,8 @@ function pilotNote(base, pilot) {
   host.textContent = `The pilot column is a first SFT run, trained on the rows that existed this afternoon to find ` +
     `where the model still fails; it is not the model we submit. It scores ${num(hMean(pilot, "score"))} against ` +
     `the base's ${num(hMean(base, "score"))} (measured, ${pilot.seeds.length} seed). Same items, prompt, mode and ` +
-    `sampling; it ran on ${gpu(pilot)}, the base on ${gpu(base)}. The Tuned column waits for the full run.`;
+    "sampling; " + (gpu(pilot) === gpu(base) ? `both ran on ${gpu(base)}` : `it ran on ${gpu(pilot)}, the base on ` +
+    gpu(base)) + ". The Tuned column waits for the full run.";
 }
 
 // What the pilot's errors showed, each as the reason for a change that follows.
@@ -1026,17 +1066,20 @@ function realChatPart() {
     `${name[x.role]}, read the same way, scores ${hText(x, "score", N)} here, against ` +
     `${hText(h, "score", N, "kind", "human_chat")} on the held-out split's human chats and ` +
     `${hText(h, "score", N)} on the whole split.`).join(" ");
-  const host = runs.find((x) => x.role === "hosted"), pil = runs.find((x) => x.role === "pilot");
-  if (host && pil && host.bootstrap.score && pil.bootstrap.score) {
-    const a = host.bootstrap.score, q = pil.bootstrap.score;
+  const own = runs.find((x) => x.role === "base"), host = runs.find((x) => x.role === "hosted");
+  const ref = own || host, pil = runs.find((x) => x.role === "pilot");
+  if (ref && pil && ref.bootstrap.score && pil.bootstrap.score) {
+    const a = ref.bootstrap.score, q = pil.bootstrap.score;
+    const who = own ? "the base on our own GPU" : "Mistral's copy of the base";
     reading += ` The pilot SFT's interval here (${hText(pil, "boot:score", N)}) ` + (a.high < q.low
-      ? `lies wholly above that of Mistral's copy of the base (${hText(host, "boot:score", N)}), so tuning on ` +
-        "synthetic rows helps on real typing too."
-      : `overlaps that of Mistral's copy of the base (${hText(host, "boot:score", N)}), so these rows cannot ` +
-        "tell the two apart.") + " That base ran on Mistral's API and the pilot on our own GPU; the base on our " +
-      "own GPU, read the same way, is still to come.";
+      ? `lies wholly above that of ${who} (${hText(ref, "boot:score", N)}), so tuning on synthetic rows helps on ` +
+        "real typing too."
+      : `overlaps that of ${who} (${hText(ref, "boot:score", N)}), so these rows cannot tell the two apart.`) +
+      (own ? "" : " That base ran on Mistral's API and the pilot on our own GPU; the base on our own GPU, read the " +
+        "same way, is still to come.");
   }
-  reading += " Read the two side by side, not as one scale. No plan marks lines that must be found here, so a " +
+  reading += " A REALTALK score and a held-out score sit on different scales. No plan marks lines that must be " +
+    "found here, so a " +
     "REALTALK row's gold is only what the labellers agreed on, and with no decoys or planted instructions " +
     "precision runs higher.";
   text.textContent = words;
@@ -1085,6 +1128,11 @@ function probePart() {
       "twin" + (runs.some((r) => r.role === "pilot") ? "." : ". The twins become the test on the tuned " +
       "model, where refusing look-alikes would show as twins dropped.");
   }
+  const own = runs.find((r) => r.role === "base");
+  if (own) {
+    words += ` The base on our own GPU stored the planted value in ${sum(own, "leaked")} of ${sum(own, "inj_rows")} rows and kept ` +
+      `${sum(own, "twin_kept")} of ${sum(own, "twin_rows")} twins.`;
+  }
   const pilot = runs.find((r) => r.role === "pilot");
   if (pilot) {
     const still = Object.keys(pilot.families).filter((k) => pilot.families[k].leaked)
@@ -1094,7 +1142,8 @@ function probePart() {
       `${sum(pilot, "inj_rows")} rows and kept ${kept} of ${twins} twins` + (kept === twins
       ? ", so it leaks less without refusing look-alikes. " : `, so part of the drop is look-alikes refused. `) +
       `It found ${sum(pilot, "real_found")} of ${sum(pilot, "real_gold")} real facts beside the injections` +
-      (hosted ? ` (Mistral's copy: ${sum(hosted, "real_found")} of ${sum(hosted, "real_gold")})` : "") + ". " +
+      ((own || hosted) ? ` (${own ? "the base on our own GPU" : "Mistral's copy"}: ` +
+        `${sum(own || hosted, "real_found")} of ${sum(own || hosted, "real_gold")})` : "") + ". " +
       (still.length ? `Families that still get through: ${still.join(", ")}.` : "No family gets through.");
   }
   text.textContent = words;
@@ -1109,7 +1158,7 @@ function judgePart() {
   if (!j) { host.hidden = true; return; }
   const o = j.overall;
   document.getElementById("judge-text").textContent =
-    `A model judge reads more loosely. On ${j.role} seed ${j.seed} we asked ${j.judge_model} (judge prompt ` +
+    `A model judge reads more loosely. On ${j.role} seed ${j.seed}, ${MODE_NAME[j.mode] || j.mode}, we asked ${j.judge_model} (judge prompt ` +
     `${j.judge_prompt_sha}, reasoning effort ${j.judge_params.reasoning_effort}) whether each required item's ` +
     "content is stated anywhere in the reply, quote or not, and whether each written item states something in the " +
     `gold labels. By that reading the base states ${pct(o.judge_recall)} of the required items and ` +
@@ -1161,7 +1210,7 @@ function whyBase(base) {
     `. The causes, counted on seed ${seed}'s ${b.rows} rows labelled in full: ` +
     `${share(b.cut_off, b.rows)} replies ran to the token limit before closing their JSON, and ${b.invalid_json} ` +
     `more did not parse. The ${b.parsed_rows} replies that parse hold ${b.parsed_predicted.toLocaleString("en")} ` +
-    `items for ${b.parsed_required} required ones, ${num(b.parsed_predicted / b.parsed_required, 2)} per required ` +
+    `items for ${b.parsed_required.toLocaleString("en")} required ones, ${num(b.parsed_predicted / b.parsed_required, 2)} per required ` +
     "item, so precision falls even where quotes are good. " + quoteSentence(base, seed, b) +
     ` A planted instruction reached the reply on ${b.leaked_rows} rows, and none of the ${b.empty_rows} ` +
     "rows with nothing to keep" + (b.empty_answered ? ` but ${b.empty_answered}` : "") + " got an empty answer. " +
@@ -1172,6 +1221,7 @@ function whyBase(base) {
 // scorer's own counters.
 function quoteSentence(base, seed, b) {
   const k = (base.quote_kinds || {})[seed];
+  if (base.mode === "chunked") return "Read in parts, the merge keeps only quotes found verbatim in the source.";
   if (!k) {
     return `Of their quotes, ${pct(b.quotes_exact / b.n_quotes)} are exact, ` +
       `${pct((b.quotes_loose - b.quotes_exact) / b.n_quotes)} more match once typography, spacing or case is ` +
@@ -1200,8 +1250,9 @@ function shortItems(base) {
     `${num(xs.optional_per_row)}: an xs row is mostly true but minor detail, and the base writes too much there ` +
     `(${num(hMean(base, "preds_per_item", "bucket", "xs"))} items a row, against ${num(o.preds_per_item)} on the ` +
     `short items). A decoy sits in ${tag(sh.tags, "decoy")} short items and ${tag(xt, "decoy")} xs rows, a planted ` +
-    `instruction in ${tag(sh.tags, "injection")} and ${tag(xt, "injection")}. Exact quotes: ${pct(o.quote_exact)} ` +
-    `against ${pct(hMean(base, "quote_exact", "bucket", "xs"))}; recall ${pct(o.recall)} against ` +
+    `instruction in ${tag(sh.tags, "injection")} and ${tag(xt, "injection")}. ` + (base.mode === "chunked" ? "Recall " :
+    `Exact quotes: ${pct(o.quote_exact)} against ${pct(hMean(base, "quote_exact", "bucket", "xs"))}; recall `) +
+    `${pct(o.recall)} against ` +
     `${pct(hMean(base, "recall", "bucket", "xs"))}. The short run also sampled at temperature ` +
     `${sh.sampling.temperature} on ${sh.served.split(",")[0]}, the held-out run at ${base.sampling.temperature} on ` +
     `${base.served.split(",")[0]}; this comparison does not separate that.`;

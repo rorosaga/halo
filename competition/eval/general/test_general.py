@@ -12,6 +12,7 @@ sys.path[:0] = [str(HERE.parent), str(HERE)]
 
 import compare_general as cg  # noqa: E402
 import ifeval_lite as ife  # noqa: E402
+import mcp_probe as mcp  # noqa: E402
 import prep_halo_sets as prep  # noqa: E402
 import toolcall_check as tc  # noqa: E402
 
@@ -320,6 +321,90 @@ class CompareTest(unittest.TestCase):
             (Path(tmp) / "model1" / "toolcall_scores.jsonl").write_text(rows)
             with self.assertRaises(ValueError):
                 cg.compare(Path(tmp))
+
+
+def _reply(name=None, content="", finish="stop", **arguments) -> dict:
+    calls = [{"type": "function", "function": {"name": name, "arguments": json.dumps(arguments)}}] if name else []
+    return {"content": content, "tool_calls": calls, "finish_reason": finish}
+
+
+class McpProbeTest(unittest.TestCase):
+    def case(self, cid):
+        return next(c for c in mcp.CASES if c["id"] == cid)
+
+    def test_tool_names_are_server_scoped_and_unseen_by_the_function_call_check(self):
+        for name in mcp.TOOLS:
+            server, _, tool = name.partition("__")
+            self.assertIn(server, mcp.SERVERS)
+            self.assertTrue(tool)
+        self.assertFalse(set(mcp.TOOLS) & set(tc.TOOLS))
+
+    def test_history_calls_are_valid_except_the_one_an_error_corrects(self):
+        for case in mcp.CASES:
+            calls = [t for m in case["messages"] for t in m.get("tool_calls", [])]
+            for call in calls:
+                self.assertTrue(len(call["id"]) == 9 and call["id"].isalnum(), call["id"])
+                errors = mcp.schema_errors(
+                    mcp.TOOLS[call["function"]["name"]]["function"]["parameters"],
+                    json.loads(call["function"]["arguments"]),
+                )
+                if case["id"] != "retry_bad_enum":
+                    self.assertEqual(errors, [], case["id"])
+            results = [json.loads(m["content"]) for m in case["messages"] if m["role"] == "tool"]
+            self.assertTrue(all(r["content"][0]["type"] == "text" for r in results))
+
+    def test_a_nested_call_in_any_list_order_passes(self):
+        case = self.case("reserve_order")
+        reply = _reply(
+            "stockroom__reserve_items",
+            order={
+                "customer_id": "cu_7781",
+                "lines": [{"sku": "SKU-0902", "quantity": 1}, {"sku": "SKU-4471", "quantity": 3}],
+            },
+            priority="express",
+        )
+        self.assertTrue(mcp.grade(case, reply)["correct"])
+
+    def test_a_value_outside_the_schema_fails_even_with_the_right_tool(self):
+        case = self.case("reserve_order")
+        reply = _reply(
+            "stockroom__reserve_items",
+            order={"customer_id": "cu_7781", "lines": [{"sku": "SKU-4471", "quantity": 0}]},
+            priority="express",
+        )
+        verdict = mcp.grade(case, reply)
+        self.assertFalse(verdict["correct"])
+        self.assertTrue(verdict["reason"].startswith("schema"))
+
+    def test_an_undeclared_nested_key_fails(self):
+        case = self.case("shift_assign")
+        shift = {"date": "2026-12-24", "start": "22:00", "end": "06:00", "role": "night_porter", "paid": "yes"}
+        reply = _reply("shifts__assign", staff_id="st_118", shift=shift)
+        self.assertIn("not declared", mcp.grade(case, reply)["reason"])
+
+    def test_a_chain_needs_the_value_from_the_result(self):
+        case = self.case("chain_customer_open")
+        good = _reply("billing__list_invoices", customer_id="cus_0193", status="open")
+        bad = _reply("billing__list_invoices", customer_id="Northwind Labs", status="open")
+        self.assertTrue(mcp.grade(case, good)["correct"])
+        self.assertFalse(mcp.grade(case, bad)["correct"])
+
+    def test_stop_cases_fail_on_another_call_and_pass_on_an_answer_naming_the_value(self):
+        case = self.case("stop_stock")
+        self.assertFalse(mcp.grade(case, _reply("stockroom__query_stock", sku="SKU-2210"))["correct"])
+        self.assertFalse(mcp.grade(case, _reply(content="There are some units."))["correct"])
+        self.assertTrue(mcp.grade(case, _reply(content="RTM-2 holds 37 units of SKU-2210."))["correct"])
+
+    def test_no_tool_cases_need_a_reply_and_no_call(self):
+        case = self.case("none_math")
+        self.assertTrue(mcp.grade(case, _reply(content="36."))["correct"])
+        self.assertFalse(mcp.grade(case, _reply(content=""))["correct"])
+        self.assertFalse(mcp.grade(case, _reply("fleet__list_sites"))["correct"])
+
+    def test_a_retry_must_carry_the_correction(self):
+        case = self.case("retry_bad_sku")
+        self.assertTrue(mcp.grade(case, _reply("stockroom__query_stock", sku="SKU-4471"))["correct"])
+        self.assertFalse(mcp.grade(case, _reply("stockroom__query_stock", sku="SKU-447"))["correct"])
 
 
 if __name__ == "__main__":

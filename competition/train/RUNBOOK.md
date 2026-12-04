@@ -11,7 +11,7 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `dataset_check`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
 | `sft_dataset.py` | builds the SFT dataset folder: the train split, and whole validation sources as Halo's eval split (`datasets`); `--max_whole_tokens` leaves out longer whole rows and keeps their chunk rows; `--no_replay` builds run B's folder; writes `stats.json` |
 | `hf_jobs.sh` | Hugging Face Jobs on one H200, the second lane: `smoke`, `sft` (run B), `replay` (sampling); bucket at `/mnt/halo`, so the configs run unchanged; merges and checks each checkpoint |
-| `replay/` | self-replay rows: `build_prompts.py` (578 general prompts by code, 28 invented tools), `sample_base.py` (the base's own answers, served as the general check serves it) |
+| `replay/` | self-replay rows: `build_prompts.py` (1,106 general prompts by code: 28 invented tools, a calculator, long answers, and MCP-style requests over `mcp_servers.py`'s 24 tools), `tool_results.py` (what each call returns, by code), `sample_base.py` (the base drives each episode to its answer, served as the general check serves it) |
 | `export_check.py` | a merged folder must hold the base's 7 tokenizer files, sha256-equal; both merge paths run it |
 | `configs/ministral3-train.jinja` | the training chat template: the base's with its default system prompt off |
 | `sft_preflight.py` | checks an exported SFT split (roles, schema 3 targets, lengths) and prints steps, minutes and dollars from its token counts (stdlib) |
@@ -199,8 +199,8 @@ the repo; Modal keys come from the repo-root `.env`. Steps 1–3 take about a mi
 ```bash
 # 1. Export at the frozen prompt with the Ministral tokenizer (gen.export refuses rows that are not schema 3)
 git diff --quiet a4025886 HEAD -- competition/data/gen/prompt.py && echo "prompt as frozen"
-#    --replay adds the base's own answers to general prompts (work/halo-train/replay/rows.jsonl, 556 rows, source
-#    'replay'), so SFT keeps the base's tool calls and plain chat: replay/build_prompts.py, then
+#    --replay adds the base's own answers to general prompts (work/halo-train/replay/rows.jsonl, 1,071 rows, source
+#    'replay', frozen at sha256 f43f71e4), so SFT keeps the base's tool calls and plain chat: replay/build_prompts.py, then
 #    `hf_jobs.sh replay` serves the base as the general check does and replay/sample_base.py keeps its answers.
 (cd competition/data && uv run --no-project --with tokenizers python -m gen.export \
   --rows <regular rows>.jsonl --tokenizer <tokenizer.json> --out-dir $S/export --replay <replay rows>.jsonl)
@@ -656,7 +656,10 @@ no GGUF or MLX path of its own.
 | `dataset_check` on the pilot folder (`sft_dataset.py --eval_rows 30`), Halo's `load_datasets` as the config calls it | CPU, 2 cores | pass: train 643, test 30, columns `id`, `prompt` (the folder's own split, no re-split) | — | — | 53 s |
 | HF Jobs smoke (`hf_jobs.sh smoke sft-smoke-ministral3-8b-lora.yaml 17`): the smoke config, 10 steps, bucket mounted at `/mnt/halo` | 1× H200 (HF Jobs) | pass: train loss 0.526 → 0.131, eval loss 0.302, adapter saved in the bucket | ~6,800 tok/s on short rows | 43.9 GB peak allocated | 136 s running (~$0.19) |
 | replay sampling (`hf_jobs.sh replay`): the base on SGLang, mistral tool parser, temperature 0, 578 prompts | 1× H200 (HF Jobs) | pass: 556 kept (22 cut at 2,048 tokens); a declared tool called on 228 of 234 tool prompts, none on 60 no-tool prompts; every call parses | — | — | 161 s running (~$0.22) |
+| multi-turn replay sampling (`hf_jobs.sh replay`), 928 prompts, up to 4 replies, tool results by `tool_results.py` | 1× H200 (HF Jobs) | pass: 907 kept (19 cut at 2,048 tokens, 2 unfinished in 4 replies); arithmetic tool called on 185 of 199 math_tool prompts; long_form replies 312 to 1,874 tokens, all finished | — | — | 421 s in all, 204 of it image pull (~$0.6) |
+| MCP replay sampling, 148 then 30 failing requests: 8 to 21 tools declared from 2 to 4 servers | 1× H200 (HF Jobs) | pass: 134 and 30 kept; every pick and chain request calls, no no-fit or clarifying request does; 22 episodes answer an `isError` result | — | — | 162 + 221 s in all (~$0.5) |
 | SFT smoke with replay rows (`hf_jobs.sh smoke sft-ministral3-8b-lora.yaml 12`): the plan-of-record config, pilot folder plus 556 replay rows, 10 steps, then merge and `export_check.py` | 1× H200 (HF Jobs) | pass: 1,149 rows loaded, 0 filtered; train loss 0.287, eval loss 0.388; merged folder holds the base's 7 tokenizer files, sha256-equal. A first try failed at load: the test split's messages lacked the `tool_calls` field (fixed in `sft_dataset.py`) | — | — | 369 s running (~$0.51) |
+| SFT smoke on the final replay file (`hf_jobs.sh smoke sft-ministral3-8b-lora.yaml 10`): pilot folder plus 1,071 replay rows | 1× H200 (HF Jobs) | pass: 1,664 rows loaded, 0 filtered; train loss 0.279, eval loss 0.376; merged folder passes `export_check.py` | — | — | 384 s in all (~$0.59) |
 | memeval gate, `sft-pilot1-merged`, same 17 items, seed 0, greedy, transformers route | 1× H100 | pass (bars: score ≥ 52.1, leak ≤ 62.5 %, exact quotes ≥ 95 %): score 89.7, recall 84.6, precision 90.2, exact quotes 97.6 %, leak rate 0 %, decoy 0 %, empty answered empty 80 %, JSON 100 %, fade 83.3 %, stake 55.6 % | 172 output tokens per item | 41.1 GB in `nvidia-smi` | 51 s for the eval command |
 
 Peak allocated memory on the B200 grows linearly with the row: 79.7 GB at 35,662 tokens, 91.5 at 42,472, 96.2 at

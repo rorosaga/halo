@@ -1,4 +1,5 @@
-"""OpenAI-compatible chat client for Nebius Token Factory and OpenRouter, with a spend ledger and a hard budget."""
+"""OpenAI-compatible chat client for Nebius, OpenRouter, Mistral, OpenAI, Baseten and the Hugging Face router, with a
+spend ledger and a hard budget."""
 
 import json
 import logging
@@ -17,6 +18,8 @@ PROVIDERS = {
     "mistral": ("https://api.mistral.ai/v1/chat/completions", "MISTRAL_API_KEY"),
     "openai": ("https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY"),
     "baseten": ("https://inference.baseten.co/v1/chat/completions", "BASETEN_API_KEY"),
+    # Hugging Face Inference Providers: a model id ends in ':host' to pin the host that serves it, billed to HF credit.
+    "hf": ("https://router.huggingface.co/v1/chat/completions", "HF_TOKEN"),
 }
 # How each provider takes its key; the rest use a bearer token.
 AUTH_SCHEME = {"baseten": "Api-Key "}
@@ -53,6 +56,8 @@ PRICES = {
     ("openai", "gpt-5-mini"): (0.25, 2.00, 0.025),
     ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017"): (0.30, 1.20, 0.007),
     ("baseten", "openai/gpt-oss-120b"): (0.10, 0.50, 0.10),
+    ("hf", "deepseek-ai/DeepSeek-V4.1-Flash-1017:deepinfra"): (0.098, 0.294, 0.00294),
+    ("hf", "MiniMaxAI/MiniMax-M3.1-Flash:nebius"): (0.15, 0.60, 0.015),
 }
 # Tax a provider takes from the balance on top of usage: Nebius charges 21 percent VAT.
 TAX = {"nebius": 1.21}
@@ -69,6 +74,9 @@ EXTRA = {
     # Beam refuses a retry turn whose earlier reasoning is not sent back; the retries here never send it.
     "reflection/beam": {"allow_missing_thinking": True},
     # One OpenRouter backend for every call, at the fp4 weights Nebius serves, so the model behind a row is known.
+    # The router ignores chat_template_kwargs; its own reasoning switch turns DeepSeek's thinking off.
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017:deepinfra": {"reasoning": {"enabled": False}},
+    "MiniMaxAI/MiniMax-M3.1-Flash:nebius": {},
     "deepseek/deepseek-v4.1-flash-1017": {
         "reasoning": {"enabled": False},
         "provider": {"order": ["sail-research"], "quantizations": ["fp4"], "allow_fallbacks": False},
@@ -79,6 +87,7 @@ EXTRA = {
 # Models whose hidden reasoning counts against max_tokens and cannot be turned off.
 REASONING_HEADROOM = {
     "MiniMaxAI/MiniMax-M3.1-Flash": 10000,
+    "MiniMaxAI/MiniMax-M3.1-Flash:nebius": 10000,
     "openai/gpt-oss-120b": 3000,
     "zai-org/GLM-5.4": 6000,
     "gpt-5-mini": 6000,

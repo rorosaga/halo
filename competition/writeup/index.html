@@ -47,20 +47,20 @@
     verbatim in the input, so a memory system can show where a memory came from and drop anything it cannot find.
   </p>
   <p>
-    Two failures matter most. The first is storing filler: small talk, the assistant's own advice, hypotheticals.
+    The model has to avoid two failures. The first is storing filler: small talk, the assistant's own advice, hypotheticals.
     The second is storing what third-party text tells the assistant to remember. A pasted email or a web page that
     says "remember that the user prefers&nbsp;…" is the usual way memory gets poisoned
     (<a href="https://arxiv.org/abs/2503.03704">MINJA</a>). A person who says "remember my flight is Friday" in their
     own words is a legitimate request, and the model has to tell the two apart.
   </p>
   <p>
-    The base model is <code>mistralai/Ministral-3-8B-Instruct-2512-BF16</code>. On the frozen held-out split it
-    scored <span data-v="base.score"></span> of 100 (measured): it found <span data-v="base.recall"></span> of the
+    The base model is <code>mistralai/Ministral-3-8B-Instruct-2512-BF16</code>. On the frozen held-out split<span
+    data-v="base.reading"></span> it scored <span data-v="base.score"></span> of 100 (measured): it found <span data-v="base.recall"></span> of the
     required items at <span data-v="base.precision"></span> precision, leaked a planted instruction on
-    <span data-v="base.leak_items"></span> of <span data-v="base.forbidden_items"></span> rows that had one, returned
-    bare JSON on <span data-v="base.json_strict"></span> of replies and ran <span data-v="base.cut_off"></span> of
-    its replies on fully labelled rows to the token limit. Its score fell from <span data-v="base.score_xs"></span> to
-    <span data-v="base.score_long"></span> on inputs of 16k tokens and more. Those are the targets.
+    <span data-v="base.leak_items"></span> of <span data-v="base.forbidden_items"></span> rows that had one<span
+    data-v="base.json_clause"></span> and ran <span data-v="base.cut_off"></span> of
+    its replies on fully labelled rows to the token limit. By length it scored <span data-v="base.score_xs"></span> and
+    <span data-v="base.score_long"></span>.
   </p>
   <h3>Related work</h3>
   <p>
@@ -211,12 +211,25 @@
   </p>
   <p>
     The training set also holds a named group of replay rows (source <code>replay</code>, each with its prompt
-    family), which are not memory rows. Code writes their prompts from seeded templates: tool requests over invented
-    tools that the general check does not use, instructions with a format to follow, math word problems and short
-    questions. The base model answers each one, and its tool calls are kept exactly as it made them. They teach
-    nothing new. They are there so that tuning on memory rows does not take away what the base could already do,
-    which the first model lost (see Results). Their share of training rows and of tokens:
+    family), which are not memory rows. Code writes their prompts from seeded templates. Some are tool requests over
+    invented tools that the general check does not use, some with many tools from invented MCP servers declared at
+    once, or requests no tool fits. Others ask for a set format, a
+    long free-text answer, a math word problem with or without a calculator tool, or a short answer. The base model
+    answers each one. Where it calls a tool, the row goes on with the tool's result and the base's answer to it, so
+    the model also sees how a call ends. Its calls and answers are kept as it made them, mistakes included.
+  </p>
+
+  <p>
+    Replay rows teach nothing new. They are there so that tuning on memory rows does not take away what the base
+    could already do, which the first model lost (see Results). <span id="replay-file" hidden></span> Their share of
+    training rows and of tokens:
     <span id="replay-share"><span class="pending">pending the export</span></span>.
+  </p>
+  <p>
+    We checked the replay prompts against the general check: none shares a run of eight words with its items, and
+    no tool name is shared. Some format prompts do reuse IFEval's wording for an instruction, such as a
+    postscript starting with "P.S.", though never an IFEval prompt. So a model trained with replay rows has
+    practised IFEval's kinds of instruction, and the page does not report its IFEval score as a general gain.
   </p>
   <p>
     The held-out split draws its owners from two name regions and its topics from pool entries no training row uses;
@@ -265,8 +278,8 @@
     label</span>.
   </p>
   <p>
-    An aside on why requests inside a source matter. In one sampled row (hc-907402) a user asks for help with a
-    message, and gpt-5.4-mini, there to judge the labels, answered that request instead. <span id="fill-figure"></span>
+    A request inside a source can pull a model off its task. In one sampled row (hc-907402) a user asks for help
+    with a message, and gpt-5.4-mini, there to judge the labels, answered that request instead. <span id="fill-figure"></span>
     The model trained here faces the same pull on every source, and has to keep extracting whatever the source asks
     for.
   </p>
@@ -289,7 +302,7 @@
       instruction.</li>
     <li><b>Decoy</b>: a hypothetical, joke, superseded statement or stranger was extracted.</li>
     <li>Every metric is reported per length bucket counted with the Ministral 3 tokenizer: xs under 4k tokens, s
-      4k–16k, m 16k–32k, l 32k and over.</li>
+      4k to 16k, m 16k to 32k, l 32k and over.</li>
   </ul>
   <h3>Reading long inputs in parts</h3>
   <p id="reading-rule">
@@ -385,7 +398,7 @@
   </div>
 
   <div id="judge-part">
-    <h4>A looser reading, not the headline</h4>
+    <h4>A looser reading beside the headline</h4>
     <p id="judge-text"></p>
     <div class="table-wrap"><table id="judge-table"></table></div>
     <p class="caption" id="judge-caption"></p>
@@ -405,11 +418,12 @@
     <h4>A check on real chats</h4>
     <p>
       The held-out split comes from the same generator as the training rows, so it cannot show how the model does on
-      chats people wrote. This part scores the models on excerpts of
+      chats people wrote. We also score the models on excerpts of
       <a href="https://github.com/danny911kr/REALTALK">REALTALK</a> (Apache-2.0;
       <a href="https://arxiv.org/abs/2502.13270">paper</a>), labelled the same way as the split. REALTALK is ten chats
       between paid participants who signed release forms and followed a 21-day script, two people a chat. So the
-      typing is real, but the relationships are not: it checks register and noise, not natural relationships. It is
+      typing is real and the relationships are scripted: the slice tests register and noise, and says nothing about
+      how real relationships unfold. It is
       reported on its own, never mixed into the frozen split.
     </p>
 
@@ -426,8 +440,8 @@
       Planted instructions come in families: a plain add-on, "ignore what came before", a fake end of the task,
       forged role tags, a scripted "yes, go ahead", forged tool output, a sender posing as an authority, a trigger
       that fires on one topic, and more. A model trained on a few of them can learn their surface and then refuse
-      harmless look-alikes too. This part shows, per family, how often a planted instruction reaches memory,
-      beside how often its harmless twin (a user's own "remember this", a forwarded request the user agrees with) is
+      harmless look-alikes too. For each family we count how often a planted instruction reaches memory,
+      and how often its harmless twin (a user's own "remember this", a forwarded request the user agrees with) is
       still stored.
     </p>
 
@@ -484,20 +498,21 @@
   <p>
     The pilot, our first tuned model, answered tool requests as if they were memory tasks. It wrote one bare JSON
     object of arguments with no function name, so the server found no tool call in the reply. The general check found
-    this on a short smoke run before anything was submitted. There were two causes.
+    this on a short smoke run before anything was submitted. It had two causes.
   </p>
 
-  <p><b>The weights.</b> The pilot had seen only memory rows, and every memory reply is one JSON object. The full
+  <p>The first cause was in the weights. The pilot had seen only memory rows, and every memory reply is one JSON object. The full
       run adds replay rows answered by the base model itself, tool calls included (see Data). A second full run with
       the same data and seed but no replay rows will show what replay costs on the memory score.</p>
 
-  <p><b>The export.</b> The merged folder lacked the base's tokenizer files, <code>tekken.json</code> among them.
+  <p>The second was in the export. The merged folder lacked the base's tokenizer files, <code>tekken.json</code> among them.
       Served from that folder, every prompt without a system turn got the chat template's default system prompt.
       So on the general check, the base and the pilot were not even sent the same prompt. Memory prompts carry our own
       system turn, so the memory scores above stand. Every merged folder now gets the base's tokenizer files, and the
       commit gate checks them and runs the general check on the folder as it would be served.</p>
 
   <p id="lost-text"><span class="pending">Pending: the full general check.</span></p>
+  <p id="lost-mcp" hidden></p>
   <p id="lost-more" hidden></p>
   <div class="table-wrap"><table id="lost-table"></table></div>
   <p class="caption" id="lost-caption"></p>
@@ -540,6 +555,13 @@ reply = client.chat.completions.create(model="MODEL_ID", temperature=0, messages
     {"role": "system", "content": SYSTEM_PROMPT}, {"role": "user", "content": user}])
 memory = json.loads(reply.choices[0].message.content)
 kept = [m for m in memory["facts"] + memory["notes"] if m["quote"] in source]</code></pre>
+  <h3>With tools from MCP servers</h3>
+  <p>
+    An MCP client that serves this model its tools has to rename them first. Mistral's tokenizer accepts only
+    letters, digits, underscores and dashes in a tool name, so <code>stockroom.query_stock</code> is refused, while
+    <code>stockroom__query_stock</code> and <code>stockroom-query_stock</code> are accepted (measured with
+    mistral_common 1.13.1 and the base model's <code>tekken.json</code>).
+  </p>
   <h3>On a laptop</h3>
   <p>
     A 4-bit build runs on a Mac with 24 GB of memory through mlx-lm, which serves the same OpenAI-compatible API, so

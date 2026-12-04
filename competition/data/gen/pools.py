@@ -598,7 +598,7 @@ VOICE = {
         "standard spelling and punctuation",
         "all lowercase, few full stops",
         "the odd typo left uncorrected",
-        "heavy use of ellipses and dashes",
+        "heavy use of ellipses and spaced hyphens - like this",
         "exclamation marks and capitalised emphasis",
         "abbreviations (tbh, idk, pls, tmrw)",
     ],

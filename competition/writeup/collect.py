@@ -248,14 +248,16 @@ def _judge_fields(scores: dict) -> dict:
 
 
 def _role_paths(specs: list[str], flag: str) -> dict[str, list[Path]]:
-    """ROLE=PATH arguments grouped by role, each role's paths in the order given."""
+    """ROLE=PATH arguments grouped by role, the roles in the page's column order (base, hosted, pilot, tuned) and each
+    role's paths in the order given."""
     out: dict[str, list[Path]] = {}
     for spec in specs:
         role, _, path = spec.partition("=")
         if role not in HELDOUT_ROLES or not path:
             raise SystemExit(f"{flag} {spec!r}: give ROLE=PATH with ROLE one of {HELDOUT_ROLES}")
         out.setdefault(role, []).append(Path(path))
-    return out
+    order = ("base", "hosted", "pilot", "tuned")
+    return dict(sorted(out.items(), key=lambda kv: order.index(kv[0])))
 
 
 def _beside(paths: list[Path], name: str) -> Path | None:
@@ -339,7 +341,13 @@ def collect_judge(path: Path, heldout: list[dict]) -> dict:
     report = _read_json(path)
     score = report["aggregate"]["score"]
     seed = next(
-        ((h["role"], s) for h in heldout for s in h["seeds"] if h["per_seed"][s]["overall"]["score"] == score), None
+        (
+            (h["role"], s, h["mode"])
+            for h in heldout
+            for s in h["seeds"]
+            if h["per_seed"][s]["overall"]["score"] == score
+        ),
+        None,
     )
     if seed is None:
         raise SystemExit(f"{path}: its strict score {score} matches no collected held-out seed")
@@ -348,6 +356,7 @@ def collect_judge(path: Path, heldout: list[dict]) -> dict:
         "sha256": _sha256(path),
         "role": seed[0],
         "seed": seed[1],
+        "mode": seed[2],
         "judge_model": report["judge_model"],
         "judge_prompt_sha": report["judge_prompt_sha"],
         "judge_params": report["judge_params"],
@@ -746,6 +755,41 @@ def collect_ledgers(paths: list[Path]) -> dict:
     return {"sources": [_tail(p) for p in paths], "rows": rows}
 
 
+def _mcp_turns(folder: Path) -> dict:
+    """The MCP probe's results by what the turn asks: a call on a conversation's first turn, a call once a call and
+    its result are already in it (chains and retries), and no call (no tool fits, or answer from the last result).
+    The turn is read from the probe's own case list in eval/general."""
+    general = str(EVAL_DIR / "general")
+    if general not in sys.path:
+        sys.path.insert(0, general)
+    probe = importlib.import_module("mcp_probe")
+    cases = {c["id"]: c for c in probe.CASES}
+    rows = _read_jsonl(folder / "mcp_scores.jsonl")
+    replies = {r["id"]: r for r in _read_jsonl(folder / "mcp_replies.jsonl")}
+    if sorted(r["id"] for r in rows) != sorted(cases):
+        raise SystemExit(f"{folder / 'mcp_scores.jsonl'}: its cases are not the probe's")
+    turns = {"first_call": [0, 0], "later_call": [0, 0], "no_call": [0, 0]}
+    bare_json = 0
+    for row in rows:
+        case = cases[row["id"]]
+        if case["kind"] in ("none", "stop"):
+            key = "no_call"
+        else:
+            key = "later_call" if any(m["role"] == "tool" for m in case["messages"]) else "first_call"
+        turns[key][0] += bool(row["correct"])
+        turns[key][1] += 1
+        reply = replies[row["id"]]
+        if key == "first_call" and not row["correct"] and not reply["tool_calls"]:
+            bare_json += reply["content"].strip().startswith("{")
+    return {
+        **turns,
+        "first_call_bare_json": bare_json,
+        "cut_off": sum(bool(r["cut_off"]) for r in rows),
+        "tools": len(probe.TOOLS),
+        "servers": len(probe.SERVERS),
+    }
+
+
 def _general_side(folder: Path) -> dict:
     """One model's side of a general check: per-item results of each part (as halo-eval's compare.py scores them),
     the IFEval replies cut off at the token cap, and the tool-use math episodes that ran to the cap."""
@@ -756,6 +800,10 @@ def _general_side(folder: Path) -> dict:
             r["id"]: float(r["correct"]) for r in _read_jsonl(folder / "toolcall_scores.jsonl")
         },
     }
+    if (folder / "mcp_scores.jsonl").exists():
+        parts["tool use c (MCP probe)"] = {
+            r["id"]: float(r["correct"]) for r in _read_jsonl(folder / "mcp_scores.jsonl")
+        }
     episodes = {}
     for name, label in (
         ("mmlu_pro", "knowledge (MMLU-Pro)"),
@@ -784,25 +832,23 @@ def collect_general_pair(run: Path) -> dict:
     gate = _read_json(path)
     table, cutoffs = gate["parts"], gate["cutoffs"]
     base, tuned = _general_side(run / "model0"), _general_side(run / "model1")
+    unchecked = set(table) - set(base["parts"]) | set(table) - set(tuned["parts"])
+    if unchecked:
+        raise SystemExit(f"{path}: no per-item file to recount {sorted(unchecked)}")
     for label, row in table.items():
         for side, key in ((base, "base"), (tuned, "tuned")):
             got = 100 * sum(side["parts"][label].values()) / len(side["parts"][label])
             if round(got, 1) != row[key]:
                 raise SystemExit(f"{path}: {label} {key} {row[key]} but the item files give {got:.1f}")
-    tools = "tool use b (GSM8K with tools)"
-    for label, count in (
-        ("IFEval replies", lambda side: len(side["ifeval_capped"])),
-        ("GSM8K-with-tools episodes", lambda side: side["tools_capped"]),
-    ):
-        n = len(
-            base["parts"]["instruction following (IFEval prompt strict)"]
-            if label.startswith("IFEval")
-            else base["parts"][tools]
-        )
+    ife, tools = "instruction following (IFEval prompt strict)", "tool use b (GSM8K with tools)"
+    counts = {
+        "IFEval replies": (lambda side: len(side["ifeval_capped"]), len(base["parts"][ife])),
+        "GSM8K-with-tools episodes": (lambda side: side["tools_capped"], len(base["parts"][tools])),
+    }
+    for label, (count, n) in counts.items():
         for side, key in ((base, "base"), (tuned, "tuned")):
             if round(100 * count(side) / n, 1) != cutoffs[label][key]:
                 raise SystemExit(f"{path}: {label} {key} {cutoffs[label][key]} but the item files give another share")
-    ife = "instruction following (IFEval prompt strict)"
     neither = sorted(set(base["parts"][ife]) - base["ifeval_capped"] - tuned["ifeval_capped"])
     looped = sorted(tuned["ifeval_capped"])
 
@@ -824,6 +870,37 @@ def collect_general_pair(run: Path) -> dict:
             for k, s in (("base", base), ("tuned", tuned))
         },
         "tools_n": len(tuned["parts"]["tool use b (GSM8K with tools)"]),
+        "mcp_turns": {"base": _mcp_turns(run / "model0"), "tuned": _mcp_turns(run / "model1")}
+        if (run / "model1" / "mcp_scores.jsonl").exists()
+        else None,
+    }
+
+
+def add_general_part(pair: dict, run: Path, label: str) -> None:
+    """One part of another general-check run beside the pair's own, recounted as the pair's are: the same base and
+    tuned model, a part the pair lacks. The pass verdict then counts that part too."""
+    other = collect_general_pair(run)
+    if other["models"] != pair["models"]:
+        raise SystemExit(f"{run}: models {other['models']} are not the pair's {pair['models']}")
+    if label not in other["parts"] or label in pair["parts"]:
+        raise SystemExit(f"{run}: part {label!r} is missing there or already in the pair")
+    pair["parts"][label] = {**other["parts"][label], "source": other["source"], "sha256": other["sha256"]}
+    pair["passes"] = pair["passes"] and other["parts"][label]["verdict"] != "CLEAR DROP"
+    if label == "tool use c (MCP probe)":
+        pair["mcp_turns"] = other["mcp_turns"]
+
+
+def collect_replay(path: Path) -> dict:
+    """The frozen replay file (the base model's own answers): its rows per prompt family and its sha256. Every row
+    must be a replay row with an id of its own."""
+    rows = _read_jsonl(path)
+    if any(r["source"] != "replay" for r in rows) or len({r["id"] for r in rows}) != len(rows):
+        raise SystemExit(f"{path}: a row is not a replay row, or an id comes twice")
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "rows": len(rows),
+        "families": dict(Counter(r["family"] for r in rows).most_common()),
     }
 
 
@@ -935,6 +1012,15 @@ def main() -> None:
         help="halo-eval's general check of the base (model0) against a tuned model (model1), with its compare.json",
     )
     ap.add_argument(
+        "--general-part",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("RUN_DIR", "PART"),
+        help="one part of another general-check run of the same two models, shown beside --general-pair's",
+    )
+    ap.add_argument("--replay", type=Path, help="the frozen replay file (halo-train's rows.jsonl)")
+    ap.add_argument(
         "--sft",
         nargs=2,
         type=Path,
@@ -1009,6 +1095,15 @@ def main() -> None:
     precision = collect_gold_precision(args.precision, tuning_ids) if args.precision else None
     tuning = collect_gold_precision(args.precision_tuning, set()) if args.precision_tuning else None
 
+    replay = collect_replay(args.replay) if args.replay else None
+    sft = collect_sft(*args.sft) if args.sft else None
+    if sft and replay and sft["replay"]["families"] != replay["families"]:
+        raise SystemExit("--sft: its replay rows per family differ from the --replay file's")
+    general_pair = collect_general_pair(args.general_pair) if args.general_pair else None
+    for run, label in args.general_part:
+        if general_pair is None:
+            raise SystemExit("--general-part needs --general-pair")
+        add_general_part(general_pair, Path(run), label)
     system_prompt, schema_version = _load_prompt()
     args.out.mkdir(parents=True, exist_ok=True)
     _write_js(
@@ -1030,8 +1125,9 @@ def main() -> None:
             "cicada": cicada,
             "generation": collect_ledgers(args.ledger),
             "split": collect_split(args.split) if args.split else None,
-            "sft": collect_sft(*args.sft) if args.sft else None,
-            "general_pair": collect_general_pair(args.general_pair) if args.general_pair else None,
+            "sft": sft,
+            "replay": replay,
+            "general_pair": general_pair,
             "precision": precision,
             "precision_tuning": tuning,
             "misses": collect_misses(args.misses, tuning_ids) if args.misses else None,
