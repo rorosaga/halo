@@ -7,7 +7,7 @@ of several hundred words, kept only where the base finishes it), mcp_tool (tools
 mcp_servers.py). No tool name or domain of competition/eval/general/toolcall_check.py is used, so the check stays unseen.
 
   python competition/train/replay/build_prompts.py OUT.jsonl [--seed 0] [--tool 240] [--no_tool 60] [--format 150]
-      [--math 75] [--general 75] [--math_tool 200] [--long_form 260] [--mcp_tool 150] [--mcp_error 30]
+      [--math 75] [--general 75] [--math_tool 200] [--long_form 260] [--mcp_tool 150] [--mcp_error 30] [--mcp_retry 54] [--mcp_retry2 40]
 """
 
 import argparse
@@ -703,6 +703,8 @@ def main() -> None:
         ("long_form", 260),
         ("mcp_tool", 150),
         ("mcp_error", 30),
+        ("mcp_retry", 54),
+        ("mcp_retry2", 40),
     )
     for kind, default in kinds:
         parser.add_argument(f"--{kind}", type=int, default=default)
@@ -718,6 +720,8 @@ def main() -> None:
         + _long_form_rows(args.long_form, rng)
         + mcp_servers.build_rows(args.mcp_tool, rng)
         + mcp_servers.build_rows(args.mcp_error, rng, mcp_servers.FAILING_REQUESTS)
+        + mcp_servers.build_retry_rows(args.mcp_retry, rng)
+        + mcp_servers.build_retry_rows(args.mcp_retry2, rng, batch=2)
     )
     seen, kept = set(), []
     for row in rows:

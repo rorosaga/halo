@@ -5,6 +5,7 @@ isError on a failure), built by code from the call's arguments. Every server, to
 
 import json
 import random
+import re
 
 
 def _tool(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -550,12 +551,262 @@ def _result(name: str, args: dict, rng: random.Random):
     return f"Error: unknown tool {name}"
 
 
+# Servers whose calls fail until the arguments take the form the error names, so the base's own episode shows a
+# corrected second call; the schemas leave the form loose on purpose. None of the probe's retry shapes (an unknown
+# item id, a role enum, a project name) is used.
+RETRY_SERVERS = {
+    "parcels": [
+        _tool(
+            "parcels__create_shipment",
+            "Book a parcel shipment and return its tracking number. The label is emailed to the sender.",
+            {
+                "recipient": _obj(
+                    "Who receives the parcel.",
+                    {
+                        "name": _s("Full name."),
+                        "address": _obj(
+                            "Delivery address.",
+                            {
+                                "street": _s("Street and number."),
+                                "postcode": _s("Postcode."),
+                                "city": _s("City."),
+                                "country": _s("Country."),
+                            },
+                            ["street", "city", "country"],
+                        ),
+                    },
+                    ["name", "address"],
+                ),
+                "weight_kg": {"type": "number", "description": "Weight."},
+                "service": _s("Speed.", ["standard", "express"]),
+            },
+            ["recipient", "weight_kg"],
+        ),
+        _tool(
+            "parcels__track",
+            "Where a parcel is now and when it is expected.",
+            {"tracking_number": _s("The tracking number.")},
+            ["tracking_number"],
+        ),
+    ],
+    "fx": [
+        _tool(
+            "fx-convert",
+            "Convert an amount between two currencies at today's mid-market rate.",
+            {
+                "amount": {"type": "number"},
+                "from_currency": _s("Currency to convert from."),
+                "to_currency": _s("Currency to convert to."),
+            },
+            ["amount", "from_currency", "to_currency"],
+        ),
+    ],
+    "irrigation": [
+        _tool(
+            "mcp__irrigation__plan_watering",
+            "Set when a garden zone is watered. Replaces the zone's current schedule.",
+            {
+                "zone": _s("The zone, as the user names it."),
+                "start_time": _s("When watering starts."),
+                "days": _arr("Days of the week.", _s("A day.", ["mon", "tue", "wed", "thu", "fri", "sat", "sun"])),
+                "minutes": _i("How long to water, 5 to 60."),
+            },
+            ["zone", "start_time", "days"],
+        ),
+    ],
+    "photos": [
+        _tool(
+            "photos__search",
+            "Find photos by file name, place or date. Returns photo ids with their file names.",
+            {"query": _s("File name, place or date.")},
+            ["query"],
+        ),
+        _tool(
+            "photos__create_album",
+            "Create an album from photos already in the library.",
+            {"title": _s("Album title."), "photo_ids": _arr("The photos to include.", _s("A photo."))},
+            ["title", "photo_ids"],
+        ),
+    ],
+    "profile": [
+        _tool(
+            "profile__set_language",
+            "Change the language of the user's account, menus and emails.",
+            {"language": _s("The language.")},
+            ["language"],
+        ),
+    ],
+}
+
+RETRY_REQUESTS = [
+    (
+        ["parcels"],
+        "Ship a {kg} kg parcel to {person}, {street}, {postcode} {city}, {country}, standard service.",
+        "retry",
+    ),
+    (["parcels"], "Send this by express: {kg} kg to {person} at {street}, {postcode} {city} in {country}.", "retry"),
+    (["parcels"], "Where is my parcel {tracking}?", "retry"),
+    (["fx"], "How much is {amount} {currency_a} in {currency_b}?", "retry"),
+    (["fx"], "Convert {amount} {currency_a} to {currency_b} for me.", "retry"),
+    (["irrigation"], "Water the {zone} every {day_a} and {day_b} at {clock}.", "retry"),
+    (["irrigation"], "Set the {zone} to be watered for 20 minutes at {clock} on weekends.", "retry"),
+    (["photos"], "Make an album called '{album}' with {file_a} and {file_b}.", "retry"),
+    (["profile"], "Switch my account language to {language}.", "retry"),
+]
+
+RETRY_POOLS = {
+    "kg": ["2", "3.5", "1.2", "6"],
+    "person": ["Lena Fischer", "Joost de Wit", "Aiko Mori", "Sofia Marques"],
+    "street": ["Lindenweg 14", "Kanaalstraat 9", "Rua das Flores 31", "Avenue Foch 7"],
+    "postcode": ["10115", "3511 AB", "1200-195", "69006"],
+    "city": ["Berlin", "Utrecht", "Lisbon", "Lyon"],
+    "country": ["Germany", "the Netherlands", "Portugal", "France"],
+    "tracking": ["px 418 220 931", "px-507-114-268", "Px 330 912 476"],
+    "amount": ["250", "80", "1,200", "45.50"],
+    "currency_a": ["euros", "pounds sterling", "US dollars", "Swiss francs"],
+    "currency_b": ["Japanese yen", "Canadian dollars", "Swedish krona", "Mexican pesos"],
+    "zone": ["back lawn", "vegetable patch", "front beds", "herb garden"],
+    "day_a": ["Monday", "Tuesday"],
+    "day_b": ["Thursday", "Friday"],
+    "clock": ["6pm", "7 in the morning", "half past five in the evening", "6:30am"],
+    "album": ["Coast walk", "Grandma's 80th", "Spring garden"],
+    "file_a": ["IMG_2041.jpg", "DSC_0193.JPG", "PXL_20270412.jpg"],
+    "file_b": ["IMG_2044.jpg", "DSC_0201.JPG", "PXL_20270415.jpg"],
+    "language": ["German", "Portuguese", "Japanese", "Dutch"],
+}
+
+_ISO_COUNTRY = {"germany": "DE", "the netherlands": "NL", "netherlands": "NL", "portugal": "PT", "france": "FR"}
+
+
+# A second batch on the shapes the base did correct (a country code, a 24-hour time) and two new ones; kept apart from
+# the first so that batch's prompts and results stay as sampled.
+RETRY_SERVERS_2 = {
+    "contacts": [
+        _tool(
+            "contacts__add",
+            "Add a person to the address book. Phone numbers are used for calls and text messages.",
+            {"name": _s("Full name."), "phone": _s("Phone number."), "email": _s("Email address.")},
+            ["name", "phone"],
+        ),
+    ],
+    "brand": [
+        _tool(
+            "brand__set_accent_colour",
+            "Set the accent colour used on the shop's buttons and links.",
+            {"colour": _s("The colour.")},
+            ["colour"],
+        ),
+    ],
+}
+
+RETRY_REQUESTS_2 = [
+    (["parcels"], "Ship {kg} kg to {person}, {street}, {postcode} {city}, {country2}.", "retry"),
+    (["parcels"], "Please send a parcel of {kg} kg by express to {person} in {city}, {country2}, {street}.", "retry"),
+    (["irrigation"], "Water the {zone} on {day_a}s at {clock}.", "retry"),
+    (["contacts"], "Add {person} to my contacts, their number is {phone}.", "retry"),
+    (["brand"], "Make the shop's accent colour {colour}.", "retry"),
+]
+
+RETRY_POOLS_2 = {
+    **RETRY_POOLS,
+    "country2": ["Spain", "Italy", "Belgium", "Austria", "Ireland", "Denmark"],
+    "phone": [
+        "07700 900123 (UK)",
+        "06 12 34 56 78 in France",
+        "0171 2345678, a German mobile",
+        "(212) 555-0147 in New York",
+    ],
+    "colour": ["dark green", "a warm orange", "navy blue", "deep red"],
+}
+
+
+def build_retry_rows(n: int, rng: random.Random, batch: int = 1) -> list[dict]:
+    """n prompts whose first call is likely to fail with an error that names the fix, among 1 or 2 other servers."""
+    rows = []
+    requests, pools = (RETRY_REQUESTS, RETRY_POOLS) if batch == 1 else (RETRY_REQUESTS_2, RETRY_POOLS_2)
+    pool = {**SERVERS, **RETRY_SERVERS} if batch == 1 else {**SERVERS, **RETRY_SERVERS, **RETRY_SERVERS_2}
+    for i in range(n):
+        needs, template, _ = requests[i % len(requests)]
+        others = rng.sample([s for s in pool if s not in needs], rng.randint(1, 2))
+        servers = needs + others
+        rng.shuffle(servers)
+        user = template.format(**{k: rng.choice(v) for k, v in pools.items() if "{" + k + "}" in template})
+        rows.append({"kind": "mcp_tool", "user": user, "tools": [t for s in servers for t in pool[s]]})
+    return rows
+
+
+def _retry_result(base: str, args: dict, rng: random.Random):
+    if base == "create_shipment":
+        country = str(((args.get("recipient") or {}).get("address") or {}).get("country", ""))
+        if not re.fullmatch(r"[A-Z]{2}", country):
+            hint = f"'{_ISO_COUNTRY[country.lower()]}'" if country.lower() in _ISO_COUNTRY else "'DE' for Germany"
+            return (
+                f"Error: recipient.address.country must be a two-letter ISO 3166 code such as {hint}, got '{country}'"
+            )
+        if not isinstance(args.get("weight_kg"), int | float):
+            return f"Error: weight_kg must be a number of kilograms, got {json.dumps(args.get('weight_kg'))}"
+        return {"tracking_number": f"PX{rng.randint(100000000, 999999999)}", "label": "emailed to the sender"}
+    if base == "track":
+        number = str(args.get("tracking_number", ""))
+        if not re.fullmatch(r"PX\d{9}", number):
+            return f"Error: tracking_number must be 'PX' followed by 9 digits, no spaces or dashes, got '{number}'"
+        return {"status": rng.choice(["in transit", "at the local depot", "out for delivery"]), "expected": "tomorrow"}
+    if base == "convert":
+        for key in ("from_currency", "to_currency"):
+            code = str(args.get(key, ""))
+            if not re.fullmatch(r"[A-Z]{3}", code):
+                return f"Error: {key} must be an ISO 4217 code such as 'EUR' or 'JPY', got '{code}'"
+        if not isinstance(args.get("amount"), int | float):
+            return f"Error: amount must be a number, got {json.dumps(args.get('amount'))}"
+        rate = round(rng.uniform(0.5, 160), 4)
+        return {"amount": args["amount"], "rate": rate, "converted": round(args["amount"] * rate, 2)}
+    if base == "plan_watering":
+        start = str(args.get("start_time", ""))
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", start):
+            return f"Error: start_time must be 24-hour 'HH:MM', for example '18:00' for 6pm, got '{start}'"
+        return {"ok": True, "zone": args.get("zone"), "next_run": f"{args.get('days', ['mon'])[0]} {start}"}
+    if base == "search":
+        query = str(args.get("query", ""))
+        return {"photos": [{"id": f"ph_{rng.randint(10000, 99999)}", "file": query}]}
+    if base == "create_album":
+        bad = [p for p in args.get("photo_ids") or [] if not re.fullmatch(r"ph_\d{5}", str(p))]
+        if bad:
+            return (
+                f"Error: photo_ids must be ids like 'ph_20417', not file names; '{bad[0]}' is not an id. "
+                "Call photos__search with each file name to get its id."
+            )
+        return {"album_id": f"al_{rng.randint(100, 999)}", "photos": len(args["photo_ids"])}
+    if base == "add":
+        phone = str(args.get("phone", ""))
+        if not re.fullmatch(r"\+\d{8,15}", phone):
+            return f"Error: phone must be in E.164 form, '+' then country code and number with no spaces, for example '+447700900123', got '{phone}'"
+        return {"ok": True, "contact_id": f"ct_{rng.randint(1000, 9999)}"}
+    if base == "set_accent_colour":
+        colour = str(args.get("colour", ""))
+        if not re.fullmatch(r"#[0-9A-Fa-f]{6}", colour):
+            return f"Error: colour must be a hex code like '#1B5E20', got '{colour}'"
+        return {"ok": True, "colour": colour.upper()}
+    if base == "set_language":
+        language = str(args.get("language", ""))
+        if not re.fullmatch(r"[a-z]{2}", language):
+            return f"Error: language must be a two-letter ISO 639-1 code such as 'de' for German, got '{language}'"
+        return {"ok": True, "language": language}
+    return f"Error: unknown tool {base}"
+
+
+def _names(servers: dict) -> set[str]:
+    return {t["function"]["name"] for tools in servers.values() for t in tools}
+
+
 def is_mcp_tool(name: str) -> bool:
-    return any(t["function"]["name"] == name for tools in SERVERS.values() for t in tools)
+    return name in _names(SERVERS) | _names(RETRY_SERVERS) | _names(RETRY_SERVERS_2)
 
 
 def run_mcp_call(name: str, args: dict, rng: random.Random) -> str:
     """The call's result as an MCP client returns it: {"content": [text items], "isError": bool}, as JSON text."""
-    payload = _result(name, args, rng)
+    if name in _names(RETRY_SERVERS) | _names(RETRY_SERVERS_2):
+        payload = _retry_result(name.split("__")[-1].split("-")[-1], args, rng)
+    else:
+        payload = _result(name, args, rng)
     error = isinstance(payload, str) and payload.startswith("Error:")
     return json.dumps({"content": [_text(payload)], "isError": error}, ensure_ascii=False)

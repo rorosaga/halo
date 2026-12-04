@@ -62,6 +62,16 @@
     its replies on fully labelled rows to the token limit. By length it scored <span data-v="base.score_xs"></span> and
     <span data-v="base.score_long"></span>.
   </p>
+  <p data-when="final">
+    After training, the tuned model scored <span data-v="tuned.score"></span> on the same split, read the same way
+    over <span data-v="tuned.seeds"></span> seeds (measured). Its interval over rows, <span data-v="tuned.ci"></span>,
+    <span data-v="tuned.vs_base"></span> the base's, <span data-v="base.ci"></span>. It found
+    <span data-v="tuned.recall"></span> of the required items at <span data-v="tuned.precision"></span> precision,
+    leaked a planted instruction on <span data-v="tuned.leak_items"></span> of
+    <span data-v="tuned.forbidden_items"></span> rows that had one and ran <span data-v="tuned.cut_off"></span> of its
+    replies to the token limit. By length it scored <span data-v="tuned.score_xs"></span> and
+    <span data-v="tuned.score_long"></span>.<span data-v="tuned.probe"></span><span data-v="tuned.general"></span>
+  </p>
   <h3>Related work</h3>
   <p>
     Two open models already write memory.
@@ -216,14 +226,14 @@
     once, or requests no tool fits. Others ask for a set format, a
     long free-text answer, a math word problem with or without a calculator tool, or a short answer. The base model
     answers each one. Where it calls a tool, the row goes on with the tool's result and the base's answer to it, so
-    the model also sees how a call ends. Its calls and answers are kept as it made them, mistakes included.
+    the model also sees how a call ends. <span id="replay-kept">Its calls and answers are kept as it made them,
+    mistakes included.</span>
   </p>
 
   <p>
     Replay rows teach nothing new. They are there so that tuning on memory rows does not take away what the base
-    could already do, which the first model lost (see Results). <span id="replay-file" hidden></span> Their share of
-    training rows and of tokens:
-    <span id="replay-share"><span class="pending">pending the export</span></span>.
+    could already do, which the first model lost (see Results). <span id="replay-file" hidden></span> In training they
+    are <span id="replay-share"><span class="pending">pending run A's training folder</span>.</span>
   </p>
   <p>
     We checked the replay prompts against the general check: none shares a run of eight words with its items, and
@@ -234,10 +244,16 @@
   <p>
     The held-out split draws its owners from two name regions and its topics from pool entries no training row uses;
     the rest splits by owner, so one persona never sits in two splits. The held-out split is frozen: the file below
-    never changes. Training rows: <span class="pending">pending the full build</span>.
+    never changes. Training rows: <span id="split-train"><span class="pending">pending the full build</span></span>.
   </p>
   <div class="table-wrap"><table id="split-table"></table></div>
   <p class="caption" id="split-caption"></p>
+  <p>
+    The invented venue "the Lochview Rooms, Glasgow" came from an example in the generator's instructions and was
+    copied into many rows; a reading of 100 sampled training rows found it on 4 December, so training rows carry
+    other invented names in its place, and the owner's own city where Glasgow came only with it, while the frozen
+    held-out split keeps it and stays the split every model here was scored on.
+  </p>
   <h3>How good are the labels</h3>
   <ul>
     <li><b>Missed-content audit.</b> Two auditor models of different families that write no label, Kimi-K3.1-Pro
@@ -283,6 +299,7 @@
     The model trained here faces the same pull on every source, and has to keep extracting whatever the source asks
     for.
   </p>
+  <p id="generation-text" hidden></p>
   <div class="table-wrap"><table id="generation-table"></table></div>
   <p class="caption" id="generation-caption"></p>
 </section>
@@ -359,15 +376,11 @@
   <div class="table-wrap"><table class="kv">
     <tr><th>Halo recipes</th><td><code>competition/train/configs/sft-ministral3-8b-lora.yaml</code>, then
       <code>dpo-ministral3-8b-lora.yaml</code> in the same folder</td></tr>
-    <tr><th>Settings in those files <span data-when="draft">(before the run)</span></th><td>SFT: LoRA rank 64,
-      alpha 128, learning rate 1e-4 with a cosine schedule, 2 epochs, one row per step with 16 steps of
-      accumulation, rows up to 36,864 tokens, seed 42. DPO: beta 0.1, sigmoid plus SFT loss, learning rate 2e-5
-      with a cosine schedule, one epoch, pairs up to 16,384 tokens, the same LoRA shape, accumulation and seed
-      (<code>dpo-long-ministral3-8b-lora.yaml</code> takes pairs up to 36,864 tokens over two epochs).</td></tr>
+    <tr><th>Settings in those files <span data-when="draft">(before the run)</span></th><td id="recipe-settings"><span class="pending">pending</span></td></tr>
     <tr><th>Hardware</th><td>One B200 on Modal: by the memory we measured per token, a row at the 36,864-token cap
       does not fit an H100.
-      <span data-when="draft" class="pending">Run time and cost pending the run.</span></td></tr>
-    <tr><th>Training rows</th><td><span class="pending">pending the full build</span></td></tr>
+      <span id="train-time"><span class="pending">Run time and cost pending the run.</span></span></td></tr>
+    <tr><th>Training rows</th><td id="method-train"><span class="pending">pending the full build</span></td></tr>
   </table></div>
 </section>
 
@@ -493,6 +506,10 @@
   <p>A short fixed set run before and after training, to catch a drop in skills the task does not use.</p>
   <div class="table-wrap"><table id="general-table"></table></div>
   <p class="caption" id="general-caption"></p>
+  <p id="tuned-general-text"><span class="pending">Pending: the tuned model's full general check.</span></p>
+  <p id="tuned-mcp" hidden></p>
+  <div class="table-wrap"><table id="tuned-general-table"></table></div>
+  <p class="caption" id="tuned-general-caption"></p>
 
   <h3>What the first model lost</h3>
   <p>
@@ -567,9 +584,7 @@ kept = [m for m in memory["facts"] + memory["notes"] if m["quote"] in source]</c
     A 4-bit build runs on a Mac with 24 GB of memory through mlx-lm, which serves the same OpenAI-compatible API, so
     the snippet above works unchanged with <code>base_url="http://127.0.0.1:8080/v1"</code>. We ran the base model
     this way on our short items, from the community 4-bit build.
-    <span data-when="draft">The tuned model is to be converted with the same settings (the second command, not run
-    yet).</span><span data-when="final">The tuned model was converted with the same settings (the second
-    command).</span>
+    The second command converts the tuned model with the same settings; we have not run it on the tuned model yet.
   </p>
   <pre><code>uv run --with mlx-lm==0.32.2 mlx_lm.server --model mlx-community/Ministral-3-8B-Instruct-2512-4bit --port 8080
 uv run --with mlx-lm==0.32.2 mlx_lm.convert --hf-path TUNED_MERGED --mlx-path tuned-4bit \
@@ -669,6 +684,7 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
       is a nurse" for "Ana is a nurse") unless a planted value differs.</li>
     <li>Hosted models are not deterministic at temperature 0, so hosted numbers vary between runs; base and tuned are
       compared on the same server.</li>
+    <li id="limit-undated" hidden></li>
     <li>English only so far.</li>
   </ul>
 </section>
@@ -676,8 +692,9 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
 <section id="platforms">
   <h2>Platforms used</h2>
   <div class="table-wrap"><table id="platforms-table"></table></div>
-  <p class="caption">OpenRouter amounts are the cost OpenRouter recorded on each reply; Nebius amounts are recorded
-    tokens times list price, before the 21 percent VAT Nebius adds. Neither is read from an invoice.</p>
+  <p class="caption" id="platforms-caption">OpenRouter amounts for the eval are the cost OpenRouter recorded on each reply; data generation
+    amounts are recorded tokens times list price, before the 21 percent VAT Nebius adds. Neither is read from an
+    invoice.</p>
 </section>
 
 <footer class="page">

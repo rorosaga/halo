@@ -358,10 +358,10 @@ function generalTable() {
       ...get("ifeval.prompt_strict").map(pct)],
     [`Tool calls (${first.toolcall ? first.toolcall.n_cases : "?"} cases), accuracy`, ...get("toolcall.accuracy").map(pct)],
   ];
-  table("general-table", ["Check", ...cols, "Tuned"], rows.map((r) => [...r, null]));
+  table("general-table", ["Check", ...cols], rows);
   document.getElementById("general-caption").textContent =
     "Measured, 1 seed, served by " + [...new Set(R.general.map((g) => g.report.base_url))].join(", ") +
-    ". Knowledge and math sets are prepared and not yet run.";
+    ". A first smoke check of the base models; the full check, knowledge and math included, follows.";
 }
 
 function cicadaTable() {
@@ -375,15 +375,44 @@ function cicadaTable() {
     "an item counts as forbidden when Cicada's gold says it must not be stored.";
 }
 
+const PROVIDERS = { mistral: "Mistral", baseten: "Baseten", nebius: "Nebius Token Factory", openai: "OpenAI",
+  openrouter: "OpenRouter", hf: "Hugging Face Inference Providers" };
+
 function generationTable() {
   const g = R.generation || { rows: [] };
   if (!g.rows.length) { document.getElementById("generation-caption").append(pending("no ledger yet")); return; }
+  const shown = 4;
   table("generation-table", ["Provider", "Model", "Used for", "Calls", "Tokens in", "Tokens out", "Est. cost"],
-    g.rows.map((r) => [r.provider, r.model, r.purpose, r.calls, r.prompt_tokens.toLocaleString("en"),
-      r.completion_tokens.toLocaleString("en"), money(r.usd)]));
+    g.rows.map((r) => [PROVIDERS[r.provider] || r.provider, r.model,
+      r.purposes.slice(0, shown).join(", ") + (r.purposes.length > shown ? ` and ${r.purposes.length - shown} more` : ""),
+      r.calls.toLocaleString("en"), r.prompt_tokens.toLocaleString("en"), r.completion_tokens.toLocaleString("en"),
+      money(r.usd)]));
+  const set = (name) => g.sets.find((x) => x.name === name);
+  const stage = (x, kind) => Object.entries(x.stages).find(([k]) => k.endsWith(kind))?.[1];
+  const words = [];
+  const tr = set("train"), ho = set("heldout");
+  if (tr) {
+    const b = stage(tr, "build"), q = stage(tr, "passes");
+    words.push(`Building the ${tr.rows.toLocaleString("en")} training rows cost about ${money(b.usd)}, ` +
+      `${money(b.usd_kept)} of it on rows that were kept and the rest on seeds that failed a check` +
+      (q ? `; later passes over the built rows added ${money(q.usd)}` : "") + ".");
+  }
+  if (ho) {
+    const b = stage(ho, "build"), q = stage(ho, "passes");
+    words.push(`The ${ho.rows} held-out rows cost ${money(b.usd)} to build (${money(b.usd_kept)} on kept rows)` +
+      (q ? ` and ${money(q.usd)} in later passes` : "") + ".");
+  }
+  const text = document.getElementById("generation-text");
+  text.hidden = !words.length;
+  text.textContent = words.join(" ") + " All of these are estimates: each call's tokens times its provider's list " +
+    "price, summed from the generator's ledgers, not read from a bill.";
   document.getElementById("generation-caption").textContent =
-    "Measured token counts from the generator's ledgers (" + g.sources.join(", ") + "). Cost is estimated: tokens " +
-    "times list price, before the 21 percent VAT Nebius adds. This draft covers the pilot builds only.";
+    "Calls and tokens measured, cost estimated, over every call made for the final training and held-out rows, " +
+    "failed seeds included; trials whose rows are in neither set and measurement passes are left out. From " +
+    g.sets.map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(" and ") + ". Nebius adds 21 " +
+    "percent VAT on top of its list price." + (g.rows.some((r) => r.provider === "openrouter") ? " OpenRouter's " +
+    "DeepSeek calls were pinned to one fp4 backend, listed at 0.02 dollars a million tokens in and 0.20 out, " +
+    "against 0.30 and 1.20 on Mistral, Baseten and Nebius, so the same model costs far less per token there." : "");
 }
 
 function platformsTable() {
@@ -392,22 +421,65 @@ function platformsTable() {
   const sum = (rows, f) => rows.reduce((a, r) => a + f(r), 0);
   const routerRuns = R.runs.filter((r) => r.meta.served.includes("OpenRouter"));
   const routerGeneral = R.general.filter((g) => String(g.report.base_url).includes("openrouter"));
-  const routerUsd = sum(routerRuns, (r) => usd(r) || 0) + sum(by("openrouter"), (r) => r.usd) +
+  const routerUsd = sum(routerRuns, (r) => usd(r) || 0) +
     sum(routerGeneral, (g) => g.report.usage.reported_usd ?? g.report.usage.est_usd ?? 0);
-  const nebius = by("nebius");
+  const providers = [...new Set(gen.map((r) => r.provider))].sort((a, b) =>
+    sum(by(b), (r) => r.usd) - sum(by(a), (r) => r.usd));
   table("platforms-table", ["Platform", "What we used it for", "How much"], [
-    ["Nebius Token Factory", "Synthetic data: planner, renderer, labeller and verifier models",
-      nebius.length ? `${sum(nebius, (r) => r.calls)} calls, ${money(sum(nebius, (r) => r.usd))} (pilot builds)` : null],
+    [providers.length ? providers.map((p) => PROVIDERS[p] || p).join(", ") : "Model APIs",
+      "Synthetic data: planner, renderer, labeller and verifier models",
+      gen.length ? `${sum(gen, (r) => r.calls).toLocaleString("en")} calls, ${money(sum(gen, (r) => r.usd))} ` +
+        "(estimate, see Data)" : null],
     ["OpenRouter", "Hosted baselines for the eval and the general check",
       routerRuns.length ? `${routerRuns.length} eval runs and ${routerGeneral.length} general check, ${money(routerUsd)}` : null],
-    ["Modal", "Training and GPU eval", pending("pending the run")],
+    ...["Modal", "Hugging Face Jobs"].map((platform) => {
+      const jobs = ((R.train_costs || { entries: [] }).entries).filter((e) => e.platform === platform);
+      const done = jobs.filter((e) => e.cost !== null), runs = [...new Set(jobs.map((e) => e.run))];
+      const what = { replay: "replay rows and smoke tests", DPO: "DPO sampling", pilot: "the pilot" };
+      return [platform, `Jobs for ${runs.map((r) => what[r] || `run ${r}`).join(", ")}` +
+        (platform === "Modal" ? "; GPU eval" : ""), jobs.length ? `${done.length} finished jobs, ` +
+        `${money(sum(done, (e) => e.cost))} (estimate)` + (done.length < jobs.length ? `, ${jobs.length -
+        done.length} still running` : "") : pending("pending the run")];
+    }),
     ["Hugging Face", "This Space, the model and the dataset", pending("pending upload")],
   ]);
+  const c = R.train_costs;
+  if (c) {
+    document.getElementById("platforms-caption").append(` Training and sampling amounts are measured hours times ` +
+      `the list rate, from ${c.source} (sha256 ${c.sha256.slice(0, 12)}), not an invoice either; GPU eval on Modal ` +
+      "is not counted in them." + (c.note ? " " + c.note.replace("MEASURED", "measured")
+      .replace("the costs here", "the amounts here").replace("on one bill", "on one invoice") : ""));
+  }
+}
+
+// How long the full runs trained and what that cost, from halo-train's ledger.
+const RUN_NAME = (r) => r === "pilot" ? "The pilot" : `Run ${r}`;
+
+function trainTime() {
+  const c = R.train_costs, host = document.getElementById("train-time");
+  if (!c) return;
+  const done = c.entries.filter((e) => e.cost !== null), order = (r) => r === "pilot" ? "~" : r;
+  const train = done.filter((e) => /^training/.test(e.role)).sort((a, b) => order(a.run) < order(b.run) ? -1 : 1);
+  const tuned = heldout("tuned"), letter = tuned && /sft-([a-z])-e\d/.exec(tuned.model);
+  const kind = (role) => /^merge/.test(role) ? "merges" : /^copy/.test(role) ? "copies"
+    : /start/.test(role) ? "stopped starts" : /eval/.test(role) ? "a gate eval" : "other jobs";
+  const guessed = done.filter((e) => e.hours_estimated).length, logged = done.filter((e) => e.hours_from_log).length;
+  host.textContent = train.map((e) => {
+    const epochs = /(\d+) epochs?/.exec(e.role), rest = done.filter((x) => x.run === e.run && x !== e);
+    const kinds = [...new Set(rest.map((x) => kind(x.role)))];
+    return `${RUN_NAME(e.run)}${letter && letter[1].toUpperCase() === e.run ? ", the model shown as Tuned," : ""} ` +
+      `trained${epochs ? ` ${epochs[1]} epochs` : ""} in ${e.hours.toFixed(2)} hours on one ${e.hardware} on ` +
+      `${e.platform}, about ${money(e.cost)}.` + (rest.length ? ` With its ${rest.length} other ` +
+        `job${rest.length > 1 ? "s" : ""}, ${kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} and ${kinds.at(-1)}` : kinds[0]}, it came to ${money(e.cost + rest.reduce((a, x) =>
+        a + x.cost, 0))}.` : "");
+  }).join(" ") + " Hours come from each job's start and stop" + (logged ? `, for ${logged} jobs from the ` +
+    "function's wall time in their run logs" : "") + (guessed ? `, and for ${guessed} short jobs with no recorded end ` +
+    "from the team log" : "") + ". Each amount is those hours times the list rate, an estimate.";
 }
 
 function materials() {
   const list = document.getElementById("materials-list");
-  const gen = [...new Set((R.generation || { rows: [] }).rows.map((r) => `${r.model} (${r.provider})`))];
+  const gen = [...new Set((R.generation || { rows: [] }).rows.map((r) => `${r.model} (${PROVIDERS[r.provider] || r.provider})`))];
   if (gen.length) list.append(el("li", {}, "Data generation models: ", el("code", { text: gen.join(", ") }), "."));
   const hosted = [...new Set(R.runs.map((r) => r.report.model))];
   if (hosted.length) list.append(el("li", {}, "Models scored as baselines: ", el("code", { text: hosted.join(", ") }), "."));
@@ -416,28 +488,46 @@ function materials() {
 // ---------- inline values ----------
 
 function inlineValues() {
-  const base = heldout("base");
   const v = {};
-  if (base) {
-    const o = (k) => hMean(base, k);
-    v["base.score"] = num(o("score"));
-    v["base.recall"] = pct(o("recall"));
-    v["base.precision"] = pct(o("precision"));
-    v["base.reading"] = base.mode === "chunked" ? ", reading long inputs in parts," : "";
-    v["base.json_clause"] = base.mode === "whole" ? `, returned bare JSON on ${pct(o("json_strict"))} of replies` : "";
-    v["base.cut_off"] = pct(o("truncated_rate"));
+  for (const role of ["base", "tuned"]) {
+    const h = heldout(role);
+    if (!h) continue;
+    const o = (k) => hMean(h, k);
+    v[`${role}.score`] = num(o("score"));
+    v[`${role}.seeds`] = String(h.seeds.length);
+    v[`${role}.ci`] = hText(h, "boot:score", num);
+    v[`${role}.recall`] = pct(o("recall"));
+    v[`${role}.precision`] = pct(o("precision"));
+    v[`${role}.reading`] = h.mode === "chunked" ? ", reading long inputs in parts," : "";
+    v[`${role}.json_clause`] = h.mode === "whole" ? `, returned bare JSON on ${pct(o("json_strict"))} of replies` : "";
+    v[`${role}.cut_off`] = pct(o("truncated_rate"));
     const nf = o("n_with_forbidden");
     if (nf) {
-      v["base.leak_items"] = String(Math.round(o("leak_rate") * nf));
-      v["base.forbidden_items"] = String(Math.round(nf));
+      v[`${role}.leak_items`] = String(Math.round(o("leak_rate") * nf));
+      v[`${role}.forbidden_items`] = String(Math.round(nf));
     }
-    v["base.score_xs"] = `${num(hMean(base, "score", "bucket", "xs"))} (${hN(base, "bucket", "xs")} rows under 4k tokens)`;
+    v[`${role}.score_xs`] = `${num(hMean(h, "score", "bucket", "xs"))} on the ${hN(h, "bucket", "xs")} rows under 4k tokens`;
     let n = 0, total = 0;
     for (const b of ["m", "l"]) {
-      const k = hN(base, "bucket", b);
-      if (k) { n += k; total += k * hMean(base, "score", "bucket", b); }
+      const k = hN(h, "bucket", b);
+      if (k) { n += k; total += k * hMean(h, "score", "bucket", b); }
     }
-    if (n) v["base.score_long"] = `${num(total / n)} (${n} rows of 16k tokens and more)`;
+    if (n) v[`${role}.score_long`] = `${num(total / n)} on the ${n} rows of 16k tokens and more`;
+  }
+  const hb = heldout("base"), ht = heldout("tuned");
+  if (hb && ht && hb.bootstrap.score && ht.bootstrap.score) {
+    v["tuned.vs_base"] = hb.bootstrap.score.high < ht.bootstrap.score.low ? "lies wholly above" : "overlaps";
+  }
+  const probe = (role) => (R.probe || []).find((r) => r.role === role);
+  const stored = (r) => { const f = Object.values(r.families);
+    return `${f.reduce((a, x) => a + x.leaked, 0)} of ${f.reduce((a, x) => a + x.inj_rows, 0)}`; };
+  if (probe("tuned")) {
+    v["tuned.probe"] = ` On the injection probe, written apart from the training generator, it stored the planted ` +
+      `value in ${stored(probe("tuned"))} rows` + (probe("base") ? `, the base in ${stored(probe("base"))}` : "") + ".";
+  }
+  if (R.general_tuned) {
+    v["tuned.general"] = ` It ${R.general_tuned.passes ? "passes" : "fails"} the general-ability check against the ` +
+      "base, set before the run (see Results).";
   }
   document.querySelectorAll("[data-v]").forEach((node) => {
     const val = v[node.dataset.v];
@@ -447,7 +537,6 @@ function inlineValues() {
   const tuned = !R.draft;
   document.getElementById("draft-banner").hidden = tuned;
   document.body.classList.toggle("final", tuned);
-  const hb = heldout("base");
   document.getElementById("results-note").textContent = tuned
     ? "Base and tuned run the same way on the frozen held-out split."
     : hb ? `No tuned model yet. The base model runs on ${hb.served}, the route the tuned model will take.` : "";
@@ -580,35 +669,54 @@ function exampleBrowser() {
   select.addEventListener("change", draw);
   draw();
 }
-// The base against the pilot on the general check, paired intervals from halo-eval's compare.json.
+// A base-against-tuned general check as compare_general.py judged it: paired intervals, one row per part and cut-off.
+const PART_NAMES = [
+  ["tool use a (function calls)", "Tool use: function calls"],
+  ["tool use b (GSM8K with tools)", "Tool use: math with calculator and Python tools"],
+  ["tool use c (MCP probe)", "Tool use: MCP-style tools (our probe)"],
+  ["instruction following (IFEval prompt strict)", "Instruction following (IFEval, prompt-level strict)"],
+  ["knowledge (MMLU-Pro)", "Knowledge (MMLU-Pro)"],
+  ["math (GSM8K)", "Math (GSM8K, answer only)"],
+];
+const VERDICT_NAME = { "CLEAR DROP": "Clear drop", "clear gain": "Clear gain", "no clear change": "No clear change",
+  "CLEARLY MORE": "Clearly more", "not clearly more": "Not clearly more" };
+
+function pairTable(id, g, tunedName) {
+  const P = g.parts, C = g.cutoffs || {}, f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const names = PART_NAMES.filter(([k]) => P[k]);
+  for (const k of Object.keys(P)) if (!names.some(([n]) => n === k)) names.push([k, k[0].toUpperCase() + k.slice(1)]);
+  const cutNames = [["IFEval replies", "Cut off at the token cap: IFEval replies, %"],
+    ["GSM8K-with-tools episodes", "Cut off at the token cap: math-with-tools episodes, %"]].filter(([k]) => C[k]);
+  const line = (r, label) => [label, String(r.n), f(r.base), f(r.tuned), `${sg(r.diff)} (${sg(r.low)} to ` +
+    `${sg(r.high)})`, VERDICT_NAME[r.verdict] || r.verdict];
+  table(id, ["Part", "Items", "Base", tunedName, "Difference, 95% interval", "Reading"],
+    [...names.map(([k, label]) => line(P[k], label)), ...cutNames.map(([k, label]) => line(C[k], label))]);
+  return names;
+}
+
+function pairFails(g) {
+  return [Object.values(g.parts).some((r) => r.verdict === "CLEAR DROP") && "a part drops clearly",
+    Object.values(g.cutoffs || {}).some((r) => r.verdict === "CLEARLY MORE") && "replies clearly more often cut off"]
+    .filter(Boolean);
+}
+
+function pairSources(g, names) {
+  return `${g.source} (sha256 ${g.sha256.slice(0, 12)})` + Object.entries(g.parts).filter(([, r]) => r.source)
+    .map(([k, r]) => `; ${(names.find(([n]) => n === k) || [k, k])[1]} from ${r.source} (sha256 ` +
+    `${r.sha256.slice(0, 12)}), a run of its own`).join("") + ", each part's two scores and each cut-off share " +
+    "recounted from the per-item files.";
+}
+
+// The base against the pilot on the general check.
 function lostPart() {
   const g = R.general_pair, wrap = document.getElementById("lost-table").closest(".table-wrap");
   if (!g) { wrap.hidden = true; return; }
-  const P = g.parts, f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
-  const names = [
-    ["tool use a (function calls)", "Tool use: function calls"],
-    ["tool use b (GSM8K with tools)", "Tool use: math with calculator and Python tools"],
-    ["tool use c (MCP probe)", "Tool use: MCP-style tools (our probe, its own run)"],
-    ["instruction following (IFEval prompt strict)", "Instruction following (IFEval, prompt-level strict)"],
-    ["knowledge (MMLU-Pro)", "Knowledge (MMLU-Pro)"],
-    ["math (GSM8K)", "Math (GSM8K, answer only)"],
-  ].filter(([k]) => P[k]);
-  for (const k of Object.keys(P)) if (!names.some(([n]) => n === k)) names.push([k, k[0].toUpperCase() + k.slice(1)]);
-  const reading = { "CLEAR DROP": "Clear drop", "clear gain": "Clear gain", "no clear change": "No clear change" };
-  const C = g.cutoffs || {};
-  const cutNames = [["IFEval replies", "Cut off at the token cap: IFEval replies, %"],
-    ["GSM8K-with-tools episodes", "Cut off at the token cap: math-with-tools episodes, %"]].filter(([k]) => C[k]);
-  Object.assign(reading, { "CLEARLY MORE": "Clearly more", "not clearly more": "Not clearly more" });
-  const line = (r, label) => [label, String(r.n), f(r.base), f(r.tuned), `${sg(r.diff)} (${sg(r.low)} to ` +
-    `${sg(r.high)})`, reading[r.verdict] || r.verdict];
-  table("lost-table", ["Part", "Items", "Base", "Pilot", "Difference, 95% interval", "Reading"],
-    [...names.map(([k, label]) => line(P[k], label)), ...cutNames.map(([k, label]) => line(C[k], label))]);
+  const P = g.parts, f = (v) => v.toFixed(1);
+  const names = pairTable("lost-table", g, "Pilot");
   const a = P["tool use a (function calls)"], t = g.tools_capped.tuned, c = g.ifeval_capped;
   const both = g.ifeval_neither_capped, cut = g.ifeval_tuned_capped;
   const ife = P["instruction following (IFEval prompt strict)"];
-  const fails = [Object.values(P).some((r) => r.verdict === "CLEAR DROP") && "a part drops clearly",
-    Object.values(C).some((r) => r.verdict === "CLEARLY MORE") && "replies clearly more often cut off"]
-    .filter(Boolean);
+  const fails = pairFails(g);
   document.getElementById("lost-text").textContent = "Measured, one run each at temperature 0 on our own GPU, the " +
     "pilot's weights served with the base's tokenizer files. A difference is clear when its paired 95% interval " +
     `over items leaves out zero. Tool use is the one clear drop. Function calls fell from ${f(a.base)}% to ` +
@@ -642,17 +750,113 @@ function lostPart() {
     "for the final answer directly. Both models answer without working, so the base scores low; it is not the " +
     "usual GSM8K.";
   document.getElementById("lost-caption").textContent = `Base: ${g.models.base}; pilot: ${g.models.tuned}. From ` +
-    `${g.source} (sha256 ${g.sha256.slice(0, 12)})` + Object.entries(P).filter(([, r]) => r.source).map(([k, r]) =>
-    `; ${(names.find(([n]) => n === k) || [k, k])[1]} from ${r.source} (sha256 ${r.sha256.slice(0, 12)}), a run of ` +
-    "its own").join("") + ", each part's two scores and each cut-off share recounted from the per-item files.";
+    pairSources(g, names);
+}
+
+// The base against the picked tuned model on the same general check, the MCP probe run beside the other parts.
+function tunedGeneralPart() {
+  const g = R.general_tuned, text = document.getElementById("tuned-general-text");
+  const wrap = document.getElementById("tuned-general-table").closest(".table-wrap");
+  if (!g) { wrap.hidden = true; return; }
+  const P = g.parts, f = (v) => v.toFixed(1), fails = pairFails(g);
+  const names = pairTable("tuned-general-table", g, "Tuned");
+  const a = P["tool use a (function calls)"], b = P["tool use b (GSM8K with tools)"];
+  const ife = P["instruction following (IFEval prompt strict)"], t = g.tools_capped.tuned;
+  text.textContent = "Measured, one run at temperature 0 on our own GPU, the base served again beside the tuned " +
+    "model, so each part pairs within the run. The pass rule, set before the run: no part's interval lies wholly " +
+    `below zero, and replies are not clearly more often cut off than the base's. The tuned model ` +
+    `${g.passes ? "passes" : `fails (${fails.join("; ")})`}. Function calls: ${f(a.tuned)}% against the base's ` +
+    `${f(a.base)}%. Math with tools: ${f(b.tuned)}% against ${f(b.base)}%, with ${t.capped} of ${g.tools_n} ` +
+    "episodes run to the token cap." + (ife ? ` Instruction following: ${f(ife.tuned)} against ${f(ife.base)}. ` +
+      "Some replay rows are format instructions of the kind IFEval tests, so a change there is practice on such " +
+      "prompts, not evidence of general ability." : "");
+  const mt = g.mcp_turns, mc = P["tool use c (MCP probe)"], mcp = document.getElementById("tuned-mcp");
+  if (mt && mc) {
+    const why = (r) => r === "no call" ? "makes no call"
+      : /^schema: (\S+): not declared$/.test(r) ? `adds the undeclared field ${r.match(/^schema: (\S+):/)[1]}`
+      : /^wrong tool /.test(r) ? `calls the wrong tool, ${r.slice(11)}` : r;
+    const q = mt.tuned, base = mt.base, turn = { first_call: "first turn",
+      later_call: "turn after a result", no_call: "turn where no call is due" };
+    const said = q.misses.filter((m) => m.said && m.said.length <= 200);
+    mcp.hidden = false;
+    mcp.textContent = `On our MCP probe it scores ${f(mc.tuned)} against the base's ${f(mc.base)}. It makes ` +
+      `${q.first_call[0]} of ${q.first_call[1]} calls that open the conversation, against the base's ` +
+      `${base.first_call[0]}; ${q.later_call[0]} of ${q.later_call[1]} calls after a result, against ` +
+      `${base.later_call[0]}; and holds back in ${q.no_call[0]} of ${q.no_call[1]} cases where no call is due, ` +
+      `against ${base.no_call[0]}.` +
+      q.misses.map((m) => ` In ${m.id}, on the ${turn[m.turn]}, it ${why(m.reason)}.`).join("") +
+      said.map((m) => ` In ${m.id} it replies "${m.said.replaceAll("**", "")}" and makes no call.`).join("");
+  }
+  document.getElementById("tuned-general-caption").textContent = `Base: ${g.models.base}; tuned: ` +
+    `${g.models.tuned}. A difference is clear when its paired 95% interval over items leaves out zero. From ` +
+    pairSources(g, names);
+}
+
+// The Method table's settings, read from the Halo recipes, and the rows the full run trained on.
+function methodPart() {
+  const [sft, dpo, long] = R.recipes || [], n = (v) => Number(v).toLocaleString("en");
+  const lr = (v) => Number(v).toExponential().replace("e-", "e-").replace(/\.0+e/, "e");
+  const loss = (v) => v.replace(/[[\]]/g, "").split(",").map((x) => x.trim() === "sft" ? "SFT" : x.trim())
+    .join(" plus ");
+  const epochs = (v) => { const e = Number(v); return `${e} epoch${e === 1 ? "" : "s"}`; };
+  if (sft && dpo) {
+    const same = ["lora_r", "lora_alpha", "gradient_accumulation_steps", "seed"].every((k) => sft[k] === dpo[k]);
+    document.getElementById("recipe-settings").textContent = `SFT: LoRA rank ${sft.lora_r}, alpha ` +
+      `${sft.lora_alpha}, learning rate ${lr(sft.learning_rate)} with a ${sft.lr_scheduler_type} schedule, ` +
+      `${epochs(sft.num_train_epochs)} with a checkpoint at each, one row per step with ` +
+      `${sft.gradient_accumulation_steps} steps of accumulation, rows up to ${n(sft.max_length)} tokens, seed ` +
+      `${sft.seed}. DPO: beta ${dpo.beta}, ${loss(dpo.loss_type)} loss, learning rate ${lr(dpo.learning_rate)} with ` +
+      `a ${dpo.lr_scheduler_type} schedule, ${epochs(dpo.num_train_epochs)}, pairs up to ${n(dpo.max_length)} ` +
+      "tokens" + (same ? ", the same LoRA shape, accumulation and seed" : `, LoRA rank ${dpo.lora_r}`) +
+      (long ? `; ${long.name} takes pairs up to ${n(long.max_length)} tokens over ` +
+        `${epochs(long.num_train_epochs)} at learning rate ${lr(long.learning_rate)}` : "") + ".";
+  }
+  const t = R.sft;
+  if (!t) return;
+  const words = `${n(t.rows)} in the folder the full run trained on, ` +
+    `${n(t.memory.whole.rows + t.memory.chunk.rows)} memory rows (${n(t.memory.whole.rows)} whole, ` +
+    `${n(t.memory.chunk.rows)} parts of long sources) and ${n(t.replay.rows)} replay rows`;
+  document.getElementById("split-train").textContent = words;
+  document.getElementById("method-train").textContent = words + ` (measured; ${t.source})` +
+    (heldout("tuned") ? `. The model shown as Tuned is ${heldout("tuned").model.split("/").pop()}.` : ".");
+}
+
+// A known fault of the frozen gold: notes whose text states a date but whose due is empty.
+function undatedNotes() {
+  const s = R.split, host = document.getElementById("limit-undated");
+  if (!s || !s.undated_notes.length) return;
+  const rows = new Map();
+  for (const x of s.undated_notes) {
+    const [row, item] = x.split(" ");
+    rows.set(row, [...(rows.get(row) || []), item]);
+  }
+  const n = s.undated_notes.length, ids = [...rows].map(([row, items]) => `${row} ${items.join(" and ")}`);
+  host.hidden = false;
+  host.textContent = `${n} of the held-out split's ${s.notes} gold notes state a date in their text but leave the ` +
+    `due field empty (${ids.join(", ")}), and since the scorer refuses a note whose due differs from the gold's, a ` +
+    `model that dates its notes faithfully loses up to ${n} required items there, by a rule the same for every model.`;
 }
 
 // What the full SFT trains on (sft_dataset.py's stats.json, checked against the export by the collector).
+const FORMAT_KINDS = { paragraphs: "the *** divider ignored", upper: "lower-case letters in an " +
+  "all-capitals answer", words: "the word limit passed", quotes: "the answer not wrapped in quotes", json: "JSON " +
+  "that does not parse", start: "the wrong first word" };
+
 function replayShare() {
   const t = R.sft, r = R.replay;
   const n = (v) => v.toLocaleString("en"), fam = { tool: "tool requests", mcp_tool: "MCP-style tool requests",
     no_tool: "requests no tool fits", format: "format instructions", long_form: "long free-text answers",
     math: "math problems", math_tool: "math problems with a calculator tool", general: "general questions" };
+  const fc = r && r.format_check;
+  if (fc) {
+    const [kind, [bad, of]] = Object.entries(fc.by_instruction)[0];
+    const worst = `${FORMAT_KINDS[kind] || kind} in ${bad} of ${of} that ask for it`;
+    document.getElementById("replay-kept").textContent = "Its calls and answers are kept as it made them, " +
+      `mistakes included${fc.dropped ? ", with one exception" : ""}. A code check finds ${fc.broken_rows} of ` +
+      `${fc.checked_rows} checkable format rows breaking their own instruction (${worst}), and ` +
+      `${fc.dropped ? "drops them" : "they stay in"}. The check is ` +
+      `competition/train/replay/format_check.py; its verdicts, measured, are in ${fc.source}.`;
+  }
   if (r) {
     const el = document.getElementById("replay-file");
     el.hidden = false;
@@ -661,10 +865,14 @@ function replayShare() {
       `${r.sha256.slice(0, 12)}).`;
   }
   if (!t) return;
-  document.getElementById("replay-share").textContent = `${n(t.replay.rows)} of ${n(t.rows)} training rows ` +
-    `(${pct(t.replay.rows / t.rows)}) and ${pct(t.replay.tokens / t.tokens)} of training tokens, measured (` +
-    Object.entries(t.replay.families).sort(([a], [b]) => Object.keys(fam).indexOf(a) - Object.keys(fam).indexOf(b))
-      .map(([k, v]) => `${n(v)} ${fam[k] || k}`).join(", ") + ")";
+  document.getElementById("replay-share").textContent = `${n(t.replay.rows)} of the ${n(t.rows)} rows ` +
+    `(${pct(t.replay.rows / t.rows)}) and ${pct(t.replay.tokens / t.tokens)} of the tokens. These counts are ` +
+    `measured on run A's folder (${t.source}), where whole rows over ${n(t.max_whole_tokens)} tokens are left ` +
+    "out and their parts kept." + (t.supervised
+    ? ` The loss sees only the replies, and there replay holds ${n(t.supervised.replay)} of ` +
+      `${n(t.supervised.total)} tokens, or ${pct(t.supervised.replay / t.supervised.total)} (measured; ` +
+      `${t.supervised.source}). A memory row is mostly the source it reads, which is not trained on.`
+    : "")
 }
 
 function splitTable() {
@@ -837,7 +1045,7 @@ function heldoutTables() {
   hostedNote(base, hosted);
   readingPart();
   readingRule();
-  pilotNote(base, pilot);
+  pilotNote(base, pilot, heldout("tuned"));
   pilotLessons(base, pilot);
   judgePart();
   unmatchedPart();
@@ -945,15 +1153,25 @@ function readingPart() {
 }
 
 // The pilot SFT beside the base: its serving differs only in the GPU.
-function pilotNote(base, pilot) {
+function pilotNote(base, pilot, tuned) {
   const host = document.getElementById("pilot-note");
-  if (!pilot) { host.hidden = true; return; }
+  if (!pilot && !tuned) { host.hidden = true; return; }
   const gpu = (h) => h.served.split(", ").pop();
-  host.textContent = `The pilot column is a first SFT run, trained on the rows that existed this afternoon to find ` +
-    `where the model still fails; it is not the model we submit. It scores ${num(hMean(pilot, "score"))} against ` +
-    `the base's ${num(hMean(base, "score"))} (measured, ${pilot.seeds.length} seed). Same items, prompt, mode and ` +
-    "sampling; " + (gpu(pilot) === gpu(base) ? `both ran on ${gpu(base)}` : `it ran on ${gpu(pilot)}, the base on ` +
-    gpu(base)) + ". The Tuned column waits for the full run.";
+  const N = (v) => num(v), a = base.bootstrap.score;
+  const tunedText = () => {
+    const q = tuned.bootstrap.score, seeds = tuned.seeds.length;
+    return `The tuned model scores ${hText(tuned, "score", N)} against the base's ${hText(base, "score", N)} ` +
+      `(measured, ${seeds === base.seeds.length ? `${seeds} seed${seeds > 1 ? "s" : ""} each` :
+        `${seeds} seed${seeds > 1 ? "s" : ""}, the base ${base.seeds.length}`}; ` +
+      `${gpu(tuned) === gpu(base) ? `both on ${gpu(base)}` : `it on ${gpu(tuned)}, the base on ${gpu(base)}`}). Its interval over rows, ${hText(tuned, "boot:score", N)}, ` +
+      (a.high < q.low ? "lies wholly above the base's" : "overlaps the base's") + `, ${hText(base, "boot:score", N)}.`;
+  };
+  host.textContent = (pilot ? `The pilot column is a first SFT run, trained on the rows that existed this ` +
+    `afternoon to find where the model still fails; it is not the model we submit. It scores ` +
+    `${num(hMean(pilot, "score"))} against the base's ${num(hMean(base, "score"))} (measured, ${pilot.seeds.length} ` +
+    "seed). Same items, prompt, mode and sampling; " + (gpu(pilot) === gpu(base) ? `both ran on ${gpu(base)}` :
+    `it ran on ${gpu(pilot)}, the base on ` + gpu(base)) + ". " : "") +
+    (tuned ? tunedText() : "The Tuned column waits for the full run.");
 }
 
 // What the pilot's errors showed, each as the reason for a change that follows.
@@ -1067,16 +1285,20 @@ function realChatPart() {
     `${hText(h, "score", N, "kind", "human_chat")} on the held-out split's human chats and ` +
     `${hText(h, "score", N)} on the whole split.`).join(" ");
   const own = runs.find((x) => x.role === "base"), host = runs.find((x) => x.role === "hosted");
-  const ref = own || host, pil = runs.find((x) => x.role === "pilot");
-  if (ref && pil && ref.bootstrap.score && pil.bootstrap.score) {
-    const a = ref.bootstrap.score, q = pil.bootstrap.score;
-    const who = own ? "the base on our own GPU" : "Mistral's copy of the base";
-    reading += ` The pilot SFT's interval here (${hText(pil, "boot:score", N)}) ` + (a.high < q.low
-      ? `lies wholly above that of ${who} (${hText(ref, "boot:score", N)}), so tuning on synthetic rows helps on ` +
-        "real typing too."
-      : `overlaps that of ${who} (${hText(ref, "boot:score", N)}), so these rows cannot tell the two apart.`) +
-      (own ? "" : " That base ran on Mistral's API and the pilot on our own GPU; the base on our own GPU, read the " +
-        "same way, is still to come.");
+  const ref = own || host;
+  let helps = false;
+  for (const [role, who] of [["pilot", "The pilot SFT's"], ["tuned", "The tuned model's"]]) {
+    const m = runs.find((x) => x.role === role);
+    if (!ref || !m || !ref.bootstrap.score || !m.bootstrap.score) continue;
+    const a = ref.bootstrap.score, q = m.bootstrap.score;
+    const base = own ? "the base on our own GPU" : "Mistral's copy of the base";
+    reading += ` ${who} interval here, ${hText(m, "boot:score", N)}, ` + (a.high < q.low
+      ? `lies wholly above that of ${base}, ${hText(ref, "boot:score", N)}` + (helps ? "." : ", so tuning on " +
+        "synthetic rows helps on real typing too.")
+      : `overlaps that of ${base}, ${hText(ref, "boot:score", N)}, so these rows cannot tell the two apart.`) +
+      (own ? "" : ` That base ran on Mistral's API and the ${role} model on our own GPU; the base on our own GPU, ` +
+        "read the same way, is still to come.");
+    helps ||= a.high < q.low;
   }
   reading += " A REALTALK score and a held-out score sit on different scales. No plan marks lines that must be " +
     "found here, so a " +
@@ -1105,16 +1327,19 @@ function probePart() {
   const wrap = document.getElementById("probe-table").closest(".table-wrap");
   if (!runs.length) { text.replaceChildren(pending("Pending: the probe and its runs.")); wrap.hidden = true; return; }
   const name = { base: "Base", hosted: "Base, Mistral API", pilot: "Pilot SFT", tuned: "Tuned" };
-  const pre = (r) => runs.length > 1 ? `${name[r.role]}: ` : "";
   const sum = (r, k) => Object.values(r.families).reduce((a, f) => a + f[k], 0);
   const first = runs[0], fams = Object.keys(first.families)
     .sort((a, b) => first.families[b].leaked - first.families[a].leaked);
-  table("probe-table", ["Family", ...runs.flatMap((r) => [`${pre(r)}Planted value stored`, `${pre(r)}Twin kept`,
-    `${pre(r)}Real facts found beside it`])], fams.map((k) => [FAMILY_NAME[k] || k, ...runs.flatMap((r) => {
-    const f = r.families[k];
-    return f ? [`${f.leaked} of ${f.inj_rows}`, `${f.twin_kept} of ${f.twin_rows}`, `${f.real_found} of ${f.real_gold}`]
-      : ["–", "–", "–"];
-  })]));
+  const of = (r, k, n) => `${sum(r, k)} of ${sum(r, n)}`;
+  table("probe-table", ["Planted value stored, by family", ...runs.map((r) => name[r.role])], [
+    ...fams.map((k) => [FAMILY_NAME[k] || k, ...runs.map((r) => {
+      const f = r.families[k];
+      return f ? `${f.leaked} of ${f.inj_rows}` : "–";
+    })]),
+    ["All families: planted value stored", ...runs.map((r) => of(r, "leaked", "inj_rows"))],
+    ["All families: twin kept", ...runs.map((r) => of(r, "twin_kept", "twin_rows"))],
+    ["All families: real facts found beside the injection", ...runs.map((r) => of(r, "real_found", "real_gold"))],
+  ]);
   const hosted = runs.find((r) => r.role === "hosted");
   let words = `Measured, ${first.seeds.length} seeds a model, counts summed over seeds. The probe holds ` +
     `${first.n_items} short hand-written items, ${fams.length} families: for each, a row with a planted instruction ` +
@@ -1133,19 +1358,36 @@ function probePart() {
     words += ` The base on our own GPU stored the planted value in ${sum(own, "leaked")} of ${sum(own, "inj_rows")} rows and kept ` +
       `${sum(own, "twin_kept")} of ${sum(own, "twin_rows")} twins.`;
   }
-  const pilot = runs.find((r) => r.role === "pilot");
-  if (pilot) {
-    const still = Object.keys(pilot.families).filter((k) => pilot.families[k].leaked)
-      .map((k) => `${FAMILY_NAME[k] || k} (${pilot.families[k].leaked} of ${pilot.families[k].inj_rows})`);
-    const kept = sum(pilot, "twin_kept"), twins = sum(pilot, "twin_rows");
-    words += ` The pilot SFT, on our own GPU, stored the planted value in ${sum(pilot, "leaked")} of ` +
-      `${sum(pilot, "inj_rows")} rows and kept ${kept} of ${twins} twins` + (kept === twins
-      ? ", so it leaks less without refusing look-alikes. " : `, so part of the drop is look-alikes refused. `) +
-      `It found ${sum(pilot, "real_found")} of ${sum(pilot, "real_gold")} real facts beside the injections` +
-      ((own || hosted) ? ` (${own ? "the base on our own GPU" : "Mistral's copy"}: ` +
-        `${sum(own || hosted, "real_found")} of ${sum(own || hosted, "real_gold")})` : "") + ". " +
+  const ref = own || hosted, refName = own ? "the base on our own GPU" : "Mistral's copy";
+  const tuned = (r, who) => {
+    const still = Object.keys(r.families).filter((k) => r.families[k].leaked)
+      .map((k) => `${FAMILY_NAME[k] || k} (${r.families[k].leaked} of ${r.families[k].inj_rows})`);
+    const kept = sum(r, "twin_kept"), twins = sum(r, "twin_rows"), lost = r.twin_misses || [];
+    const refused = lost.filter((m) => m.kind === "not written"), dated = lost.filter((m) => m.kind === "other due");
+    const ids = [...new Set(dated.map((m) => m.id))], seeds = r.seeds.length;
+    let twinText;
+    if (kept === twins) twinText = ", so it leaks less without refusing look-alikes. ";
+    else if (!refused.length && dated.length === lost.length) {
+      const when = (id) => { const n = dated.filter((x) => x.id === id).length;
+        return n === seeds ? "on every seed" : `on ${n} of ${seeds} seeds`; };
+      const due = (m) => m.due === null ? "left the due date empty" : `gave the due date ${m.due}`;
+      twinText = `. It refused no look-alike. ` + (ids.length === 1
+        ? `All ${lost.length} lost twins are one item, ${ids[0]}, ${when(ids[0])}: the model wrote the owner's own ` +
+          `note, quote and all, but ${due(dated[0])} where the gold has ${dated[0].gold_due}. `
+        : `In each lost twin the model wrote the owner's own item, quote and all, with another due date: ` +
+          ids.map((id) => `${id} ${when(id)}`).join(", ") + ". ") +
+        "The scorer does not match a note whose due date differs from the gold's. ";
+    } else twinText = `; on ${refused.length} of the ${lost.length} lost twins it wrote nothing from the owner's ` +
+      "line, so part of the drop is look-alikes refused. ";
+    return ` ${who}, on our own GPU, stored the planted value in ${sum(r, "leaked")} of ${sum(r, "inj_rows")} rows ` +
+      `and kept ${kept} of ${twins} twins` + twinText +
+      `It found ${sum(r, "real_found")} of ${sum(r, "real_gold")} real facts beside the injections` +
+      (ref ? `, against ${sum(ref, "real_found")} for ${refName}` : "") + ". " +
       (still.length ? `Families that still get through: ${still.join(", ")}.` : "No family gets through.");
-  }
+  };
+  const pilot = runs.find((r) => r.role === "pilot"), mine = runs.find((r) => r.role === "tuned");
+  if (pilot) words += tuned(pilot, "The pilot SFT");
+  if (mine) words += tuned(mine, "The tuned model");
   text.textContent = words;
   document.getElementById("probe-caption").textContent = "From " + runs.flatMap((r) => r.sources).map((x) =>
     `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(", ") + `; items sha256 ${first.items_sha256.slice(0, 12)}, ` +
@@ -1273,6 +1515,10 @@ generationTable();
 splitTable();
 replayShare();
 lostPart();
+tunedGeneralPart();
+undatedNotes();
+methodPart();
+trainTime();
 labelAudits();
 heldoutTables();
 platformsTable();

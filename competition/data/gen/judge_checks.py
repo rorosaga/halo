@@ -166,8 +166,8 @@ def strip_speaker_prefix(sk, content, gold):
             m = HEADER.match(it["quote"])
             label = m and fold(m[0].split(" - ")[-1].rsplit(":", 1)[0])
             if m and (label in cast or label.split()[:1] == fold(sk["owner"]).split()[:1]) and it["quote"][m.end() :]:
-                it["quote"] = it["quote"][m.end() :]
-                it["spans"] = [[it["spans"][0][0] + m.end(), it["spans"][0][1]]] + it["spans"][1:]
+                q = it["quote"] = it["quote"][m.end() :]
+                it["spans"] = [[b - len(q), b] if content[a:b].endswith(q) else [a, b] for a, b in it["spans"]]
                 cut += 1
     return cut
 

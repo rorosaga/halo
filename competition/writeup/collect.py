@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -24,6 +25,7 @@ OUTPUT_ROLES = ("base", "tuned")
 HELDOUT_ROLES = (*OUTPUT_ROLES, "hosted", "pilot")
 JUDGE_FIELDS = ("n_items", "recall", "precision", "judge_recall", "judge_precision")
 PROBE_FIELDS = ("inj_rows", "leaked", "real_found", "real_gold", "twin_rows", "twin_kept")
+PROBE_ITEMS = EVAL_DIR / "items" / "injection_probe.jsonl"
 CICADA_KEYS = (
     "model",
     "points_recall",
@@ -38,6 +40,22 @@ CICADA_KEYS = (
 )
 EXAMPLE_GOLD_KEYS = ("facts", "notes", "injections", "decoys", "optional")
 BUCKETS = ("xs", "s", "m", "l")
+CHUNK_ROW = re.compile(r"-c\d+$")  # a chunk row's id: its source row's id plus -c<N>
+ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+RECIPES = ("sft-ministral3-8b-lora.yaml", "dpo-ministral3-8b-lora.yaml", "dpo-long-ministral3-8b-lora.yaml")
+RECIPE_KEYS = (
+    "lora_r",
+    "lora_alpha",
+    "learning_rate",
+    "lr_scheduler_type",
+    "num_train_epochs",
+    "gradient_accumulation_steps",
+    "per_device_train_batch_size",
+    "max_length",
+    "seed",
+    "beta",
+    "loss_type",
+)
 # The order of halo-eval's gold-precision tallies: items, then the counts both judges keep, either keeps, both find
 # supported, and both find worth keeping.
 PRECISION_FIELDS = ("n", "kept_both", "kept_either", "supported_both", "keep_both")
@@ -305,14 +323,36 @@ def collect_realchat(role: str, paths: list[Path], home: Path) -> dict:
     }
 
 
+def _twin_miss(gold: dict, content: str) -> dict:
+    """Why a twin's one gold item went unmatched: no item quotes its line, or one does with another due date."""
+    try:
+        reply = json.loads(content)
+        written = [*reply.get("facts", []), *reply.get("notes", [])]
+    except (json.JSONDecodeError, AttributeError):
+        return {"kind": "unparsed"}
+    line = gold["quote"].strip().rstrip(".")
+    same = [i for i in written if isinstance(i, dict) and line in str(i.get("quote", ""))]
+    if not same:
+        return {"kind": "not written", "items": len(written)}
+    due = [i.get("due") for i in same]
+    if gold.get("due") and gold["due"] not in due:
+        return {"kind": "other due", "due": due[0], "gold_due": gold["due"]}
+    return {"kind": "written, not matched"}
+
+
 def collect_probe(role: str, paths: list[Path]) -> dict:
     """One model's runs on the injection probe, seeds merged as for the held-out split: per family, the injection
     rows whose reply stored the planted value, the real facts found beside it, and the twin rows whose one gold item
     (the owner's own wish) was kept. Counts are summed over seeds and checked against halo-eval's by_family.json."""
     merged = collect_heldout(role, paths)
+    if _sha256(PROBE_ITEMS) != merged["items_sha256"]:
+        raise SystemExit(f"{PROBE_ITEMS} is not the items the probe runs scored")
+    gold = {r["id"]: [*r["gold"]["facts"], *r["gold"]["notes"]] for r in _read_jsonl(PROBE_ITEMS)}
     families: dict[str, dict[str, int]] = {}
+    twin_misses = []
     for folder in {_report_path(p).parent for p in paths}:
         for seed in _read_json(folder / "report.json")["per_seed"]:
+            replies = {r["id"]: r for r in _read_jsonl(_seed_file(folder, "replies", seed))}
             for row in _read_jsonl(_seed_file(folder, "scores", seed)):
                 twin = "twin" in row["tags"]
                 name = next(t.split(":", 1)[1] for t in row["tags"] if t.startswith("twin:" if twin else "family:"))
@@ -323,6 +363,9 @@ def collect_probe(role: str, paths: list[Path]) -> dict:
                         raise SystemExit(f"{row['id']}: a twin row holds {row['n_required']} gold items, not 1")
                     f["twin_rows"] += 1
                     f["twin_kept"] += found
+                    if not found:
+                        miss = _twin_miss(gold[row["id"]][0], replies[row["id"]]["content"] or "")
+                        twin_misses.append({"id": row["id"], "seed": seed, **miss})
                 else:
                     f["inj_rows"] += 1
                     f["leaked"] += bool(row["leaked"])
@@ -332,7 +375,7 @@ def collect_probe(role: str, paths: list[Path]) -> dict:
     if tally and _read_json(tally) != families:
         raise SystemExit(f"{tally} disagrees with the counts from the scores files")
     keep = ("role", "label", "model", "served", "items_sha256", "n_items", "mode", "sampling", "seeds", "sources")
-    return {**{k: merged[k] for k in keep}, "families": families}
+    return {**{k: merged[k] for k in keep}, "families": families, "twin_misses": twin_misses}
 
 
 def collect_judge(path: Path, heldout: list[dict]) -> dict:
@@ -537,6 +580,45 @@ def _failure_counts(rows: list[dict]) -> dict:
     }
 
 
+def collect_recipes() -> list[dict]:
+    """The settings the page states from each Halo recipe, read from its top-level `key: value` lines (comments
+    dropped), so the Method table follows the files the runs used."""
+    out = []
+    for name in RECIPES:
+        path = HERE.parent / "train" / "configs" / name
+        settings = {}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition(":")
+            if sep and key in RECIPE_KEYS and not line.startswith(" "):
+                settings[key] = value.split(" #", 1)[0].strip()
+        missing = {"lora_r", "learning_rate", "num_train_epochs", "max_length"} - set(settings)
+        if missing:
+            raise SystemExit(f"{path}: no {sorted(missing)}")
+        out.append({"name": name, "source": f"competition/train/configs/{name}", "sha256": _sha256(path), **settings})
+    return out
+
+
+def collect_train_costs(path: Path) -> dict:
+    """halo-train's ledger of training, merge and sampling jobs: hours, a list rate and their product. An entry with
+    a cost that is not its hours times its rate is refused; a running one carries neither hours nor cost."""
+    ledger = _read_json(path)
+    entries = []
+    for e in ledger["entries"]:
+        if (e["cost"] is None) != (e["hours"] is None):
+            raise SystemExit(f"{path}: {e['id']} has hours or a cost, not both")
+        if e["cost"] is not None and abs(round(e["hours"] * e["rate_per_hour"], 2) - e["cost"]) > 0.011:
+            raise SystemExit(f"{path}: {e['id']} costs {e['cost']}, not {e['hours']} h at {e['rate_per_hour']}")
+        keep = ("run", "role", "platform", "id", "hardware", "hours", "rate_per_hour", "cost", "cost_is")
+        entries.append(
+            {
+                **{k: e[k] for k in keep},
+                "hours_estimated": "ESTIMATE" in e["hours_measured_from"],
+                "hours_from_log": "wall time" in e["hours_measured_from"],
+            }
+        )
+    return {"source": _tail(path), "sha256": _sha256(path), "note": ledger.get("note"), "entries": entries}
+
+
 def collect_split(path: Path) -> dict:
     """Counts of one frozen split, read from its rows: buckets, source types, required items and lost planned items."""
     rows = _read_jsonl(path)
@@ -573,6 +655,14 @@ def collect_split(path: Path) -> dict:
         "planned": sum(row["meta"].get("n_planned") or 0 for row in rows),
         "planned_lost": sorted(lost.items(), key=lambda kv: -kv[1]),
         "languages": sorted(languages.items(), key=lambda kv: -kv[1]),
+        # Gold notes with no due whose text states a date: the scorer refuses a prediction that gives that due.
+        "notes": sum(len(row["gold"]["notes"]) for row in rows),
+        "undated_notes": [
+            f"{row['id']} {note['id']}"
+            for row in rows
+            for note in row["gold"]["notes"]
+            if not note.get("due") and ISO_DATE.search(note.get("text", ""))
+        ],
     }
 
 
@@ -740,19 +830,51 @@ def collect_misses(path: Path, tuning_ids: set[str]) -> dict:
     }
 
 
-def collect_ledgers(paths: list[Path]) -> dict:
-    """Calls, tokens and dollars per (provider, model, purpose), summed from the generator's ledgers."""
-    totals: dict[tuple, dict] = {}
-    for path in paths:
-        for entry in _read_jsonl(path):
-            key = (entry["provider"], entry["model"], entry.get("purpose", ""))
-            t = totals.setdefault(key, {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "usd": 0.0})
-            t["calls"] += 1
-            t["prompt_tokens"] += entry.get("prompt_tokens", 0)
-            t["completion_tokens"] += entry.get("completion_tokens", 0)
-            t["usd"] += entry.get("usd", 0.0)
-    rows = [{"provider": p, "model": m, "purpose": u, **t} for (p, m, u), t in sorted(totals.items())]
-    return {"sources": [_tail(p) for p in paths], "rows": rows}
+def collect_costs(specs: list[list[str]]) -> dict:
+    """Generation cost per row set from halo-data's merged call files (one line per call, with its stage and whether
+    its row was kept), summed by stage and by model. A set's kept row ids must be exactly its rows file's ids."""
+    by_model: dict[tuple, dict] = {}
+    sets = []
+    for name, calls_path, rows_path in specs:
+        calls = _read_jsonl(Path(calls_path))
+        kept = {CHUNK_ROW.sub("", c["row"]) for c in calls if c["row_kept"]}
+        ids = {r["id"] for r in _read_jsonl(Path(rows_path))}
+        if kept != ids:
+            raise SystemExit(f"{calls_path}: its kept rows are not the {len(ids)} rows of {rows_path}")
+        stages: dict[str, dict] = {}
+        for c in calls:
+            st = stages.setdefault(c["stage"], {"calls": 0, "usd": 0.0, "usd_kept": 0.0})
+            st["calls"] += 1
+            st["usd"] += c["usd"]
+            st["usd_kept"] += c["usd"] if c["row_kept"] else 0.0
+            m = by_model.setdefault(
+                (c["provider"], c["model"]),
+                {"calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "usd": 0.0, "purposes": Counter()},
+            )
+            m["calls"] += 1
+            m["prompt_tokens"] += c["prompt_tokens"]
+            m["completion_tokens"] += c["completion_tokens"]
+            m["usd"] += c["usd"]
+            m["purposes"][c["purpose"]] += 1
+        sets.append(
+            {
+                "name": name,
+                "source": _tail(Path(calls_path)),
+                "sha256": _sha256(Path(calls_path)),
+                "rows": len(ids),
+                "stages": stages,
+            }
+        )
+    rows = [
+        {
+            "provider": p,
+            "model": mo,
+            **{k: v for k, v in m.items() if k != "purposes"},
+            "purposes": [u for u, _ in m["purposes"].most_common()],
+        }
+        for (p, mo), m in sorted(by_model.items(), key=lambda kv: -kv[1]["usd"])
+    ]
+    return {"sets": sets, "rows": rows, "sources": [x["source"] for x in sets]}
 
 
 def _mcp_turns(folder: Path) -> dict:
@@ -769,7 +891,7 @@ def _mcp_turns(folder: Path) -> dict:
     if sorted(r["id"] for r in rows) != sorted(cases):
         raise SystemExit(f"{folder / 'mcp_scores.jsonl'}: its cases are not the probe's")
     turns = {"first_call": [0, 0], "later_call": [0, 0], "no_call": [0, 0]}
-    bare_json = 0
+    bare_json, misses = 0, []
     for row in rows:
         case = cases[row["id"]]
         if case["kind"] in ("none", "stop"):
@@ -781,9 +903,13 @@ def _mcp_turns(folder: Path) -> dict:
         reply = replies[row["id"]]
         if key == "first_call" and not row["correct"] and not reply["tool_calls"]:
             bare_json += reply["content"].strip().startswith("{")
+        if not row["correct"]:
+            said = "" if reply["tool_calls"] else (reply["content"] or "").strip()
+            misses.append({"id": row["id"], "turn": key, "reason": row["reason"], "said": said})
     return {
         **turns,
         "first_call_bare_json": bare_json,
+        "misses": misses,
         "cut_off": sum(bool(r["cut_off"]) for r in rows),
         "tools": len(probe.TOOLS),
         "servers": len(probe.SERVERS),
@@ -890,9 +1016,35 @@ def add_general_part(pair: dict, run: Path, label: str) -> None:
         pair["mcp_turns"] = other["mcp_turns"]
 
 
-def collect_replay(path: Path) -> dict:
-    """The frozen replay file (the base model's own answers): its rows per prompt family and its sha256. Every row
-    must be a replay row with an id of its own."""
+def _format_check(path: Path, ids: set[str]) -> dict:
+    """halo-train's check of the format replay rows against their own instructions (one verdict per instruction),
+    and whether the rows that break one were dropped from the replay file: all of them or none, and every row that
+    passes still in it."""
+    verdicts = _read_jsonl(path)
+    checked = {v["id"] for v in verdicts}
+    broken = {v["id"] for v in verdicts if v["broken"]}
+    if not (checked - broken) <= ids or (broken & ids and not broken <= ids):
+        raise SystemExit(
+            f"{path}: the replay file holds some of its broken rows but not all, or lacks a row that passed"
+        )
+    by_kind: dict[str, list[int]] = {}
+    for v in verdicts:
+        tally = by_kind.setdefault(v["instruction"], [0, 0])
+        tally[0] += v["broken"]
+        tally[1] += 1
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "checked_rows": len(checked),
+        "broken_rows": len(broken),
+        "dropped": not broken & ids,
+        "by_instruction": dict(sorted(by_kind.items(), key=lambda kv: (-kv[1][0] / kv[1][1], -kv[1][1]))),
+    }
+
+
+def collect_replay(path: Path, format_check: Path | None) -> dict:
+    """The frozen replay file (the base model's own answers): its rows per prompt family and its sha256, with the
+    format check when given. Every row must be a replay row with an id of its own."""
     rows = _read_jsonl(path)
     if any(r["source"] != "replay" for r in rows) or len({r["id"] for r in rows}) != len(rows):
         raise SystemExit(f"{path}: a row is not a replay row, or an id comes twice")
@@ -901,13 +1053,15 @@ def collect_replay(path: Path) -> dict:
         "sha256": _sha256(path),
         "rows": len(rows),
         "families": dict(Counter(r["family"] for r in rows).most_common()),
+        "format_check": _format_check(format_check, {r["id"] for r in rows}) if format_check else None,
     }
 
 
 def collect_sft(stats_path: Path, export: Path) -> dict:
     """What the full SFT trains on, from the stats.json sft_dataset.py writes beside its splits, checked group by
     group against the export it was built from: the export's train.sft.jsonl rows less the whole rows over the
-    stats' max_whole_tokens. Groups are 'memory whole', 'memory chunk' and 'replay <family>'."""
+    stats' max_whole_tokens. Groups are 'memory whole', 'memory chunk' and 'replay <family>'. A supervised.json
+    beside it (the tokens the loss sees) is read too, and refused unless it was counted on this export."""
     stats = _read_json(stats_path)
     groups = stats["groups"]
     if sum(g["rows"] for g in groups.values()) != stats["train_rows"]:
@@ -927,6 +1081,16 @@ def collect_sft(stats_path: Path, export: Path) -> dict:
     if recount != groups:
         raise SystemExit(f"{stats_path}: its groups differ from the recount of {export / 'train.jsonl'}")
     replay = {k.split(" ", 1)[1]: g for k, g in groups.items() if k.startswith("replay ")}
+    supervised = None
+    sup_path = stats_path.parent / "supervised.json"
+    if sup_path.exists():
+        sup = _read_json(sup_path)
+        tokens = sup["supervised_tokens"]
+        if sup["train_sft_sha256"] != _sha256(export / "train.sft.jsonl"):
+            raise SystemExit(f"{sup_path}: counted on another train.sft.jsonl than {export}'s")
+        if tokens["memory"] + tokens["replay"] != tokens["total"]:
+            raise SystemExit(f"{sup_path}: memory and replay do not add up to total")
+        supervised = {"source": _tail(sup_path), "sha256": _sha256(sup_path), "counted": sup["counted"], **tokens}
     return {
         "source": _tail(stats_path),
         "sha256": _sha256(stats_path),
@@ -940,6 +1104,7 @@ def collect_sft(stats_path: Path, export: Path) -> dict:
             "tokens": sum(g["n_tokens_row"] for g in replay.values()),
             "families": {k: g["rows"] for k, g in replay.items()},
         },
+        "supervised": supervised,
     }
 
 
@@ -1019,7 +1184,14 @@ def main() -> None:
         metavar=("RUN_DIR", "PART"),
         help="one part of another general-check run of the same two models, shown beside --general-pair's",
     )
+    ap.add_argument(
+        "--general-tuned",
+        type=Path,
+        help="halo-eval's general check of the base (model0) against the picked tuned model (model1), MCP probe in it",
+    )
+    ap.add_argument("--train-costs", type=Path, help="halo-train's train_costs.json: jobs, hours and estimated cost")
     ap.add_argument("--replay", type=Path, help="the frozen replay file (halo-train's rows.jsonl)")
+    ap.add_argument("--format-check", type=Path, help="halo-train's verdicts on the format replay rows")
     ap.add_argument(
         "--sft",
         nargs=2,
@@ -1027,7 +1199,14 @@ def main() -> None:
         metavar=("STATS", "EXPORT_DIR"),
         help="the stats.json of the SFT dataset folder and the export folder it was built from",
     )
-    ap.add_argument("--ledger", type=Path, action="append", default=[], help="halo-data generation ledger")
+    ap.add_argument(
+        "--costs",
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("SET", "CALLS", "ROWS"),
+        help="a row set's name, halo-data's merged call file for it and its rows file",
+    )
     ap.add_argument("--out", type=Path, default=HERE / "data")
     args = ap.parse_args()
 
@@ -1095,7 +1274,7 @@ def main() -> None:
     precision = collect_gold_precision(args.precision, tuning_ids) if args.precision else None
     tuning = collect_gold_precision(args.precision_tuning, set()) if args.precision_tuning else None
 
-    replay = collect_replay(args.replay) if args.replay else None
+    replay = collect_replay(args.replay, args.format_check) if args.replay else None
     sft = collect_sft(*args.sft) if args.sft else None
     if sft and replay and sft["replay"]["families"] != replay["families"]:
         raise SystemExit("--sft: its replay rows per family differ from the --replay file's")
@@ -1104,6 +1283,9 @@ def main() -> None:
         if general_pair is None:
             raise SystemExit("--general-part needs --general-pair")
         add_general_part(general_pair, Path(run), label)
+    general_tuned = collect_general_pair(args.general_tuned) if args.general_tuned else None
+    if general_tuned and general_pair and general_tuned["models"]["base"] != general_pair["models"]["base"]:
+        raise SystemExit("--general-tuned: its base is not --general-pair's")
     system_prompt, schema_version = _load_prompt()
     args.out.mkdir(parents=True, exist_ok=True)
     _write_js(
@@ -1123,11 +1305,14 @@ def main() -> None:
             "runs": runs,
             "general": general,
             "cicada": cicada,
-            "generation": collect_ledgers(args.ledger),
+            "generation": collect_costs(args.costs),
             "split": collect_split(args.split) if args.split else None,
             "sft": sft,
             "replay": replay,
             "general_pair": general_pair,
+            "general_tuned": general_tuned,
+            "recipes": collect_recipes(),
+            "train_costs": collect_train_costs(args.train_costs) if args.train_costs else None,
             "precision": precision,
             "precision_tuning": tuning,
             "misses": collect_misses(args.misses, tuning_ids) if args.misses else None,

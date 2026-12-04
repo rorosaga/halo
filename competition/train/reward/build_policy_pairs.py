@@ -1,6 +1,7 @@
 """On-policy DPO pairs: the SFT model's best sampled reply against ones well below its mean, scored by memeval.
 
-  items  TRAIN.jsonl OUT.jsonl [--max_tokens 14000]   exported whole and chunk rows short enough for a 16k pair
+  items  TRAIN.jsonl OUT.jsonl [--max_tokens 14000] [--sample N --seed S]
+         exported whole and chunk rows short enough for a 16k pair (replay rows left out), N of them stratified
   pairs  ITEMS.jsonl RUN_DIR OUT.jsonl [--chosen best|gold] [--rejected below_mean|min] [--min_margin 0.2]
          [--pairs_per_prompt 2] [--max_length 16384] [--tokenizer tokenizer.json]
 
@@ -17,6 +18,7 @@ build_pairs.build checks every pair, a sampled chosen reply's quotes included.
 
 import argparse
 import json
+import random
 import statistics
 import sys
 from collections import Counter
@@ -93,14 +95,31 @@ def _prompt_and_chosen(item: dict) -> tuple[list[dict], str]:
     return stored[:-1], stored[-1]["content"]
 
 
+def _stratified(rows: list[dict], n: int, seed: int) -> list[dict]:
+    """n rows spread over (source kind, bucket, whole or chunk) in proportion to each cell, every cell represented."""
+    cells: dict[tuple, list[dict]] = {}
+    for row in rows:
+        cells.setdefault((row.get("source_type"), row.get("bucket"), row.get("mode", "whole")), []).append(row)
+    rng = random.Random(seed)
+    quota = {key: max(1, round(n * len(cell) / len(rows))) for key, cell in cells.items()}
+    picked = []
+    for key in sorted(cells, key=str):
+        cell = sorted(cells[key], key=lambda r: r["id"])
+        picked += rng.sample(cell, min(quota[key], len(cell)))
+    return sorted(picked, key=lambda r: r["id"])
+
+
 def _items(args: argparse.Namespace) -> None:
-    kept = Counter()
+    rows = [r for r in _read(Path(args.src)) if r.get("mode") != "replay" and r["n_tokens_row"] <= args.max_tokens]
+    if args.sample:
+        rows = _stratified(rows, args.sample, args.seed)
+    kept = Counter((r.get("source_type"), r.get("bucket"), r.get("mode", "whole")) for r in rows)
     with open(args.dst, "w", encoding="utf-8") as out:
-        for row in _read(Path(args.src)):
-            if row["n_tokens_row"] <= args.max_tokens:
-                out.write(json.dumps(row, ensure_ascii=False) + "\n")
-                kept[row.get("mode", "whole")] += 1
-    sys.stdout.write(f"kept {dict(kept)} rows of at most {args.max_tokens} tokens\n")
+        for row in rows:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
+    sys.stdout.write(
+        f"kept {len(rows)} rows of at most {args.max_tokens} tokens: {dict(sorted(kept.items(), key=str))}\n"
+    )
 
 
 def _choose(answered: list[tuple[dict, dict]], args: argparse.Namespace):
@@ -168,6 +187,8 @@ def main() -> None:
     items.add_argument("src")
     items.add_argument("dst")
     items.add_argument("--max_tokens", type=int, default=14000)
+    items.add_argument("--sample", type=int, default=0, help="rows to keep, stratified by kind, bucket and mode")
+    items.add_argument("--seed", type=int, default=0)
     pairs = sub.add_parser("pairs")
     pairs.add_argument("items")
     pairs.add_argument("run_dir")

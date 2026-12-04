@@ -123,8 +123,9 @@ def sft_pilot() -> int:
 
 
 # (b) Real SFT: LoRA on one B200 (rows up to 36k need ~82 GB, measured line; FA4 on Blackwell). A named run writes
-# its checkpoints and log under that name, so a pilot leaves the plan of record's directory untouched.
-@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=10 * 3600)
+# its checkpoints and log under that name, so a pilot leaves the plan of record's directory untouched. The 5-hour cap
+# holds run A (3 epochs, 70.1M tokens, 2.2 to 3.7 hours estimated) under its 45-dollar cap at 7.49 an hour.
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=5 * 3600)
 def sft_lora(max_steps: int = -1, run: str = "", save_strategy: str = "") -> int:
     extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
     if run:
@@ -210,6 +211,29 @@ def merge_adapter(adapter_dir: str, output_dir: str) -> int:
         return rc
     for name in BASE_TOKENIZER_FILES:
         shutil.copy(Path(BASE_TOKENIZER_DIR) / name, Path(output_dir) / name)
+    volume.commit()
+    return _run(["python", "-m", "export_check", output_dir, BASE_TOKENIZER_DIR], "export-check")
+
+
+# A merged folder from the Hugging Face Jobs lane (hf_jobs.sh writes it to the private bucket) onto this volume, so the
+# evals serve it from /mnt/halo; export_check runs on the copy. CPU only; the token reaches the container as a secret.
+@app.function(
+    image=hopper,
+    cpu=4,
+    memory=16384,
+    volumes={"/mnt/halo": volume},
+    timeout=60 * 60,
+    secrets=[modal.Secret.from_local_environ(["HF_TOKEN"])] if "HF_TOKEN" in os.environ else [],
+)
+def copy_from_bucket(bucket_path: str, output_dir: str) -> int:
+    rc = _run(["hf", "buckets", "sync", bucket_path, output_dir], "copy-from-bucket")
+    if rc:
+        return rc
+    rc = _run(
+        ["hf", "download", BASE_MODEL, *BASE_TOKENIZER_FILES, "--local-dir", BASE_TOKENIZER_DIR], "base-tokenizer"
+    )
+    if rc:
+        return rc
     volume.commit()
     return _run(["python", "-m", "export_check", output_dir, BASE_TOKENIZER_DIR], "export-check")
 

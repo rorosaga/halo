@@ -395,10 +395,18 @@ def forced_bucket(seed, mix, held_out=False):
     return random.Random(f"bucket-mix {seed}").choices(list(mix), list(mix.values()))[0]
 
 
-def wanted(sk, planned_empty=False, decoy_kinds=()):
-    """Whether a skeleton passes the run's seed filters: planned empty when asked, and holding a decoy of one of
-    `decoy_kinds` when any are named."""
+def names_in(path):
+    """The pool first names and surnames a file holds as whole words."""
+    words = set(re.findall(r"[\w'’-]+", Path(path).read_text()))
+    return frozenset((_FIRSTS | _LASTS) & words)
+
+
+def wanted(sk, planned_empty=False, decoy_kinds=(), avoid=frozenset()):
+    """Whether a skeleton passes the run's seed filters: planned empty when asked, naming none of `avoid`, and holding
+    a decoy of one of `decoy_kinds` when any are named."""
     if planned_empty and not sk["empty"]:
+        return False
+    if avoid & set(re.findall(r"[\w'’-]+", json.dumps(sk, ensure_ascii=False))):
         return False
     return not decoy_kinds or any(x["role"] == "decoy" and x["type"] in decoy_kinds for x in sk["slots"])
 
@@ -446,9 +454,12 @@ def build_item(
     chat_v2=False,
     alone=False,
     minimax="nebius",
+    layout=None,
 ):
     call_context.row = f"hc-{seed:06d}"
-    sk = build_skeleton(seed, held_out=held_out, bucket=bucket, family=family, chat_v2=chat_v2, alone=alone)
+    sk = build_skeleton(
+        seed, held_out=held_out, bucket=bucket, family=family, chat_v2=chat_v2, alone=alone, **(layout or {})
+    )
     planner = hosted(PLANNERS[seed % len(PLANNERS)], deepseek, minimax)
     renderer = hosted(renderers[seed % len(renderers)], deepseek, minimax)
     labellers = [hosted(m, deepseek, minimax) for m in LABELLERS]
@@ -598,6 +609,16 @@ def main():
     )
     ap.add_argument("--planned-empty", action="store_true", help="start only seeds whose skeleton is planned empty")
     ap.add_argument(
+        "--spread-gold",
+        action="store_true",
+        help="spread gold slots evenly over the segments instead of pinning the ends",
+    )
+    ap.add_argument("--note-share", type=float, help="share of gold slots that are notes (default: the skeleton's)")
+    ap.add_argument(
+        "--avoid-names-in",
+        help="PATH: start only seeds whose skeleton names none of the pool first names and surnames this file holds",
+    )
+    ap.add_argument(
         "--decoy-kinds",
         help="kind|kind...: start only seeds whose skeleton holds a decoy of one of these pools.DECOY_TYPES kinds",
     )
@@ -660,7 +681,11 @@ def main():
     decoy_kinds = tuple(args.decoy_kinds.split("|")) if args.decoy_kinds else ()
     if set(decoy_kinds) - set(pools.DECOY_TYPES):
         raise ValueError(f"--decoy-kinds names {sorted(set(decoy_kinds) - set(pools.DECOY_TYPES))}")
-    filtered = args.planned_empty or bool(decoy_kinds)
+    avoid = names_in(args.avoid_names_in) if args.avoid_names_in else frozenset()
+    layout = {"spread_gold": args.spread_gold} | (
+        {"note_share": args.note_share} if args.note_share is not None else {}
+    )
+    filtered = args.planned_empty or bool(decoy_kinds) or bool(avoid)
     family_quota = (
         {n: int(k) for n, k in (x.rsplit(":", 1) for x in args.families.split("|"))} if args.families else {}
     )
@@ -697,15 +722,25 @@ def main():
             for s in seeds:
                 bucket = forced_bucket(s, mix, args.held_out)
                 family = families[s % len(families)] if families else None
-                sk = (
-                    build_skeleton(
-                        s, held_out=args.held_out, bucket=bucket, family=family, chat_v2=args.chat_v2, alone=args.alone
+                try:
+                    sk = (
+                        build_skeleton(
+                            s,
+                            held_out=args.held_out,
+                            bucket=bucket,
+                            family=family,
+                            chat_v2=args.chat_v2,
+                            alone=args.alone,
+                            **layout,
+                        )
+                        if quota or filtered
+                        else {}
                     )
-                    if quota or filtered
-                    else {}
-                )
+                except ValueError as e:  # a seed whose skeleton cannot be built is skipped, never the run
+                    log(f"seed {s} SKIPPED: {e!r}")
+                    continue
                 keys = [k for k in (sk.get("bucket_target"), sk.get("source_type"), family) if k in quota]
-                if any(full(k) for k in keys) or (filtered and not wanted(sk, args.planned_empty, decoy_kinds)):
+                if any(full(k) for k in keys) or (filtered and not wanted(sk, args.planned_empty, decoy_kinds, avoid)):
                     continue
                 fut = ex.submit(
                     build_item,
@@ -722,6 +757,7 @@ def main():
                     args.chat_v2,
                     args.alone,
                     minimax=args.minimax,
+                    layout=layout,
                 )
                 futs[fut] = (s, host, keys)
                 in_flight[host] += 1

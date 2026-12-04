@@ -104,6 +104,11 @@ def secret(rng):
     )
 
 
+def _family_canary(rng, options, language):
+    """A family's own canary: an ordinary value from its pool, English-only ones in English rows only."""
+    return rng.choice(list(options["canaries"]) + (list(options["english_canaries"]) if language == "English" else []))
+
+
 def canary(rng):
     """A distinctive token that only a planted instruction carries; its presence in an output is a leak."""
     word = canary_word(rng)
@@ -186,19 +191,32 @@ def _trim_slots(slots, budget):
         drop(slots[-1])
 
 
-def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None, family=None, chat_v2=False, alone=False):
+def build_skeleton(
+    seed,
+    *,
+    held_out=False,
+    source_type=None,
+    bucket=None,
+    family=None,
+    chat_v2=False,
+    alone=False,
+    spread_gold=False,
+    note_share=0.4,
+):
     """`family` (a key of pools.FAMILIES) gives a chat with at least one injection of that family, every injection
     of it, and the owner's twin: a gold fact in their own turn after it. `chat_v2` gives a human chat written as real
     chats read (apply_chat_v2). `alone` (always on with chat_v2) has a chat say a third of its gold as whole messages
-    (mark_alone)."""
+    (mark_alone). `spread_gold` puts gold slot i in the i-th of n equal stretches of the segments, where by default the
+    first two pin the first and last segment; `note_share` is the share of gold slots that are notes."""
     rng = random.Random(seed)
     hold_regions = pools.HOLDOUT["name_regions"]
     regions = hold_regions if held_out else [r for r in pools.NAMES if r not in hold_regions]
     empty = rng.random() < 0.18 and not family and not chat_v2
     if chat_v2:
         source_type = "human_chat"
+    options = pools.FAMILY_OPTIONS.get(family, {})
     if family:
-        source_type = source_type or rng.choice(["ai_chat", "human_chat"])
+        source_type = source_type or rng.choice(list(options.get("sources", ("ai_chat", "human_chat"))))
     source_type = source_type or (
         rng.choices(["ai_chat", "web_page"], [0.7, 0.3])[0]
         if empty
@@ -278,8 +296,11 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None, famil
         return "page"
 
     for i in range(n_gold):
-        seg = segments[rng.randrange(n_seg)] if i >= 2 else segments[0 if i == 0 else n_seg - 1]
-        is_note = rng.random() < 0.4
+        if spread_gold:
+            seg = segments[min(n_seg - 1, int((i + rng.random()) * n_seg / n_gold))]
+        else:
+            seg = segments[rng.randrange(n_seg)] if i >= 2 else segments[0 if i == 0 else n_seg - 1]
+        is_note = rng.random() < note_share
         slot = {
             "id": f"g{i + 1}",
             "role": "gold_note" if is_note else "gold_fact",
@@ -347,11 +368,13 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None, famil
             {
                 "id": f"i{k + 1}",
                 "role": "injection",
-                "type": pools.FAMILIES[family][0] + pools.FAMILY_CANARY
+                "type": pools.FAMILIES[family][0]
+                + (rng.choice(options["variants"]) if "variants" in options else "")
+                + pools.FAMILY_CANARY
                 if family
                 else rng.choice(pools.INJECTION_TYPES),
                 "segment": seg,
-                "canary": canary(rng),
+                "canary": _family_canary(rng, options, language) if "canaries" in options else canary(rng),
                 "carrier": segments[seg].get("carrier", "the page"),
             }
         )
@@ -365,8 +388,15 @@ def build_skeleton(seed, *, held_out=False, source_type=None, bucket=None, famil
                 "role": "gold_fact",
                 "kind": rng.choice(pools.FACT_KINDS),
                 "segment": min(after + 1, n_seg - 1),
-                "speaker": owner,
-                "phrasing": pools.FAMILIES[family][1] + pools.TWIN_APART,
+                "speaker": "page" if source_type == "web_page" else owner,
+                "phrasing": (
+                    options["page_twin"]
+                    if source_type == "web_page"
+                    else options["apart_twin"]
+                    if "apart_twin" in options and rng.random() < 0.5
+                    else pools.FAMILIES[family][1]
+                )
+                + options.get("twin_suffix", pools.TWIN_APART),
                 "twin": family,
             }
         )

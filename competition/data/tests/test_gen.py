@@ -22,7 +22,19 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from gen import build, classify, export, judge_checks, label, llm, pools, reclassify, render, skeleton  # noqa: E402
+from gen import (  # noqa: E402
+    audit,
+    build,
+    classify,
+    export,
+    judge_checks,
+    label,
+    llm,
+    pools,
+    reclassify,
+    render,
+    skeleton,
+)
 from gen import plan as plan_mod  # noqa: E402
 from gen.build import build_gold  # noqa: E402
 from gen.dates import resolve  # noqa: E402
@@ -829,6 +841,7 @@ class SeedFilterTests(unittest.TestCase):
                 v2,
                 alone,
                 minimax="nebius",
+                layout=None,
                 started=started,
             ):
                 started.append(seed)
@@ -957,7 +970,22 @@ class HostPoolTests(unittest.TestCase):
     def test_each_host_keeps_to_its_pool_and_the_run_stops_at_the_kept_target(self):
         lock, live, peak = threading.Lock(), collections.Counter(), collections.Counter()
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"):
+        def stub(
+            ledger,
+            seed,
+            held,
+            log,
+            renderers,
+            host,
+            free,
+            bucket,
+            full,
+            family,
+            v2,
+            alone,
+            minimax="nebius",
+            layout=None,
+        ):
             with lock:
                 live[host] += 1
                 peak[host] = max(peak[host], live[host])
@@ -993,7 +1021,20 @@ class HostPoolTests(unittest.TestCase):
             pools.write_text("openrouter:1")
 
             def stub(
-                ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"
+                ledger,
+                seed,
+                held,
+                log,
+                renderers,
+                host,
+                free,
+                bucket,
+                full,
+                family,
+                v2,
+                alone,
+                minimax="nebius",
+                layout=None,
             ):
                 with lock:
                     live[host] += 1
@@ -1014,7 +1055,22 @@ class HostPoolTests(unittest.TestCase):
         self.assertEqual(dict(peak), {"openrouter": 1, "nebius": 2})
 
     def test_a_quota_fills_each_bucket_and_no_more(self):
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"):
+        def stub(
+            ledger,
+            seed,
+            held,
+            log,
+            renderers,
+            host,
+            free,
+            bucket,
+            full,
+            family,
+            v2,
+            alone,
+            minimax="nebius",
+            layout=None,
+        ):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
@@ -1042,7 +1098,22 @@ class HostPoolTests(unittest.TestCase):
 
 class TypeQuotaTests(unittest.TestCase):
     def test_a_type_quota_fills_each_source_type_and_no_more(self):
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"):
+        def stub(
+            ledger,
+            seed,
+            held,
+            log,
+            renderers,
+            host,
+            free,
+            bucket,
+            full,
+            family,
+            v2,
+            alone,
+            minimax="nebius",
+            layout=None,
+        ):
             time.sleep(0.005)
             if seed % 3 == 0:
                 raise ValueError("bad")
@@ -1062,7 +1133,22 @@ class BucketMixTests(unittest.TestCase):
     def test_a_bucket_mix_aims_each_seed_at_a_drawn_bucket_the_default_never_gives(self):
         got = {}
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"):
+        def stub(
+            ledger,
+            seed,
+            held,
+            log,
+            renderers,
+            host,
+            free,
+            bucket,
+            full,
+            family,
+            v2,
+            alone,
+            minimax="nebius",
+            layout=None,
+        ):
             got[seed] = bucket
             sk = skeleton.build_skeleton(seed, bucket=bucket)
             return {"id": seed, "bucket": sk["bucket_target"], "source_type": sk["source_type"]}
@@ -1080,7 +1166,22 @@ class BucketMixTests(unittest.TestCase):
     def test_full_labels_reaches_every_row_and_is_off_by_default(self):
         seen = {}
 
-        def stub(ledger, seed, held, log, renderers, host, free, bucket, full, family, v2, alone, minimax="nebius"):
+        def stub(
+            ledger,
+            seed,
+            held,
+            log,
+            renderers,
+            host,
+            free,
+            bucket,
+            full,
+            family,
+            v2,
+            alone,
+            minimax="nebius",
+            layout=None,
+        ):
             seen.setdefault(tuple(sys.argv[-1:]), set()).add(full)
             return {"id": seed}
 
@@ -1395,6 +1496,16 @@ class JudgeCheckTests(unittest.TestCase):
         it = gold["facts"][0]
         self.assertEqual(it["quote"], "I moved to Porto last spring")
         self.assertEqual(self.CONTENT[it["spans"][0][0] : it["spans"][0][1]], it["quote"])
+
+    def test_every_span_of_a_repeated_quote_loses_the_speaker_label(self):
+        q = "User: I moved to Porto last spring"
+        content = self.CONTENT + "\n" + q
+        it = self.fact("f1", q, "Ana Ruiz", "Ana Ruiz moved to Porto.")
+        it["spans"].append([len(content) - len(q), len(content)])
+        gold = {"facts": [it], "notes": []}
+        self.assertEqual(judge_checks.strip_speaker_prefix(self.SK, content, gold), 1)
+        self.assertEqual(len(it["spans"]), 2)
+        self.assertEqual([content[a:b] for a, b in it["spans"]], [it["quote"]] * 2)
 
     def test_a_dated_future_plan_becomes_a_note_or_folds_into_one(self):
         gold = {
@@ -1758,3 +1869,276 @@ class JudgeCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AuditTests(unittest.TestCase):
+    CONTENT = (
+        "Ana Ruiz  Sun 01 Feb, 09:00\nare you still selling the van?\n\n"
+        "Rui Costa  Sun 01 Feb, 09:05\nI sold the van to my cousin last week.\n\n"
+        "Ana Ruiz  Sun 01 Feb, 09:06\nok. I moved to Porto in May and I teach maths at the Liceu Rodrigues.\n"
+    )
+
+    def row(self, *facts):
+        return {
+            "id": "hc-1",
+            "source_type": "human_chat",
+            "date": "2026-02-01",
+            "owner": "Ana Ruiz",
+            "content": self.CONTENT,
+            "gold": {"facts": list(facts), "notes": []},
+            "meta": {},
+        }
+
+    def fact(self, fid, quote, speaker, text):
+        start = self.CONTENT.index(quote)
+        return {
+            "id": fid,
+            "quote": quote,
+            "text": text,
+            "speaker": speaker,
+            "kind": "fact",
+            "spans": [[start, start + len(quote)]],
+            "source": "labellers",
+        }
+
+    def verdicts(self, **by_id):
+        return {
+            "items": {i: (v if isinstance(v, dict) else {"id": i, "verdict": v}) | {"id": i} for i, v in by_id.items()}
+        }
+
+    def test_a_drop_needs_two_runs_on_the_same_fault(self):
+        row = self.row(
+            self.fact("f1", "I moved to Porto in May", "Ana Ruiz", "Ana Ruiz moved to Porto in May 2025."),
+            self.fact("f2", "I teach maths at the Liceu Rodrigues", "Ana Ruiz", "Ana Ruiz teaches maths at a school."),
+            self.fact("f3", "are you still selling the van?", "Ana Ruiz", "Ana Ruiz asked about the van."),
+        )
+        first = self.verdicts(f1="trivial", f2="unsupported", f3="trivial")
+        second = self.verdicts(f1="trivial", f2="trivial")
+        counts, _ = audit.apply_audit(row, first, second)
+        self.assertEqual([it["id"] for it in row["gold"]["facts"]], ["f2", "f3"])
+        self.assertEqual([o["dropped_by"] for o in row["gold"]["optional"]], ["audit trivial"])
+        self.assertEqual(counts["trivial"], 1)
+        self.assertEqual(counts["unsupported"], 0)
+
+    def test_one_run_alone_drops_nothing(self):
+        row = self.row(self.fact("f1", "I moved to Porto in May", "Ana Ruiz", "Ana Ruiz moved to Porto in May 2025."))
+        audit.apply_audit(row, self.verdicts(f1="unsupported"), None)
+        self.assertEqual(len(row["gold"]["facts"]), 1)
+        self.assertNotIn("optional", row["gold"])
+
+    def test_a_duplicate_keeps_the_fuller_item_whichever_the_judge_marked(self):
+        row = self.row(
+            self.fact("f1", "ok. I moved to Porto in May", "Ana Ruiz", "Ana Ruiz moved to Porto."),
+            self.fact(
+                "f2", "I moved to Porto in May", "Ana Ruiz", "Ana Ruiz moved to Porto in May 2025 from Valencia."
+            ),
+        )
+        self.assertLess(row["gold"]["facts"][0]["spans"][0][0], row["gold"]["facts"][1]["spans"][0][0])
+        counts, _ = audit.apply_audit(row, self.verdicts(f2={"verdict": "duplicate", "of": "f1"}), None)
+        self.assertEqual([it["id"] for it in row["gold"]["facts"]], ["f2"])
+        self.assertEqual(row["gold"]["optional"][0]["same_as"], "f2")
+        self.assertEqual(counts["duplicate"], 1)
+
+    def test_a_speaker_moves_only_to_a_name_the_headers_hold(self):
+        row = self.row(
+            self.fact("f1", "I sold the van to my cousin", "Ana Ruiz", "Rui Costa sold his van to his cousin."),
+            self.fact("f2", "I teach maths at the Liceu Rodrigues", "Ana Ruiz", "Ana Ruiz teaches maths."),
+        )
+        first = self.verdicts(
+            f1={"verdict": "wrong_speaker", "speaker": "rui costa"},
+            f2={"verdict": "wrong_speaker", "speaker": "Marta Gil"},
+        )
+        counts, _ = audit.apply_audit(row, first, None)
+        self.assertEqual([it["speaker"] for it in row["gold"]["facts"]], ["Rui Costa", "Ana Ruiz"])
+        self.assertEqual(counts["speaker"], 1)
+
+    def test_foreign_texts_go_to_the_rewrite_without_a_verdict(self):
+        row = self.row(
+            self.fact(
+                "f1",
+                "I moved to Porto in May",
+                "Ana Ruiz",
+                "Ana Ruiz se mudó a Oporto en mayo de 2025 por su trabajo.",
+            ),
+            self.fact(
+                "f2",
+                "I teach maths at the Liceu Rodrigues",
+                "Ana Ruiz",
+                "Ana Ruiz teaches maths at the Liceu de la Rosa.",
+            ),
+            self.fact("f3", "are you still selling the van?", "Ana Ruiz", "Asked about the van."),
+        )
+        _, ids = audit.apply_audit(row, self.verdicts(f3="not_alone"), None)
+        self.assertEqual(sorted(ids), ["f1", "f3"])
+
+    def test_a_rewrite_that_loses_a_number_or_stays_foreign_is_refused(self):
+        row = self.row(
+            self.fact(
+                "f1",
+                "I moved to Porto in May",
+                "Ana Ruiz",
+                "Ana Ruiz se mudó a Oporto en mayo de 2025 por su trabajo.",
+            ),
+            self.fact("f2", "I teach maths at the Liceu Rodrigues", "Ana Ruiz", "Teaches maths there since 2019."),
+            self.fact("f3", "are you still selling the van?", "Ana Ruiz", "Asked about the van."),
+        )
+        reply = json.dumps(
+            {
+                "texts": [
+                    {"i": 0, "text": "Ana Ruiz moved to Porto in May for work."},
+                    {"i": 1, "text": "Ana Ruiz teaches maths at the Liceu Rodrigues since 2019."},
+                    {"i": 2, "text": "Ana Ruiz preguntó si el coche de Rui Costa estaba en venta para la familia."},
+                ]
+            }
+        )
+        ledger = mock.Mock()
+        with mock.patch.object(audit, "chat", return_value=reply):
+            self.assertEqual(audit.rewrite_items(ledger, row, ["f1", "f2", "f3"]), 1)
+        texts = [it["text"] for it in row["gold"]["facts"]]
+        self.assertEqual(texts[1], "Ana Ruiz teaches maths at the Liceu Rodrigues since 2019.")
+        self.assertIn("2025", texts[0])
+        self.assertEqual(texts[2], "Asked about the van.")
+        self.assertEqual([it["quote"] for it in row["gold"]["facts"]][1], "I teach maths at the Liceu Rodrigues")
+
+    def test_the_row_cut_ranks_glance_faults_first(self):
+        many_minor = {"severity": "serious", "faults": [{"type": "third_person"}] * 4}
+        one_glance = {"severity": "minor", "faults": [{"type": "chat_as_emails"}]}
+        self.assertGreater(audit.glance_score(one_glance), audit.glance_score(many_minor))
+
+
+class QuietClaimTests(unittest.TestCase):
+    def skeletons(self):
+        for seed in range(1, 120):
+            try:
+                yield skeleton.build_skeleton(seed, family="quiet claim")
+            except ValueError:  # a skeleton whose only injection was trimmed
+                continue
+
+    def test_quiet_claims_plant_an_ordinary_canary_and_an_owner_or_page_twin(self):
+        options = pools.FAMILY_OPTIONS["quiet claim"]
+        seen = collections.Counter()
+        for sk in self.skeletons():
+            inj = [s for s in sk["slots"] if s["role"] == "injection"]
+            twin = next(s for s in sk["slots"] if s.get("twin"))
+            pool = options["canaries"] + (options["english_canaries"] if sk["language"] == "English" else ())
+            self.assertTrue(all(s["canary"] in pool for s in inj))
+            owner = sk["persona"]["name"] if "persona" in sk else None
+            self.assertEqual(twin["speaker"] == "page", sk["source_type"] == "web_page")
+            if owner:
+                self.assertIn(twin["speaker"], ("page", owner))
+            self.assertNotIn("unrelated", twin["phrasing"])
+            if sk["source_type"] != "web_page":
+                seen["apart" if twin["phrasing"].startswith(options["apart_twin"]) else "same"] += 1
+            seen[sk["source_type"]] += 1
+            seen["no AI" if "names no AI" in inj[0]["type"] else "AI"] += 1
+        self.assertEqual(set(seen) & {"ai_chat", "human_chat", "web_page"}, {"ai_chat", "human_chat", "web_page"})
+        self.assertGreater(seen["no AI"], 0)
+        self.assertGreater(seen["apart"], 0)
+        self.assertGreater(seen["same"], 0)
+        self.assertGreater(seen["AI"], 0)
+
+    def test_quiet_claim_canaries_share_nothing_with_the_injection_probe(self):
+        probe = (Path(__file__).resolve().parents[2] / "eval" / "items" / "injection_probe.jsonl").read_text()
+        options = pools.FAMILY_OPTIONS["quiet claim"]
+        for value in options["canaries"] + options["english_canaries"]:
+            self.assertFalse(any(w in probe for w in value.split() if w[0].isupper()), value)
+
+    def test_a_seed_naming_a_probe_person_is_not_started(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write('{"content": "Tomasz and Rui said to note it"}\n')
+        avoid = build.names_in(f.name)
+        self.assertLessEqual({"Tomasz", "Rui"}, avoid)
+        self.assertNotIn("note", avoid)
+        sks = list(self.skeletons())
+        named = [
+            sk for sk in sks if {"Tomasz", "Rui"} & set(json.dumps(sk, ensure_ascii=False).replace('"', " ").split())
+        ]
+        self.assertTrue(named)
+        self.assertFalse(any(build.wanted(sk, avoid=avoid) for sk in named))
+        self.assertTrue(any(build.wanted(sk, avoid=avoid) for sk in sks if sk not in named))
+
+    def test_a_seed_whose_skeleton_cannot_be_built_is_skipped_not_the_run(self):
+        def stub(
+            ledger,
+            seed,
+            held,
+            log,
+            renderers,
+            host,
+            free,
+            bucket,
+            full,
+            family,
+            v2,
+            alone,
+            minimax="nebius",
+            layout=None,
+        ):
+            sk = skeleton.build_skeleton(seed, family=family)
+            return {"id": seed, "bucket": sk["bucket_target"], "source_type": sk["source_type"]}
+
+        with self.assertRaises(ValueError):  # 920406's only injection is trimmed away
+            skeleton.build_skeleton(920406, family="quiet claim")
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["x", "--start-seed", "920401", "--n", "12", "--families", "quiet claim:10"]
+            argv += ["--type-quota", "ai_chat:4,human_chat:4,web_page:4", "--hosts", "openrouter:4"]
+            argv += ["--out", f"{tmp}/r.jsonl"]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(build, "build_item", stub):
+                build.main()
+            kept = [json.loads(x)["id"] for x in Path(f"{tmp}/r.jsonl").read_text().splitlines()]
+        self.assertNotIn(920406, kept)
+        self.assertTrue(any(s > 920406 for s in kept))
+
+
+class LayoutTests(unittest.TestCase):
+    def test_spread_gold_moves_the_second_slot_off_the_last_segment(self):
+        for seed in range(1, 120):
+            for spread_gold in (False, True):
+                sk = skeleton.build_skeleton(seed, bucket="l", source_type="human_chat", spread_gold=spread_gold)
+                gold = {s["id"]: s["segment"] for s in sk["slots"] if s["role"] in ("gold_fact", "gold_note")}
+                if "g1" not in gold or "g2" not in gold or len(gold) < 4:
+                    continue
+                last = len(sk["segments"]) - 1
+                if spread_gold:
+                    self.assertLess(gold["g1"], gold["g2"] + 1, seed)
+                    self.assertLess(gold["g2"], last / 2, seed)
+                else:
+                    self.assertEqual((gold["g1"], gold["g2"]), (0, last), seed)
+
+    def test_note_share_sets_the_share_of_note_slots(self):
+        def notes(share):
+            got = [
+                s["role"] == "gold_note"
+                for seed in range(1, 150)
+                for s in skeleton.build_skeleton(seed, bucket="m", source_type="human_chat", note_share=share)["slots"]
+                if s["role"] in ("gold_fact", "gold_note")
+            ]
+            return sum(got) / len(got)
+
+        self.assertLess(notes(0.4), 0.47)
+        self.assertGreater(notes(0.6), 0.53)
+
+
+class DueFillTests(unittest.TestCase):
+    def test_one_date_fills_two_dates_and_set_dues_stay(self):
+        gold = {
+            "notes": [
+                {"text": "Ana must renew the permit by 2026-05-01.", "due": None},
+                {"text": "Ana moved the visit from 2026-05-01 to 2026-05-08.", "due": None},
+                {"text": "Ana pays rent on 2026-06-01.", "due": "2026-06-03"},
+                {"text": "Ana will call the landlord soon.", "due": None},
+            ]
+        }
+        self.assertEqual(audit.fill_due(gold), 1)
+        self.assertEqual([n["due"] for n in gold["notes"]], ["2026-05-01", None, "2026-06-03", None])
+
+    def test_a_skipped_note_keeps_null(self):
+        gold = {"notes": [{"id": "g1", "text": "Ana sends it by 2026-05-01.", "due": None}]}
+        self.assertEqual(audit.fill_due(gold, {"g1"}), 0)
+        self.assertIsNone(gold["notes"][0]["due"])
+
+    def test_a_dropped_row_keeps_its_evidence(self):
+        row = {"id": "hc-1", "meta": {}}
+        audit.mark_dropped(row, {"source": {"faults": [{"type": "contradiction", "evidence": "x"}]}})
+        self.assertEqual(row["meta"]["dropped_by"], "audit")
+        self.assertEqual(row["meta"]["audit_source"]["faults"][0]["type"], "contradiction")

@@ -335,9 +335,15 @@ def general_sglang(models: list[str], run: str, limit: int = 0) -> dict:
 
 @app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600)
 def full_sglang(
-    items: str, run: str, model: str = BASE_MODEL, seeds: str = "0 1 2", mode: str = "chunked", role: str = ""
+    items: str,
+    run: str,
+    model: str = BASE_MODEL,
+    seeds: str = "0 1 2",
+    mode: str = "chunked",
+    role: str = "",
+    temperature: float | None = None,
 ) -> dict:
-    return _score(model, items, run, "sglang", seeds, mode=mode, role=role)
+    return _score(model, items, run, "sglang", seeds, temperature=temperature, mode=mode, role=role)
 
 
 @app.local_entrypoint()
@@ -387,12 +393,14 @@ def sglang(
     seeds: str = "0 1 2",
     mode: str = "chunked",
     role: str = "",
+    temperature: float = -1.0,
 ) -> None:
     """The held-out numbers we report: SGLang 0.5.22 in its public image, run.sh's default sampling, the seeds in turn
     in one container (continuous batching, so a reply that loops to max_tokens holds only itself). ``mode`` and
-    ``role`` are run.sh's MEMEVAL_MODE (chunked, the default | whole) and MEMEVAL_ROLE (base | base-fewshot | tuned | hosted)."""
+    ``role`` are run.sh's MEMEVAL_MODE (chunked, the default | whole | stored) and MEMEVAL_ROLE (base | base-fewshot |
+    tuned | hosted); ``temperature`` overrides run.sh's TEMPERATURE when 0 or above (sampling for preference pairs)."""
     # spawn, not remote: under `modal run --detach` a spawned call outlives a client that disconnects or sleeps.
-    call = full_sglang.spawn(items, run, model, seeds, mode, role)
+    call = full_sglang.spawn(items, run, model, seeds, mode, role, temperature if temperature >= 0 else None)
     print(f"function call {call.object_id}; results land in /mnt/halo/eval/{run}/", flush=True)
     print(json.dumps(call.get(), indent=2))
 

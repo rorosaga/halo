@@ -48,7 +48,7 @@ save_strategy: epoch                  # one checkpoint per epoch; the pick is me
 save_total_limit: 3
 save_only_model: true
 eval_strategy: steps
-eval_steps: 10                        # 40 rows: about 9 s an eval (the pilot read 13 rows in 3 s)
+eval_steps: 25                        # 27 evals over 675 steps; 40 rows, about 9 s each (the pilot read 13 rows in 3 s)
 log_decoded_samples: true
 logging_steps: 1
 logging_first_step: true
