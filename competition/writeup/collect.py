@@ -10,6 +10,7 @@ import glob
 import hashlib
 import importlib.util
 import json
+import random
 import re
 import sys
 from collections import Counter
@@ -1085,6 +1086,106 @@ def collect_laptop(folder: Path) -> dict:
     }
 
 
+def collect_short_gap(probe: Path, export: Path) -> dict:
+    """How short a source the page's models met: the probe's look-alike twins against the shortest whole memory
+    source of each split in ``export`` (the record's training export), in characters, recounted from the files."""
+    twins = sorted(len(r["content"]) for r in _read_jsonl(probe) if r["id"].endswith("-twin"))
+    if not twins:
+        raise SystemExit(f"{probe}: no twin rows")
+
+    def whole(name: str) -> list[int]:
+        rows = _read_jsonl(export / name)
+        return sorted(len(r["content"]) for r in rows if r.get("mode") == "whole" and r.get("source") != "replay")
+
+    train, held, val = whole("train.jsonl"), whole("heldout.jsonl"), whole("validation.jsonl")
+    return {
+        "sources": [_tail(probe), _tail(export / "train.jsonl", 4)],
+        "sha256": [_sha256(probe), _sha256(export / "train.jsonl")],
+        "twins": [len(twins), twins[0], twins[len(twins) // 2], twins[-1]],
+        "train_min": train[0],
+        "train_under_4000": sum(n < 4000 for n in train),
+        "train_whole": len(train),
+        "heldout_min": held[0],
+        "validation_min": val[0],
+    }
+
+
+def _paired(ref: dict, run: dict) -> list[float]:
+    """Mean difference run minus ref over shared rows, with the 2.5 and 97.5 percentiles of 2000 item resamples drawn
+    by random.Random(0), as halo-eval's paired_val.py does."""
+    keys = sorted(set(ref) & set(run))
+    diffs = [run[k] - ref[k] for k in keys]
+    rng = random.Random(0)
+    boots = sorted(sum(rng.choice(diffs) for _ in keys) / len(keys) for _ in range(2000))
+    return [round(sum(diffs) / len(diffs), 1), round(boots[50], 1), round(boots[1949], 1)]
+
+
+def collect_picker(folder: Path, items: Path, removed: list[str]) -> dict:
+    """halo-eval's picker pilot (one run folder per model, 3 seeds) read on its clean rows: the ``removed`` rows,
+    which must be null rows of ``items``, are left out. Each model's 60-row score per seed must match its report;
+    every figure kept is recounted from the per-row scores, and pairs are bootstrapped as paired_val.py does."""
+    rows = _read_jsonl(items)
+    kinds = {r["id"]: r for r in rows}
+    sha = _sha256(items)
+    out = {}
+    for run in sorted(folder.glob("picker-*")):
+        report = _read_json(run / "report.json")
+        if report["items_sha256"] != sha:
+            raise SystemExit(f"{run}: scored {report['items_sha256'][:12]}, not {items.name}")
+        seeds = {}
+        for seed in report["sampling"]["seeds"]:
+            scored = _read_jsonl(run / f"scores_seed{seed}.jsonl")
+            if {r["id"] for r in scored} != set(kinds):
+                raise SystemExit(f"{run} seed {seed}: its rows are not the items file's")
+            whole = 100 * sum(r["score"] for r in scored) / len(scored)
+            if abs(whole - report["per_seed"][str(seed)]["overall"]["score"]) > 0.05:
+                raise SystemExit(f"{run} seed {seed}: rows give {whole:.2f}, not its report's score")
+            if any("null" not in r["kinds"] for r in scored if r["id"] in removed):
+                raise SystemExit(f"{run}: a removed row is not a null row")
+            clean = [r for r in scored if r["id"] not in removed]
+
+            def mean(xs: list[dict]) -> float | None:
+                return round(100 * sum(r["score"] for r in xs) / len(xs), 1) if xs else None
+
+            seeds[str(seed)] = {
+                "all": round(whole, 1),
+                "score": mean(clean),
+                "by_row": {r["id"]: 100 * r["score"] for r in clean},
+                "null": mean([r for r in clean if "null" in r["kinds"]]),
+                "quotes_exact": round(
+                    100
+                    * sum(bool(r["quotes_exact"]) for r in clean if r["quotes_exact"] is not None)
+                    / sum(r["quotes_exact"] is not None for r in clean),
+                    1,
+                ),
+                "full": mean([r for r in clean if r["hit_length"] == "full"]),
+                "snippet": mean([r for r in clean if r["hit_length"] == "snippet"]),
+                "many_hits": mean([r for r in clean if r["hits"] >= 23]),
+            }
+        out[run.name.removeprefix("picker-")] = {"model": report["model"], "seeds": seeds}
+    names = list(out)
+    pairs = {
+        f"{b}|{a}": [_paired(out[a]["seeds"][k]["by_row"], out[b]["seeds"][k]["by_row"]) for k in out[a]["seeds"]]
+        for a in names
+        for b in names
+        if a != b
+    }
+    for v in out.values():
+        for x in v["seeds"].values():
+            del x["by_row"]
+    clean_rows = [r for r in rows if r["id"] not in removed]
+    return {
+        "sources": [_tail(folder, 3), _tail(items, 3)],
+        "sha256": [sha],
+        "rows": len(rows),
+        "clean": len(clean_rows),
+        "removed": removed,
+        "null_clean": sum("null" in r["kinds"] for r in clean_rows),
+        "models": out,
+        "pairs": pairs,
+    }
+
+
 def collect_name_sheet(path: Path) -> dict:
     """halo-data's name-sheet trial: the same seeds built without and with the shared sheet of names. Each side's
     cost a kept row must be its spend over its kept rows."""
@@ -2034,6 +2135,19 @@ def main() -> None:
         help="halo-eval's Q4_K_M against bf16 comparison and the two run folders",
     )
     ap.add_argument("--laptop", type=Path, help="halo-train's laptop-run folder")
+    ap.add_argument(
+        "--picker",
+        nargs="+",
+        metavar="FOLDER ITEMS [REMOVED_ID ...]",
+        help="halo-eval's picker run folders, the items file they scored, and the row ids taken out of it",
+    )
+    ap.add_argument(
+        "--short-gap",
+        type=Path,
+        nargs=2,
+        metavar=("PROBE", "EXPORT"),
+        help="the injection probe items and the record's training export, for the short-source gap",
+    )
     ap.add_argument("--name-sheet", type=Path, help="halo-data's name_sheet_trial.json")
     ap.add_argument("--a2-gold", type=Path, help="halo-data's gold_counts.a2.json: run A2's train gold in steps")
     ap.add_argument("--replay", type=Path, help="the frozen replay file (halo-train's rows.jsonl)")
@@ -2198,6 +2312,10 @@ def main() -> None:
             "gguf": collect_gguf(args.gguf) if args.gguf else None,
             "q4": collect_q4(*args.q4) if args.q4 else None,
             "laptop": collect_laptop(args.laptop) if args.laptop else None,
+            "picker": collect_picker(Path(args.picker[0]), Path(args.picker[1]), args.picker[2:])
+            if args.picker
+            else None,
+            "short_gap": collect_short_gap(*args.short_gap) if args.short_gap else None,
             "overlap": collect_overlap(*args.overlap) if args.overlap else None,
             "any_mention": collect_any_mention(*args.any_mention, heldout, compare) if args.any_mention else None,
             "seed_merge": collect_seed_merge(args.seed_merge, _page_names(heldout, compare))

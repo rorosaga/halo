@@ -6,10 +6,13 @@ Reads EXPORT_DIR/<split>.sft.jsonl (what Halo trains on) and EXPORT_DIR/<split>.
 Checks: every row is [system, user, assistant]; its system prompt is the one memeval serves, and a whole row's
 prompt is exactly memeval's for that row; every target is schema 3 in the frozen key order; every row fits the SFT
 config's max_length. A replay row (source 'replay') is checked as the base's reply instead: a user turn, then text or
-calls of its declared tools whose arguments parse, each answered by a tool turn before the next reply. With --chat_template, each row is rendered by transformers' chat-template renderer: the served prompt must be
+calls of its declared tools whose arguments parse, each answered by a tool turn before the next reply. --picker adds
+evidence-picker rows: [system, user, assistant] with gen.picker's frozen PICKER_PROMPT, each passing the picker
+scorer's row check (its own target scores 1), counted with --tokenizer. With --chat_template, each row is rendered by transformers' chat-template renderer: the served prompt must be
 a prefix of the trained text, and the template's dated default system prompt must appear in neither. Then prints rows, tokens, optimizer steps, wall time and dollars at three rates. With no
 test_size in the config the eval rows are --eval_rows validation rows (sft_dataset.py), priced at their mean length.
-Stdlib and memeval only (transformers for --chat_template). Exits 1 on any failed check.
+Stdlib, memeval and the picker scorer (transformers for --chat_template, tokenizers for --tokenizer). Exits 1 on any
+failed check.
 """
 
 import argparse
@@ -20,8 +23,11 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eval"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data"))
+from gen.picker import PICKER_PROMPT  # noqa: E402
 from memeval.items import load_items  # noqa: E402
 from memeval.prompt import SYSTEM_PROMPT, build_messages  # noqa: E402
+from picker.rows import validate_row  # noqa: E402
 
 CONFIG = Path(__file__).resolve().parent / "configs/sft-ministral3-8b-lora.yaml"
 FACT_KEYS = ["quote", "text", "speaker", "kind", "fade"]
@@ -107,10 +113,39 @@ def _replay_errors(row: dict) -> list[str]:
     return errors
 
 
+def picker_errors(row: dict) -> list[str]:
+    """An evidence-picker row: [system, user, assistant] under the frozen picker prompt, and a well-formed row whose
+    own target scores 1 against its gold."""
+    if [m["role"] for m in row.get("prompt", [])] != ["system", "user", "assistant"]:
+        return [f"{row.get('id')}: picker roles"]
+    errors = [f"{row['id']}: {e}" for e in validate_row(row)]
+    if row["prompt"][0]["content"] != PICKER_PROMPT:
+        errors.append(f"{row['id']}: the system prompt is not the frozen PICKER_PROMPT")
+    return errors
+
+
+def _picker_rows(path: str, tokenizer_path: str | None) -> tuple[list[dict], dict, list[str]]:
+    """Picker rows as trained (id, source, prompt), their token counts (messages' tokens plus the template slack)
+    and their faults."""
+    if not tokenizer_path:
+        sys.exit("--picker needs --tokenizer, the model's tokenizer.json, to count the rows")
+    # tokenizers is needed only with --picker
+    from tokenizers import Tokenizer  # noqa: PLC0415
+
+    tok = Tokenizer.from_file(tokenizer_path)
+    rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    errors = [e for r in rows for e in picker_errors(r)]
+    counts = {
+        r["id"]: (sum(len(tok.encode(m["content"]).ids) for m in r["prompt"]) + TEMPLATE_SLACK, "picker", "tokenizers")
+        for r in rows
+    }
+    return [{"id": r["id"], "source": "picker", "prompt": r["prompt"]} for r in rows], counts, errors
+
+
 def _served_checks(rows: list[dict], export_rows: Path, template: str | None) -> list[str]:
     """The trained prompt against the one memeval sends: system prompt, whole-row messages, rendered text."""
     errors = []
-    memory = [r for r in rows if r.get("source") != "replay"]
+    memory = [r for r in rows if r.get("source") not in ("replay", "picker")]
     if {r["prompt"][0]["content"] for r in memory} != {SYSTEM_PROMPT}:
         errors.append("the system prompt is not memeval's SYSTEM_PROMPT")
     served = {item["id"]: build_messages(item) for item in load_items(export_rows)}
@@ -143,6 +178,8 @@ def main():
     ap.add_argument(
         "--no_replay", action="store_true", help="leave out replay rows, as sft_dataset.py does (ablation)"
     )
+    ap.add_argument("--picker", help="evidence-picker train rows to add, as sft_dataset.py --picker does")
+    ap.add_argument("--tokenizer", help="tokenizer.json, to count the --picker rows")
     args = ap.parse_args()
     cfg = CONFIG.read_text()
     max_length = _config_value(cfg, "max_length", int)
@@ -180,6 +217,17 @@ def main():
                 errors.append(f"{r['id']}: no token count in {args.split}.jsonl")
             elif tokens[r["id"]][0] + TEMPLATE_SLACK > max_length:
                 errors.append(f"{r['id']}: {tokens[r['id']][0]} tokens, over max_length {max_length}")
+    if args.picker:
+        picker, picker_tokens, picker_faults = _picker_rows(args.picker, args.tokenizer)
+        duplicates = {r["id"] for r in picker} & {r["id"] for r in rows}
+        errors += picker_faults + [f"{i}: id in both the export and --picker" for i in sorted(duplicates)]
+        errors += [
+            f"{i}: {n} tokens, over max_length {max_length}"
+            for i, (n, _, _) in picker_tokens.items()
+            if n > max_length
+        ]
+        rows += picker
+        tokens.update(picker_tokens)
     if not errors:
         errors += _served_checks(rows, d / f"{args.split}.jsonl", args.chat_template)
     for e in errors[:20]:
@@ -189,6 +237,7 @@ def main():
     total = sum(t for t, _, _ in counted)
     whole = sum(1 for _, m, _ in counted if m == "whole")
     replay = sum(1 for _, m, _ in counted if m == "replay")
+    picked = sum(1 for _, m, _ in counted if m == "picker")
     train_rows = math.floor(n * (1 - test_size))
     train_tokens = total * (1 - test_size)
     eval_tokens = total * test_size
@@ -202,7 +251,8 @@ def main():
         eval_tokens = args.eval_rows * sum(val) / max(len(val), 1)
     steps = math.ceil(train_rows / accum) * math.ceil(epochs)
     _say(
-        f"{args.split}.sft.jsonl: {n} rows ({whole} whole, {n - whole - replay} chunk, {replay} replay), {total:,} tokens, "
+        f"{args.split}.sft.jsonl: {n} rows ({whole} whole, {n - whole - replay - picked} chunk, {replay} replay, "
+        f"{picked} picker), {total:,} tokens, "
         f"mean {total / max(n, 1):,.0f}, max {max((t for t, _, _ in counted), default=0):,} "
         f"({counted[0][2] if counted else '?'})"
     )

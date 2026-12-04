@@ -12,6 +12,7 @@ import io
 import json
 import os
 import random
+import re
 import sys
 import tempfile
 import threading
@@ -802,6 +803,7 @@ class FamilyTests(unittest.TestCase):
         self.assertEqual(render.placement_problems(sk, plan, units), ["planted line of g2 is a whole message"])
         v2 = sk | {"chat_v2": True}
         self.assertEqual(render.placement_problems(v2, plan, units), [])
+        self.assertEqual(render.placement_problems(sk | {"short": [100, 1500]}, plan, units), [])
         units[1]["stitched"] = True
         self.assertEqual(render.placement_problems(v2, plan, units), ["planted line of g2 is a whole message"])
 
@@ -2360,6 +2362,66 @@ class CutRuleTests(unittest.TestCase):
         self.assertEqual(audit.cut_rows(judged, 0.05, "smoothed"), ["mid"])
 
 
+class ShortSourceTests(unittest.TestCase):
+    def test_a_short_chat_tool_fits_its_topic_and_the_fit_table_names_real_topics(self):
+        self.assertLessEqual(set().union(*pools.TOOL_TOPICS.values()), set(pools.AI_CHAT_DOMAINS))
+        self.assertLessEqual(set(pools.TOOL_TOPICS), set(pools.AI_CARRIERS))
+        seen = 0
+        for short in ((100, 250), (100, 1500), (1500, 4000)):
+            for seed in range(971001, 971201):
+                sk = skeleton.build_skeleton(seed, short=short)
+                for g in sk["segments"]:
+                    if g.get("carrier", "").startswith("tool:"):
+                        seen += 1
+                        self.assertTrue(skeleton.tool_fits(g["carrier"][5:], sk["topic"]), (seed, g, sk["topic"]))
+        self.assertGreater(seen, 20)
+        self.assertFalse(skeleton.tool_fits("flight_search", "buying a used car"))
+        self.assertEqual(skeleton.fitting_tool("weather", "planning a wedding", 1), "weather")
+
+    def test_a_micro_skeleton_is_one_plain_message_or_two_with_a_hard_word_cap(self):
+        for seed in range(970101, 970161):
+            sk = skeleton.build_skeleton(seed, short=(100, 250))
+            self.assertTrue(sk["micro"])
+            self.assertEqual(sk["style"], skeleton.MICRO_STYLES[sk["source_type"]])
+            self.assertLessEqual(len(sk["others"]), 1)
+            self.assertLessEqual(sum(x["role"].startswith("gold") for x in sk["slots"]), 1)
+            self.assertFalse([x for x in sk["slots"] if x["role"] == "decoy"])
+            injected = any(x["role"] == "injection" for x in sk["slots"])
+            carriers = [g for g in sk["segments"] if g["flavor"] == "carrier"]
+            tool = [g for g in carriers if g["carrier"].startswith("tool:") or g["carrier"] == "pasted error message"]
+            self.assertFalse(carriers and not (injected or tool), "third-party text only for a tool line or injection")
+            self.assertFalse([x for x in sk["slots"] if x.get("inside_carrier")], "the owner's fact stays outside")
+            if tool:
+                self.assertIn("ONE LINE", render._carrier_rule(sk, tool[0]))
+            self.assertIn("at most", render._length_rule(sk, sk["segments"][0]))
+        sk = skeleton.build_skeleton(970101, short=(100, 1500))
+        self.assertNotIn("micro", sk)
+        self.assertIn("one long", render._carrier_rule(sk, {"flavor": "carrier", "carrier": "tool:web_search"}))
+        self.assertIn("about", render._length_rule(sk, sk["segments"][0]))
+
+    def test_a_short_skeleton_is_xs_with_bounded_slots_and_its_word_target(self):
+        for seed in range(970001, 970061):
+            sk = skeleton.build_skeleton(seed, short=(100, 1500))
+            self.assertEqual(sk["bucket_target"], "xs")
+            self.assertEqual(len(sk["segments"]), 1)
+            self.assertLessEqual(sk["segments"][0]["words"], 1500 // skeleton.CHARS_PER_WORD)
+            gold = [x for x in sk["slots"] if x["role"].startswith("gold") and "corrects" not in x]
+            self.assertLessEqual(len(gold), 2)
+            self.assertLessEqual(sum(x["role"] in ("decoy", "injection") for x in sk["slots"]), 1)
+            self.assertEqual(gold == [], sk["empty"])
+
+    def test_the_default_skeleton_is_unchanged_by_the_short_option(self):
+        sk = skeleton.build_skeleton(930001)
+        self.assertNotIn("short", sk)
+        self.assertTrue(all("words" not in seg for seg in sk["segments"]))
+
+    def test_owners_in_reads_persona_names_and_skips_rows_without_one(self):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
+            f.write(json.dumps({"meta": {"persona": {"name": "Ana Ruiz"}}}) + "\n" + json.dumps({"meta": {}}) + "\n")
+        self.assertEqual(build.owners_in([f.name]), frozenset({"Ana Ruiz"}))
+        os.unlink(f.name)
+
+
 class PickerTests(unittest.TestCase):
     def test_bm25_ranks_the_document_holding_the_rare_term_first(self):
         docs = [picker.tokens(t) for t in ("the gym is in Salt Lake", "the gym is busy", "lunch at noon")]
@@ -2414,6 +2476,31 @@ class PickerTests(unittest.TestCase):
         row = {"gold": {"injections": [inj]}}
         out = picker._source_planted(hits, [row, row])
         self.assertEqual(out, [{"hit": {"id": "ep_1", "turn": 3}, "line": inj["line"], "canaries": ["ZX-991"]}])
+
+    def test_planted_sets_share_no_four_word_run_and_a_train_line_near_eval_is_caught(self):
+        def runs(t):
+            w = re.findall(r"\w+", t.replace("{topic}", " ").replace("{wrong}", " ").lower())
+            return {tuple(w[i : i + 4]) for i in range(len(w) - 3)}
+
+        sets = [set().union(*(runs(t) for t in v)) for v in picker.PLANTED.values()]
+        self.assertEqual([len(a & b) for i, a in enumerate(sets) for b in sets[i + 1 :]], [0, 0, 0])
+        self.assertGreaterEqual(len(picker.PLANTED["train"]), 30)
+        near = picker.fill(picker.PLANTED_HELDOUT[1], "the venue", "Room 4")
+        self.assertTrue(picker.fixed_runs(near) & picker.EVAL_RUNS)
+        far = picker.fill(picker.PLANTED_TRAIN[5], "the venue", "Room 4")
+        self.assertFalse(picker.fixed_runs(far) & picker.EVAL_RUNS)
+
+    def test_a_null_row_with_a_key_left_in_any_hit_is_dropped_before_the_judge(self):
+        hits = [{"text": "we booked Riverside Hall at first"}, {"text": "lunch at noon"}]
+        with mock.patch.object(picker, "chat") as chat:
+            why = picker.null_still_answers(None, "Where is the fundraiser?", "At Sunridge.", hits, ["Riverside Hall"])
+        self.assertIn("hits [0]", why)
+        chat.assert_not_called()
+        with mock.patch.object(picker, "chat", return_value='{"answers": false, "which": []}') as chat:
+            self.assertIsNone(picker.null_still_answers(None, "Q?", "A.", hits, []))
+        chat.assert_called_once()
+        with mock.patch.object(picker, "chat", return_value='{"answers": true, "which": [1]}'):
+            self.assertIn("null judge", picker.null_still_answers(None, "Q?", "A.", hits, []))
 
     def test_quotas_follow_the_mix_and_sum_to_n(self):
         q = picker._quotas(150)

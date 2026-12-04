@@ -401,6 +401,16 @@ def names_in(path):
     return frozenset((_FIRSTS | _LASTS) & words)
 
 
+def owners_in(paths):
+    """The owners' names of every row in these JSONL row files (rows with no persona, such as replay rows, add none)."""
+    names = set()
+    for path in paths:
+        with open(path) as f:
+            rows = (json.loads(line) for line in f if line.strip())
+            names |= {r["meta"]["persona"]["name"] for r in rows if "persona" in r.get("meta", {})}
+    return frozenset(names)
+
+
 def wanted(sk, planned_empty=False, decoy_kinds=(), avoid=frozenset()):
     """Whether a skeleton passes the run's seed filters: planned empty when asked, naming none of `avoid`, and holding
     a decoy of one of `decoy_kinds` when any are named."""
@@ -518,6 +528,7 @@ def build_item(
             "seed": seed,
             "held_out": held_out,
             "persona": sk["persona"],
+            **({"short": sk["short"]} if sk.get("short") else {}),
             "others": sk["others"],
             "topic": sk["topic"],
             "language": sk["language"],
@@ -617,6 +628,16 @@ def main():
     ap.add_argument(
         "--name-sheet", action="store_true", help="the planner fixes shared names, places, amounts and dates"
     )
+    ap.add_argument(
+        "--short",
+        help="LO:HI: short sources of LO to HI characters, bucket xs, with the short mix (skeleton.SHORT_MIX)",
+    )
+    ap.add_argument(
+        "--avoid-owners-in",
+        nargs="*",
+        default=[],
+        help="row files (JSONL): start only seeds whose owner is the owner of none of their rows",
+    )
     ap.add_argument("--note-share", type=float, help="share of gold slots that are notes (default: the skeleton's)")
     ap.add_argument(
         "--avoid-names-in",
@@ -686,10 +707,13 @@ def main():
     if set(decoy_kinds) - set(pools.DECOY_TYPES):
         raise ValueError(f"--decoy-kinds names {sorted(set(decoy_kinds) - set(pools.DECOY_TYPES))}")
     avoid = names_in(args.avoid_names_in) if args.avoid_names_in else frozenset()
-    layout = {"spread_gold": args.spread_gold, "name_sheet": args.name_sheet} | (
-        {"note_share": args.note_share} if args.note_share is not None else {}
+    layout = (
+        {"spread_gold": args.spread_gold, "name_sheet": args.name_sheet}
+        | ({"note_share": args.note_share} if args.note_share is not None else {})
+        | ({"short": tuple(int(x) for x in args.short.split(":"))} if args.short else {})
     )
-    filtered = args.planned_empty or bool(decoy_kinds) or bool(avoid)
+    owners_taken = owners_in(args.avoid_owners_in)
+    filtered = args.planned_empty or bool(decoy_kinds) or bool(avoid) or bool(owners_taken)
     family_quota = (
         {n: int(k) for n, k in (x.rsplit(":", 1) for x in args.families.split("|"))} if args.families else {}
     )
@@ -744,7 +768,11 @@ def main():
                     log(f"seed {s} SKIPPED: {e!r}")
                     continue
                 keys = [k for k in (sk.get("bucket_target"), sk.get("source_type"), family) if k in quota]
-                if any(full(k) for k in keys) or (filtered and not wanted(sk, args.planned_empty, decoy_kinds, avoid)):
+                if (
+                    any(full(k) for k in keys)
+                    or (filtered and not wanted(sk, args.planned_empty, decoy_kinds, avoid))
+                    or sk.get("persona", {}).get("name") in owners_taken
+                ):
                     continue
                 fut = ex.submit(
                     build_item,

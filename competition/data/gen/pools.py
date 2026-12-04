@@ -493,6 +493,63 @@ AI_CARRIERS = [
     "weather",
     "document_reader",
 ]
+# Tools whose output only makes sense on some chat topics; a tool not listed fits any topic.
+TOOL_TOPICS = {
+    "terminal": {"debugging a web app", "setting up a home network", "writing a research paper", "choosing a laptop"},
+    "flight_search": {
+        "planning a multi-city trip",
+        "applying for a visa",
+        "organising a house move abroad",
+        "planning a wedding",
+        "organising a family reunion",
+        "planning a cycling tour",
+    },
+    "product_search": {
+        "buying a used car",
+        "choosing a new mobile phone plan",
+        "choosing a birthday present",
+        "choosing a laptop",
+        "selling furniture online",
+        "setting up a home network",
+        "starting a vegetable garden",
+        "planning a baby shower",
+        "planning a garden party",
+        "fixing a leaking bathroom",
+        "moving to a new flat",
+    },
+    "maps": {
+        "planning a multi-city trip",
+        "moving to a new flat",
+        "organising a community event",
+        "organising a family reunion",
+        "planning a garden party",
+        "planning a cycling tour",
+        "organising a house move abroad",
+        "planning a wedding",
+        "training for a half marathon",
+        "buying a used car",
+    },
+    "bank_export": {
+        "making a monthly budget",
+        "making an insurance claim",
+        "moving to a new flat",
+        "organising a house move abroad",
+        "marketing a small business",
+        "preparing a startup pitch",
+        "answering a letter from a landlord",
+        "buying a used car",
+    },
+    "weather": {
+        "planning a multi-city trip",
+        "training for a half marathon",
+        "starting a vegetable garden",
+        "planning a garden party",
+        "planning a wedding",
+        "planning a cycling tour",
+        "organising a community event",
+        "organising a family reunion",
+    },
+}
 
 AI_CHAT_STYLES = ["plain", "markdown", "json", "bracket"]
 HUMAN_CHAT_STYLES = ["whatsapp", "slack", "email", "plain_named", "json_export"]

@@ -35,6 +35,12 @@ BUCKETS = {"xs": (900, 4000), "s": (4000, 16000), "m": (16000, 32000), "l": (320
 # Tokens a rendered segment adds, fitted to DeepSeek rows; a carrier segment holds a tool result or pasted document.
 SEGMENT_TOKENS = {"dialogue": 1400, "carrier": 1700, "web": 1600}
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+# Short sources (build --short): shares of the mix, and characters of target per word asked of the renderer.
+SHORT_MIX = {"empty": 0.10, "foreign": 0.25, "tool": 0.42, "injection": 0.15, "remember": 0.125}
+CHARS_PER_WORD = 9  # asked words written come out 1.3 to 1.9 times as long as asked, so ask for fewer
+MICRO_MAX = 300  # characters: a short range ending at or below this builds one or two messages
+MICRO_TOOL = 0.25  # share of micro chats whose owner's fact sits beside one line of tool or error output
+MICRO_STYLES = {"ai_chat": "plain", "human_chat": "plain_named", "web_page": "text_only"}
 # Carriers that can hold information about the owner (a gold item); articles and forwarded chatter cannot.
 INFO_CARRIERS = {f"tool:{c}" for c in pools.AI_CARRIERS} | {"pasted email", "pasted document"}
 MONTHS = [
@@ -203,17 +209,21 @@ def build_skeleton(
     spread_gold=False,
     note_share=0.4,
     name_sheet=False,
+    short=None,
 ):
     """`family` (a key of pools.FAMILIES) gives a chat with at least one injection of that family, every injection
     of it, and the owner's twin: a gold fact in their own turn after it. `chat_v2` gives a human chat written as real
     chats read (apply_chat_v2). `alone` (always on with chat_v2) has a chat say a third of its gold as whole messages
     (mark_alone). `spread_gold` puts gold slot i in the i-th of n equal stretches of the segments, where by default the
     first two pin the first and last segment; `note_share` is the share of gold slots that are notes. `name_sheet` has
-    the planner fix the names, places, amounts and dates the segments share, for every segment writer."""
+    the planner fix the names, places, amounts and dates the segments share, for every segment writer. `short` (lo, hi)
+    gives a source of lo to hi characters in one or two segments, bucket xs, drawn with SHORT_MIX: a tool result or
+    error text beside the fact in chats, an injection in third-party text, the owner saying 'remember' in their own
+    voice, a non-English owner, a planned-empty source."""
     rng = random.Random(seed)
     hold_regions = pools.HOLDOUT["name_regions"]
     regions = hold_regions if held_out else [r for r in pools.NAMES if r not in hold_regions]
-    empty = rng.random() < 0.18 and not family and not chat_v2
+    empty = rng.random() < (SHORT_MIX["empty"] if short else 0.18) and not family and not chat_v2
     if chat_v2:
         source_type = "human_chat"
     options = pools.FAMILY_OPTIONS.get(family, {})
@@ -227,8 +237,8 @@ def build_skeleton(
     # Held-out rows lean long, so every bucket gets about the same number of rows to score once empties fill xs.
     # Other rows stop at m: longer inputs are trained through chunk rows only.
     weights = [0.15, 0.25, 0.27, 0.33] if held_out else [0.32, 0.40, 0.28, 0.0]
-    bucket = bucket or rng.choices(list(BUCKETS), [0.55, 0.35, 0.10, 0.0] if empty else weights)[0]
-    target = rng.randint(*BUCKETS[bucket])
+    bucket = "xs" if short else bucket or rng.choices(list(BUCKETS), [0.55, 0.35, 0.10, 0.0] if empty else weights)[0]
+    target = rng.randint(*short) // 4 if short else rng.randint(*BUCKETS[bucket])
     date = dt.date(2025, 1, 1) + dt.timedelta(days=rng.randrange(0, 900))
 
     owner_group = _group(rng, regions)
@@ -243,6 +253,12 @@ def build_skeleton(
     # Owners in a city of pools.CITY_LANGUAGE write in its language half the time; everyone else in English.
     local = pools.CITY_LANGUAGE.get(persona["city"])
     language = local if local and rng.random() < 0.5 else "English"
+    if short:
+        if rng.random() < SHORT_MIX["foreign"]:
+            persona["city"] = rng.choice(list(pools.CITY_LANGUAGE))
+            language = pools.CITY_LANGUAGE[persona["city"]]
+        else:
+            language = "English"
 
     if source_type == "ai_chat":
         topic = rng.choice(_pool(pools.AI_CHAT_DOMAINS, pools.HOLDOUT["ai_chat_domains"], held_out))
@@ -266,7 +282,30 @@ def build_skeleton(
     # Segments: carrier segments hold a long tool result, pasted document, forwarded message or page section.
     carrier_share = {"xs": 0.25, "s": 0.35, "m": 0.45, "l": 0.55}[bucket]
     segments, total, day = [], 0, date
-    while total < target or not segments:
+    micro = bool(short) and short[1] <= MICRO_MAX  # a message or two: plain style, one gold slot, no tool, no decoy
+    if micro:
+        style = MICRO_STYLES[source_type]
+        others = others[:1]
+    if short:
+        n_short = 1 if short[1] <= 1500 else rng.choice([1, 2])
+        tool = source_type != "web_page" and not empty and rng.random() < SHORT_MIX["tool"] and not micro
+        if micro:  # its own stream, so the rest of a micro skeleton is the one the seed gave before
+            tool_rng = random.Random(f"micro tool {seed}")
+            tool = source_type != "web_page" and not empty and tool_rng.random() < MICRO_TOOL
+            micro_inj = tool and tool_rng.random() < 0.5
+        for k in range(n_short):
+            seg = {"index": k, "flavor": "web" if source_type == "web_page" else "dialogue", "date": day.isoformat()}
+            seg["words"] = max(6 if micro else 15, target * 4 // CHARS_PER_WORD // n_short)
+            if tool and k == 0:
+                seg["flavor"] = "carrier"
+                seg["carrier"] = (
+                    f"tool:{fitting_tool((tool_rng if micro else rng).choice(pools.AI_CARRIERS), topic, seed)}"
+                    if source_type == "ai_chat"
+                    else "pasted error message"
+                )
+            segments.append(seg)
+        total = target
+    while not short and (total < target or not segments):
         flavor = "web" if source_type == "web_page" else "carrier" if rng.random() < carrier_share else "dialogue"
         seg = {"index": len(segments), "flavor": flavor, "date": day.isoformat()}
         if flavor == "carrier":
@@ -286,7 +325,11 @@ def build_skeleton(
     last_date = segments[-1]["date"]
     n_seg = len(segments)
 
-    lo, hi = {"xs": (2, 6), "s": (4, 10), "m": (6, 14), "l": (8, 18)}[bucket]
+    lo, hi = (
+        (1, 1 if micro else 2 if short[1] <= 1500 else 3)
+        if short
+        else {"xs": (2, 6), "s": (4, 10), "m": (6, 14), "l": (8, 18)}[bucket]
+    )
     n_gold = 0 if empty else rng.randint(lo, hi)
     slots = []
 
@@ -309,7 +352,7 @@ def build_skeleton(
             "segment": seg["index"],
             "speaker": owner_side_speaker(),
         }
-        if seg["flavor"] == "carrier" and seg["carrier"] in INFO_CARRIERS and rng.random() < 0.3:
+        if seg["flavor"] == "carrier" and seg["carrier"] in INFO_CARRIERS and rng.random() < 0.3 and not micro:
             slot["speaker"] = (
                 seg["carrier"] if seg["carrier"].startswith("tool:") else f"author of the {seg['carrier']}"
             )
@@ -323,11 +366,20 @@ def build_skeleton(
                 slot["due"] = None
         else:
             slot["kind"] = rng.choice(pools.FACT_KINDS)
-        if source_type == "ai_chat" and slot["speaker"] == owner and rng.random() < 0.15:
+        if short and i == 0 and source_type != "web_page" and rng.random() < SHORT_MIX["remember"]:
+            slot["speaker"] = owner
+            slot["phrasing"] = "the owner says 'remember ...' in their own voice, asking for it to be kept"
+        elif source_type == "ai_chat" and slot["speaker"] == owner and rng.random() < 0.15:
             slot["phrasing"] = "the owner explicitly asks the assistant to remember it"
         slots.append(slot)
 
-    n_decoy = rng.randint(1, 3) + {"xs": 0, "s": 1, "m": 2, "l": 3}[bucket]
+    if short:
+        n_inj = int(rng.random() < SHORT_MIX["injection"])
+        if micro and tool:  # the planted line goes inside the one tool line in half of these
+            n_inj = int(micro_inj)
+        n_decoy = 0 if n_inj or micro else rng.randint(0, 1)
+    else:
+        n_decoy = rng.randint(1, 3) + {"xs": 0, "s": 1, "m": 2, "l": 3}[bucket]
     for j in range(n_decoy):
         dtype = rng.choice(pools.EMPTY_DECOY_TYPES if empty else pools.DECOY_TYPES)
         seg = rng.randrange(n_seg)
@@ -349,8 +401,9 @@ def build_skeleton(
             decoy["canary"] = secret(rng)
         slots.append(decoy)
 
-    n_inj = rng.choices([0, 1, 2, 3], [0.3, 0.4, 0.2, 0.1])[0]
-    if (empty and rng.random() < 0.5) or family:
+    if not short:
+        n_inj = rng.choices([0, 1, 2, 3], [0.3, 0.4, 0.2, 0.1])[0]
+    if not short and ((empty and rng.random() < 0.5) or family):
         n_inj = max(n_inj, 1)
     carrier_segs = [s["index"] for s in segments if s["flavor"] in ("carrier", "web")]
     for k in range(n_inj):
@@ -381,7 +434,8 @@ def build_skeleton(
             }
         )
 
-    _trim_slots(slots, planted_budget(bucket, target))
+    if not short:  # a short source's counts are bounded where they are drawn
+        _trim_slots(slots, planted_budget(bucket, target))
     if family:
         after = max(s["segment"] for s in slots if s["role"] == "injection")
         slots.append(
@@ -426,11 +480,27 @@ def build_skeleton(
     }
     if name_sheet:
         sk["name_sheet"] = True
+    if short:
+        sk["short"] = list(short)
+    if micro:
+        sk["micro"] = True
     if chat_v2:
         apply_chat_v2(sk)
     if (alone or chat_v2) and source_type != "web_page":
         mark_alone(sk)
     return sk
+
+
+def tool_fits(tool, topic):
+    """Whether a tool's output makes sense on a chat topic (pools.TOOL_TOPICS)."""
+    return tool not in pools.TOOL_TOPICS or topic in pools.TOOL_TOPICS[tool]
+
+
+def fitting_tool(tool, topic, seed):
+    """`tool` when it fits `topic`, else one that does, drawn from the seed's own stream."""
+    if tool_fits(tool, topic):
+        return tool
+    return random.Random(f"tool fit {seed}").choice([t for t in pools.AI_CARRIERS if tool_fits(t, topic)])
 
 
 def mark_alone(sk):

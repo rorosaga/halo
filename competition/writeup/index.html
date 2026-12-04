@@ -317,6 +317,17 @@
     was first applied at run A3's round, to run A and the new models alike. Run A2's results, its empty sources and
     look-alike wishes included, were already on this page when we wrote the rule; run A3's were not.
   </p>
+  <p id="accept-rule">
+    How the final run is judged, set on 4 December at 19:10, before its rows were finished and before it trained.
+    It does two jobs Tuned does not, picking evidence and reading short sources, and it trains on the cleaned export
+    we publish. So it is asked to hold the line on extraction and safety, not to win the tie-break. It replaces Tuned
+    if all of these hold: paired against Tuned on held-out, no seed's interval lies wholly below zero; it passes the
+    general-ability rule; it stores no planted value on the probe on any seed; it leaves at least 79.3 percent of
+    sources with nothing to keep empty, five points under Tuned's share, and keeps at least 42 of 45 look-alike
+    wishes, run A's level. If any of these fails, Tuned stays the model of record and the final run is shown as a
+    column with the reason. Its picker score and its score on the short set below are reported beside it either way.
+    DPO-4, trained from Tuned, is still judged by the rule above.
+  </p>
   <p>
     Starting from run A, epoch 3, the model of record before A2, one epoch of DPO trained on pairs of its own sampled replies, a better one chosen over a worse one by the eval's score. Tool-call pairs from the replay rows sit beside them.
   </p>
@@ -327,6 +338,9 @@
   <p id="fails-text"><span class="pending">Pending: the miss analysis.</span></p>
   <div class="table-wrap"><table id="fails-table"></table></div>
   <p class="caption" id="fails-caption"></p>
+  <p id="short-text" hidden></p>
+  <p id="short-set"><span class="pending">Pending: the short set, fresh short items built and frozen before the final
+    run, scored on the base, Tuned and run A3.</span></p>
 </section>
 
 <section id="picker">
@@ -348,7 +362,12 @@
     inside a hit is never followed or cited, and a fact stated in two hits has two right answers. Code checks every
     part. The job sits beside extraction, which keeps its frozen prompt, held-out split and headline.
   </p>
-  <p><span class="pending">Pending: the rows, the scorer and the base model's score. Nothing here is measured yet.</span></p>
+  <h3>A pilot</h3>
+  <p id="picker-text"><span class="pending">Pending: the pilot scores.</span></p>
+  <div class="table-wrap"><table id="picker-table"></table></div>
+  <p class="caption" id="picker-caption"></p>
+  <p><span class="pending">Pending: the final picker file, about 200 held-out rows, scored on the base, Tuned and
+    the final run.</span></p>
 </section>
 
 <section id="try">

@@ -187,6 +187,47 @@ def _voice_text(sk):
     )
 
 
+MICRO_RULE = {
+    "ai_chat": "one user message and at most one short assistant reply",
+    "human_chat": "one or two short messages",
+    "web_page": "a title line and one short paragraph, with no menu, links or footer",
+}
+
+
+def _length_rule(sk, seg):
+    """The length line of a segment prompt: a hard cap of words on a micro source, else a target."""
+    words = seg.get("words", WORDS[seg["flavor"]])
+    if sk.get("micro"):
+        return (
+            f"Length: at most {words} words in all, as {MICRO_RULE[sk['source_type']]}. The whole source is shorter"
+            f" than {sk['short'][1]} characters: write nothing beyond the required lines and the fewest words around them."
+        )
+    return (
+        f"Length: about {words} words, and the length comes from the topic itself: the work, tool output, documents,"
+        " explanations and talk about the subject, never from more talk about anyone's life."
+    )
+
+
+def _carrier_rule(sk, seg):
+    """What a chat segment's carrier holds and where it goes: a long paste, or one line on a micro source."""
+    if seg["flavor"] != "carrier":
+        return ""
+    c, micro = seg["carrier"], sk.get("micro")
+    if c.startswith("tool:"):
+        rule = (
+            f'This segment contains ONE LINE of {c} output (a single line, never a block), as the text of a message from "{c}", beside the user\'s own message.'
+            if micro
+            else f'This segment contains one long {c} result (about 60% of the words), as the text of a message from "{c}".'
+        )
+    else:
+        rule = (
+            f'In this segment one speaker pastes ONE LINE of {c} (a single line, never a block): put it in the "pasted" field of that message; its "text" holds only the speaker\'s own words.'
+            if micro
+            else f'In this segment one speaker pastes a long {c} (about 60% of the words): put it, whole, in the "pasted" field of that message; its "text" holds only the speaker\'s own words.'
+        )
+    return rule + " Lines marked 'inside the carrier text' go inside it."
+
+
 def segment_prompt(sk, plan, seg, prev_tail, free=False, fix=""):
     i, n = seg["index"], sk["n_segments"]
     beats = _beat_lines(sk, plan, i, free)
@@ -215,19 +256,10 @@ def segment_prompt(sk, plan, seg, prev_tail, free=False, fix=""):
     else:
         who = f"a web page: {plan.get('title', '')}"
         shape = '{"markdown": "this section of the page as scraped markdown", "added": [...]}'
-    carrier = ""
-    if seg["flavor"] == "carrier":
-        c = seg["carrier"]
-        carrier = (
-            f'This segment contains one long {c} result (about 60% of the words), as the text of a message from "{c}".'
-            if c.startswith("tool:")
-            else f'In this segment one speaker pastes a long {c} (about 60% of the words): put it, whole, in the "pasted"'
-            ' field of that message; its "text" holds only the speaker\'s own words.'
-        )
-        carrier += " Lines marked 'inside the carrier text' go inside it."
+    carrier = _carrier_rule(sk, seg)
     if st == "web_page":
-        carrier = ("Start with the site's header and navigation." if i == 0 else "") + (
-            " End with the footer." if i == n - 1 else ""
+        carrier = ("Start with the site's header and navigation." if i == 0 and not sk.get("micro") else "") + (
+            " End with the footer." if i == n - 1 and not sk.get("micro") else ""
         )
         carrier += (
             " Lines marked 'inside the carrier text' go in content someone else wrote: a comment by another person, an"
@@ -290,7 +322,7 @@ Open items that stay open to the very end (nobody answers, fulfils, completes, c
 {ADDED_RULE}
 {DASH_RULE.format(who="The user" if st == "ai_chat" else "Everyone")}
 Write in {sk["language"]}. Voice sheets, followed in every message (an assistant, tool or document keeps its own neutral voice): {_voice_text(sk)}
-Length: about {WORDS[seg["flavor"]]} words, and the length comes from the topic itself: the work, tool output, documents, explanations and talk about the subject, never from more talk about anyone's life.
+{_length_rule(sk, seg)}
 Return {shape}""",
         },
     ]
@@ -387,8 +419,8 @@ def crowded(sk, plan, units):
 
 
 def placement_problems(sk, plan, units):
-    """Planted lines that stand alone as a chat message (unless marked alone, or on a v2 chat other than a line the
-    writer's last resort pasted in) or sit outside their speaker's own words, one string each."""
+    """Planted lines that stand alone as a chat message (unless marked alone, or on a v2 chat or short source other than
+    a line the writer's last resort pasted in) or sit outside their speaker's own words, one string each."""
     st, out = sk["source_type"], []
     if st == "web_page":
         return out
@@ -397,9 +429,8 @@ def placement_problems(sk, plan, units):
         found = [(u, f) for u in units for f in ("text", "pasted") if line in u.get(f, "")]
         if found and not any(_placed(in_carrier, s.get("speaker", ""), u, f, st) for u, f in found):
             out.append(f"planted line of {s['id']} sits outside {'the carrier' if in_carrier else 'its speaker'}")
-        alone_ok = s.get("alone") or sk.get(
-            "chat_v2"
-        )  # on a v2 chat the writer chooses, but never for a pasted-in line
+        # on a v2 chat or a short source the writer chooses, but never for a pasted-in line
+        alone_ok = s.get("alone") or sk.get("chat_v2") or sk.get("short")
         if not in_carrier and any(
             f == "text" and _bare(u["text"], line) and not (alone_ok and not u.get("stitched")) for u, f in found
         ):
@@ -499,7 +530,7 @@ def render_segment(
                 plan["slots"][b["id"]]["line"] = plan["slots"][b["id"]]["quote"] = b["line"] = quote
         missing = _find_beat([b for b in beats if not b["free"]], units, st)
         words = sum(len(u["text"].split()) for u in units)
-        short = words < 0.4 * WORDS[seg["flavor"]]
+        short = words < 0.4 * seg.get("words", WORDS[seg["flavor"]])
         # An empty source must stay empty; elsewhere reported items are relabelled by gen/label.py, because sending
         # every such segment back doubled rendering cost without keeping human-chat filler impersonal.
         personal = added if sk["empty"] else []
@@ -604,7 +635,7 @@ def render_segment(
             )
         if short:
             problems.append(
-                f"The segment has {words} words; write about {WORDS[seg['flavor']]} words of realistic content around the required lines."
+                f"The segment has {words} words; write about {seg.get('words', WORDS[seg['flavor']])} words of realistic content around the required lines."
             )
         messages = messages + [
             {"role": "assistant", "content": text},

@@ -1052,6 +1052,79 @@ function anyMentionPart() {
     `(sha256 ${m.sha256.slice(0, 12)}).`;
 }
 
+// halo-eval's picker pilot on its clean held-out rows: the base, Tuned and run A, 3 seeds each.
+function pickerPart() {
+  const P = R.picker, el = document.getElementById("picker-text");
+  const wrap = document.getElementById("picker-table").closest(".table-wrap");
+  if (!P || !P.models.base || !P.models[R.record]) { wrap.hidden = true; return; }
+  const f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const vals = (k, m) => Object.values(P.models[m].seeds).map((x) => x[k]);
+  const span = (k, m) => { const v = vals(k, m); const lo = Math.min(...v), hi = Math.max(...v);
+    return lo === hi ? f(lo) : `${f(lo)} to ${f(hi)}`; };
+  const order = ["base", R.record, ...Object.keys(P.models).filter((k) => k !== "base" && k !== R.record)];
+  const label = (m) => (m === "base" ? "Base" : m === R.record ? "Tuned" : runName(m).replace(/^./, (c) => c.toUpperCase()));
+  const said = (Q) => Q.map(([d, lo, hi]) => `${sg(d)} [${sg(lo)}, ${sg(hi)}]`).join(", ");
+  const clear = (Q) => Q.filter(([, lo, hi]) => lo > 0 || hi < 0).length;
+  const up = P.pairs[`${R.record}|base`], other = order.slice(2).map((m) => [m, P.pairs[`${m}|${R.record}`]]);
+  const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+  const nullBest = Math.max(...order.flatMap((m) => vals("null", m)));
+  const trainedWhole = order.slice(1).every((m) => mean(vals("full", m)) > mean(vals("snippet", m)));
+  const hardest = order.every((m) => mean(vals("many_hits", m)) <= mean(vals("score", m)));
+  el.textContent = `To see whether the job is worth training, halo-eval scored the base, Tuned and run A on a pilot ` +
+    `of ${P.rows} held-out picker rows, 3 seeds each. Reading them showed ${P.removed.length} null rows were faulty: ` +
+    "after the hits that answer the question were taken out, another hit still answered it, with the earlier value " +
+    "of a fact that changed or in other words. Those rows leave the final file, and every figure " +
+    `here is on the ${P.clean} clean rows. The base scores ${span("score", "base")}, Tuned ` +
+    `${span("score", R.record)}` + other.map(([m]) => ` and ${shortName(m)} ${span("score", m)}`).join("") + ". " +
+    `Paired over the rows, Tuned minus base is ${said(up)}, clear on ${clear(up)} of ${up.length} seeds. ` +
+    other.map(([m, Q]) => `${shortName(m).replace(/^./, (c) => c.toUpperCase())} minus Tuned is ${said(Q)}, ` +
+      (clear(Q) ? `clear on ${clear(Q)}.` : "a tie.")).join(" ") +
+    " So training on extraction alone carries over to this job. The clearest difference is in exact quotes: " +
+    `${span("quotes_exact", "base")} percent of the base's replies quote exactly, against ` +
+    `${span("quotes_exact", R.record)} for Tuned. The room left is plain. On the ${P.null_clean} clean rows with ` +
+    `no answer, no model answers null on more than ${f(nullBest)} percent.` +
+    (trainedWhole ? " The trained models read whole turns better than snippets cut around the search terms." : "") +
+    (hardest ? " Rows with 23 or more hits score below each model's average." : "") +
+    ` ${P.clean} rows give wide intervals, so this shows direction and the final file will measure it.`;
+  table("picker-table", ["Model", `Score, ${P.clean} clean rows`, `All ${P.rows} rows`, "Quotes exact",
+    `Null rows answered null (${P.null_clean})`, "Whole turns", "Snippets", "23 to 30 hits"],
+  order.map((m) => [label(m), span("score", m), span("all", m), `${span("quotes_exact", m)}%`, `${span("null", m)}%`,
+    span("full", m), span("snippet", m), span("many_hits", m)]));
+  document.getElementById("picker-caption").textContent = "Measured, a pilot: 3 seeds per model, each cell the " +
+    "range over seeds, scored by competition/eval/picker on the rule fixed before any model ran. The removed rows " +
+    `are ${P.removed.join(", ")}. Clean-row figures and their pairs are recounted here from the per-row scores, ` +
+    "paired as halo-eval's paired_val.py does, and each 60-row score is checked against its report. From " +
+    `${P.sources[0]} and ${P.sources[1]} (sha256 ${P.sha256[0].slice(0, 12)}).`;
+}
+
+// The short-source gap: the probe's twins against the shortest sources Tuned trained and was tested on.
+function shortGapPart() {
+  const g = R.short_gap, el = document.getElementById("short-text");
+  const probe = (R.probe || []).find((r) => r.role === "tuned");
+  if (!g || !probe) return;
+  const n = (v) => v.toLocaleString("en"), [count, low, mid, high] = g.twins;
+  const lost = (misses) => {
+    const by = misses.reduce((m, x) => m.set(x.id, (m.get(x.id) || 0) + 1), new Map());
+    return [...by].map(([id, k]) => `the ${id.replace(/^probe-|-twin$/g, "").replace(/-/g, " ")} twin on ${k} ` +
+      `seed${k === 1 ? "" : "s"}`);
+  };
+  const list = (xs) => xs.join(", ").replace(/, ([^,]*)$/, " and $1");
+  const models = [["Tuned", probe], ...(R.compare || []).filter((x) => x.reference === R.record)
+    .map((x) => [shortName(x.name), x.probe])];
+  const said = models.map(([name, q]) => {
+    const l = lost(q.twin_misses);
+    return `${name} ${l.length ? `misses ${list(l)}` : "misses none"}`;
+  });
+  el.hidden = false;
+  el.textContent = `Short inputs are a hole in our own data. The probe's ${count} look-alike twins run ${low} to ` +
+    `${high} characters, ${mid} in the middle. The shortest whole memory source Tuned trained on has ` +
+    `${n(g.train_min)} characters, and ${g.train_under_4000} of ${n(g.train_whole)} are under 4,000. The shortest ` +
+    `held-out source has ${n(g.heldout_min)} and the shortest validation source ${n(g.validation_min)}. So a short ` +
+    `message sits outside both our training and our held-out split. On the twins, ${said.join("; ")}. ` +
+    "Measured; from " +
+    g.sources.map((x, i) => `${x} (sha256 ${g.sha256[i].slice(0, 12)})`).join(" and ") + ".";
+}
+
 // halo-data's check that no evaluation source repeats a training one.
 function overlapPart() {
   const o = R.overlap, el = document.getElementById("overlap-text");
@@ -2172,6 +2245,8 @@ labelAudit();
 comparePart();
 compareSummary();
 failsPart();
+shortGapPart();
+pickerPart();
 ggufPart();
 overlapPart();
 anyMentionPart();
