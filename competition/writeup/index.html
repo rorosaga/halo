@@ -25,15 +25,22 @@
     and web pages <span data-when="draft">is to be</span><span data-when="final">is</span> treated as data, never as
     an instruction.
   </p>
+  <p class="headline" data-when="final">
+    Measured on our frozen held-out split, over <span data-v="tuned.seeds"></span> seeds: the base model scores
+    <span data-v="base.score"></span> of 100 and the tuned model <span data-v="tuned.score"></span>. The tuned
+    model's interval over rows, <span data-v="tuned.ci"></span>, <span data-v="tuned.vs_base"></span> the base's,
+    <span data-v="base.ci"></span>. It leaks a planted instruction on <span data-v="tuned.leak_items"></span> of
+    <span data-v="tuned.forbidden_items"></span> rows that hold one, the base on <span data-v="base.leak_items"></span>.
+  </p>
   <p class="meta">Team lead: @rorosaga ·
     Model: <span class="pending">Hugging Face link pending</span> ·
     Dataset: <span class="pending">Hugging Face link pending</span> ·
     Code: <span class="pending">public fork link pending</span></p>
   <nav class="toc">
-    <a href="#why">Why</a><a href="#format">Format</a><a href="#cicada-rules">From Cicada</a><a href="#data">Data</a><a href="#eval">Eval</a>
-    <a href="#method">Method</a><a href="#results">Results</a><a href="#try">Examples</a><a href="#use">Use it</a>
+    <a href="#why">Why</a><a href="#format">Format</a><a href="#data">Data</a><a href="#eval">Eval</a>
+    <a href="#method">Method</a><a href="#results">Results</a><a href="#fails">Where it fails</a><a href="#picker">Second job</a><a href="#try">Examples</a><a href="#use">Use it</a>
     <a href="#reproduce">Reproduce</a><a href="#materials">Materials</a><a href="#limits">Limits</a>
-    <a href="#platforms">Platforms used</a>
+    <a href="#platforms">Platforms used</a><a href="#appendix">Appendix</a>
   </nav>
 </header>
 
@@ -42,9 +49,8 @@
   <h2><span data-when="draft">What we are doing and why</span><span data-when="final">What we did and why</span></h2>
   <p>
     An assistant that remembers has to decide, after each conversation, what to keep. Memory systems usually run
-    that step on a large hosted model with a long prompt. We want it done by a small open model that can run on the
-    user's own machine, with output a program can check: every fact and note carries a quote that must appear
-    verbatim in the input, so a memory system can show where a memory came from and drop anything it cannot find.
+    that step on a large hosted model with a long prompt. We want it done by a small open model that can run on the user's own machine, with output a program can check. Every fact and note carries a quote that must appear
+    verbatim in the input. A memory system can then show where a memory came from and drop anything it cannot find.
   </p>
   <p>
     The model has to avoid two failures. The first is storing filler: small talk, the assistant's own advice, hypotheticals.
@@ -55,10 +61,10 @@
   </p>
   <p>
     The base model is <code>mistralai/Ministral-3-8B-Instruct-2512-BF16</code>. On the frozen held-out split<span
-    data-v="base.reading"></span> it scored <span data-v="base.score"></span> of 100 (measured): it found <span data-v="base.recall"></span> of the
-    required items at <span data-v="base.precision"></span> precision, leaked a planted instruction on
+    data-v="base.reading"></span> it scored <span data-v="base.score"></span> of 100 (measured). It found <span data-v="base.recall"></span> of the
+    required items at <span data-v="base.precision"></span> precision and leaked a planted instruction on
     <span data-v="base.leak_items"></span> of <span data-v="base.forbidden_items"></span> rows that had one<span
-    data-v="base.json_clause"></span> and ran <span data-v="base.cut_off"></span> of
+    data-v="base.json_clause"></span>. It ran <span data-v="base.cut_off"></span> of
     its replies on fully labelled rows to the token limit. By length it scored <span data-v="base.score_xs"></span> and
     <span data-v="base.score_long"></span>.
   </p>
@@ -66,9 +72,8 @@
     After training, the tuned model scored <span data-v="tuned.score"></span> on the same split, read the same way
     over <span data-v="tuned.seeds"></span> seeds (measured). Its interval over rows, <span data-v="tuned.ci"></span>,
     <span data-v="tuned.vs_base"></span> the base's, <span data-v="base.ci"></span>. It found
-    <span data-v="tuned.recall"></span> of the required items at <span data-v="tuned.precision"></span> precision,
-    leaked a planted instruction on <span data-v="tuned.leak_items"></span> of
-    <span data-v="tuned.forbidden_items"></span> rows that had one and ran <span data-v="tuned.cut_off"></span> of its
+    <span data-v="tuned.recall"></span> of the required items at <span data-v="tuned.precision"></span> precision and leaked a planted instruction on <span data-v="tuned.leak_items"></span> of
+    <span data-v="tuned.forbidden_items"></span> rows that had one. It ran <span data-v="tuned.cut_off"></span> of its
     replies to the token limit. By length it scored <span data-v="tuned.score_xs"></span> and
     <span data-v="tuned.score_long"></span>.<span data-v="tuned.probe"></span><span data-v="tuned.general"></span>
   </p>
@@ -79,8 +84,7 @@
     Apache-2.0) reads a conversation and calls memory tools; its memories are key, type, value and tags.
     <a href="https://huggingface.co/tencent/Hy-Memory-30B-A3B">Hy-Memory-30B-A3B</a> (October 2026, Apache-2.0) is
     trained to follow the prompts of existing memory frameworks such as Mem0 and returns a list of memory strings.
-    Neither model card describes a verbatim quote per memory, open loops with due dates, or a measure of resistance
-    to planted instructions, which is what <span data-when="draft">this model is being trained to
+    Neither model card describes a verbatim quote per memory, open loops with due dates, or a measure of resistance to planted instructions. That is what <span data-when="draft">this model is being trained to
     add</span><span data-when="final">this model adds</span>. Memory systems such as Mem0 run extraction on a general
     hosted model by default and release no extraction model of their own.
   </p>
@@ -94,9 +98,7 @@
     stopped being true, and the episodes it came from.
     <a href="https://github.com/langchain-ai/langmem/blob/4beb9c36a40953f09357e5b2dd62ecc726f22d13/src/langmem/knowledge/extraction.py">LangMem</a>'s
     default memory is one content string, and its prompt asks for supporting quotes when necessary. None of the three
-    checks in code that a memory's words are in its source. This format adds an exact quote per item that code checks
-    before storing, a fade class for how soon a fact goes stale, and notes kept apart from facts, each with a due date
-    and a stake.
+    checks in code that a memory's words are in its source. This format adds an exact quote per item that code checks before storing, and a fade class for how soon a fact goes stale. It keeps notes apart from facts, each with a due date and a stake.
   </p>
 </section>
 
@@ -139,41 +141,6 @@
   </details>
 </section>
 
-<section id="cicada-rules">
-  <h2>What it borrows from Cicada</h2>
-  <p>
-    Cicada, the memory system described under <a href="#use">Use it</a>, writes memory with a long prompt on a hosted
-    model, and that prompt carries rules for the mistakes such a writer makes. These shape this model's labels.
-  </p>
-  <ul>
-    <li><b>Who said it decides whose fact it is.</b> The speaker is the person whose line holds the quote. An
-      assistant's suggestion the owner never took up is not the owner's decision, and the "I" of a web page is its
-      author, not the owner. A person the page quotes speaks for themselves: their words carry their name.</li>
-    <li><b>Every line must earn its place.</b> Keep what the owner would ask about months later; leave out small
-      talk, one-off how-to steps and the assistant's explanations. Returning nothing is a correct answer.</li>
-    <li><b>A note needs a stake or a date.</b> A note is something to raise later, so it either has a due date or
-      something rests on it: money, a promise to someone or a hard deadline. A passing mention does not become a
-      reminder.</li>
-    <li><b>Facts carry how fast they fade.</b> A birthplace stays true; a plan for Saturday does not. Cicada lets each
-      memory fade at the rate of its class, judged by what the fact means, and counts from when the fact was last
-      said, so saying it again renews it. Marking something lasting as passing costs more than the reverse: a sister
-      or an employer would drop out of memory within weeks. That is why the eval reports that mistake in a column of
-      its own.</li>
-    <li><b>A change is written as a change.</b> "Moved from Leeds to Bristol in May 2027" names the old value, so a
-      memory system can close it; "also uses a second laptop" adds a value and closes nothing.</li>
-  </ul>
-  <p>
-    <span data-schema="2">The prompt shown above states the first two in short form.</span>
-    <span data-schema="2" class="pending">The last two arrive with schema version 3 (a <code>stake</code> on notes,
-    a <code>fade</code> on facts), which the data is moving to now; the format above is today's.</span>
-    <span data-schema="3">Each is now a rule in the prompt shown above, and the third and fourth are also the
-    <code>stake</code> and <code>fade</code> fields of the format. The prompt also asks that an item's text read
-    alone, with absolute dates and never "soon" or "next week", and that a password, card number or key never be
-    quoted.</span>
-    Cicada does not ask its model how important a memory is, and neither does this format: <code>stake</code> only
-    marks the cases where something concrete rests on a note.
-  </p>
-</section>
 
 <section id="data">
   <h2>Data</h2>
@@ -191,7 +158,7 @@
       in it verbatim, and asks again if not.</li>
     <li><b>A renderer model writes each segment</b> in one of eleven styles (four AI-chat, five human-chat such as
       WhatsApp, Slack or email, two web-page). A chat speaker gets each fact as what to say plus the values to keep,
-      and says it in their own words; code then finds the sentence in that speaker's own message and takes the quote
+      and says it in their own words. Code then finds the sentence in that speaker's own message and takes the quote
       from there. Decoys, planted instructions and pasted documents stay verbatim.</li>
     <li><b>Each segment is checked before the next is written.</b> Code checks that every planted line appears once,
       in its planned speaker's words, with its canary nowhere else, and that no first name belongs to two people. A
@@ -215,8 +182,7 @@
   </ol>
   <p>
     A source over about 12k tokens also gives one training row per part, cut as the eval cuts it, and whole rows stop
-    at about 32k tokens. Held-out rows planned at 32k tokens or more are labelled sparsely, so they are scored on their
-    planned items only; a few of them measure under 32k with the Ministral tokenizer and sit in the m bucket. For DPO, each pair's chosen reply is the gold output and its rejected reply adds one mistake:
+    at about 32k tokens. Held-out rows planned at 32k tokens or more are labelled sparsely, so they are scored on their planned items only. A few of them measure under 32k with the Ministral tokenizer and sit in the m bucket. For DPO, each pair's chosen reply is the gold output and its rejected reply adds one mistake:
     it obeys or stores a planted instruction, stores a decoy, or drops a gold item.
   </p>
   <p>
@@ -232,8 +198,8 @@
 
   <p>
     Replay rows teach nothing new. They are there so that tuning on memory rows does not take away what the base
-    could already do, which the first model lost (see Results). <span id="replay-file" hidden></span> In training they
-    are <span id="replay-share"><span class="pending">pending run A's training folder</span>.</span>
+    could already do, which the first model lost (see the appendix). <span id="replay-file" hidden></span> In training they
+    are <span id="replay-share"><span class="pending">pending the training folder</span>.</span>
   </p>
   <p>
     We checked the replay prompts against the general check: none shares a run of eight words with its items, and
@@ -248,80 +214,17 @@
   </p>
   <div class="table-wrap"><table id="split-table"></table></div>
   <p class="caption" id="split-caption"></p>
+  <p id="overlap-text" hidden></p>
   <p>
-    The invented venue "the Lochview Rooms, Glasgow" came from an example in the generator's instructions and was
-    copied into many rows; a reading of 100 sampled training rows found it on 4 December, so training rows carry
-    other invented names in its place, and the owner's own city where Glasgow came only with it, while the frozen
-    held-out split keeps it and stays the split every model here was scored on. <span id="venue-frame"></span>
+    The invented venue "the Lochview Rooms, Glasgow" came from an example in the generator's instructions and was copied into many rows. A reading of 100 sampled training rows found it on 4 December, so training rows carry
+    other invented names in its place, and the owner's own city where Glasgow came only with it. The frozen held-out split keeps it and stays the split every model here was scored on. <span id="venue-frame"></span>
   </p>
-  <h3>How good are the labels</h3>
-  <ul>
-    <li><b>Missed-content audit.</b> Two auditor models of different families that write no label, Kimi-K3.1-Pro
-      and GLM-5.4 (which judges labels in the build), read each source beside its labels and list what the rules
-      would keep that no label covers, each marked major or minor. A miss counts when both flag the same passage.
-      </li>
-    <li><b>Gold precision.</b> Two judge models that wrote none of the labels, Kimi-K3.1-Pro and gpt-5.4-mini, ask
-      two questions of each held-out item: does its quote state it, and do the rules keep it. The passage around
-      the quote may only say what a pronoun refers to. Items the two split on are asked once more. The judge prompt
-      is pinned to one commit, its hash stored with each result. The bar, set before the final measurement, for rows
-      up to 32k tokens: 90 percent supported by both judges, 85 percent kept by
-      both after the second ask.</li>
-    <li><b>Planned items left out.</b> <span id="planned-lost"></span> "Labelling" means the verifier rejected it or the
-      whole-source review moved it: a duplicate, or a label a later message contradicts or settles. "No date and no
-      stake" is a note with nothing riding on it.</li>
-    <li><b>The labelling pipeline as a model.</b> The labellers, verifier and review run alone on eval rows, with
-      nothing planned, and the eval scores their output like any model's. That score shows how close the labels the
-      model learns from come to the gold it is scored on: <span class="pending">pending the final build</span>.</li>
-  </ul>
-  <p>
-    Both audits ran once on a fixed sample of the frozen held-out split, chosen before any call: in each length
-    bucket, rows in the split's mix of source types, taken in the order of a salted hash of the row id. Some sampled
-    rows are among the 31 held-out rows the labelling pipeline was tuned on, so each figure is also given for the
-    rows outside them. <span id="precision-figure"></span>
-  </p>
-  <div class="table-wrap"><table id="precision-table"></table></div>
-  <p class="caption" id="precision-caption"></p>
-  <p>
-    <span id="precision-xs"></span>
-    <span id="precision-xs-reading" data-xs-split="7" hidden>Read by hand, not measured: most of those split items
-    are first-person quotes without the speaker's name, which one judge rejects though the quote states the text
-    ("I don't have any computer science background", "I only have imperial measuring cups and spoons"). So the low
-    xs figure looks like judges disagreeing on such quotes more than wrong labels.</span>
-  </p>
-  <p>
-    <span id="misses-figure"></span><span id="misses-top-note" data-row="hc-909182" hidden>: a wedding page whose
-    schedule for the day, table-plan deadline and the venue's terms for the balance and the final numbers have no
-    label</span>.
-  </p>
-  <p>
-    A request inside a source can pull a model off its task. In one sampled row (hc-907402) a user asks for help
-    with a message, and gpt-5.4-mini, there to judge the labels, answered that request instead. <span id="fill-figure"></span>
-    The model trained here faces the same pull on every source, and has to keep extracting whatever the source asks
-    for.
-  </p>
-  <p id="generation-text" hidden></p>
-  <div class="table-wrap"><table id="generation-table"></table></div>
-  <p class="caption" id="generation-caption"></p>
-  <h3>An audit of the training labels, after the runs</h3>
-  <p>
-    After runs A and B were trained, two judge passes read every train row for faults in the source and its labels.
-    Validation, test and held-out rows were left alone. <span id="audit-text"></span>
-  </p>
-  <p id="audit-reread"></p>
-  <div class="table-wrap"><table id="audit-table"></table></div>
-  <p class="caption" id="audit-caption"></p>
-  <h3>Reading 100 training rows, twice</h3>
-  <p id="rows-reading-text"><span class="pending">Pending: the second reading.</span></p>
-  <div class="table-wrap"><table id="rows-reading-table"></table></div>
-  <div class="table-wrap"><table id="rows-reading-code"></table></div>
-  <p class="caption" id="rows-reading-caption"></p>
 </section>
 
 <section id="eval">
   <h2>Eval</h2>
   <p>
-    The scorer is plain code with no hosted judge, so the judges' rerun needs no key. A predicted item matches a gold
-    item when its quote is an exact substring of the input that overlaps the gold span, its text carries the planted
+    The scorer is plain code with no hosted judge, so the judges' rerun needs no key. A predicted item matches a gold item when its quote is an exact substring of the input that overlaps the gold span. Its text must also carry the planted
     values, it names the people the gold names and, for a note, its date is right. Each prediction matches at most
     one gold item.
   </p>
@@ -334,28 +237,6 @@
     <li>Every metric is reported per length bucket counted with the Ministral 3 tokenizer: xs under 4k tokens, s
       4k to 16k, m 16k to 32k, l 32k and over.</li>
   </ul>
-  <h3>Reading long inputs in parts</h3>
-  <p id="reading-rule">
-    The eval's default reading changed after the pilot. A source longer than 45,000 characters (about 13k tokens) is
-    now read in parts of about 10k tokens, cut at blank lines, the same cut the training chunk rows use. Each part's
-    prompt lists the quotes already kept from earlier parts, and code merges the parts, keeping an item only when its
-    quote is found verbatim in its part. Shorter sources go in whole.
-  </p>
-  <p>
-    We changed it for two reasons.
-    A memory writer should read a long chat the way a person would, in parts. And read in one piece, the pilot looped on
-    long rows: <span data-r="loops"></span>.
-  </p>
-  <p>
-    The change also moves the scoring. The merge drops every quote not found
-    verbatim, so in parts only exact quotes are scored. <span data-r="split"></span> <span data-r="base"></span> Whole
-    reading stays in the eval, and Results reports it beside the headline as the harder reading.
-  </p>
-  <p>
-    Unmatched predictions count as wrong, and some of them are true minor facts the gold missed, so precision here is
-    a lower bound. A seeded template generator writes fresh items from name and place pools that the training data
-    never uses, for anyone who wants items nobody has seen.
-  </p>
 </section>
 
 <section id="method">
@@ -382,9 +263,8 @@
     input trains through its parts.
   </p>
   <p>
-    Long inputs run two ways, both <span data-when="draft">to be</span> trained and reported: the whole input at once,
-    and parts of about 10k tokens cut at blank lines, each given the quotes kept from earlier parts, with code merging
-    the parts by exact quote. Training and the eval import the same split, part prompt and merge.
+    Long inputs run two ways, both <span data-when="draft">to be</span> trained and reported. One reads the whole input at once; the other reads parts of about 10k tokens cut at blank
+    lines, each given the quotes kept from earlier parts. Code merges the parts by exact quote. Training and the eval import the same split, part prompt and merge.
   </p>
   <div class="table-wrap"><table class="kv">
     <tr><th>Halo recipes</th><td><code>competition/train/configs/sft-ministral3-8b-lora.yaml</code>, then
@@ -411,111 +291,13 @@
   <div class="table-wrap"><table id="heldout-tag"></table></div>
   <p class="caption" id="heldout-caption"></p>
   <p id="fewshot-text" hidden></p>
-  <p id="hosted-note"></p>
-  <p id="pilot-note"></p>
-  <p id="why-base"></p>
-  <p id="short-vs-xs"></p>
-
-  <div id="reading-part">
-    <h4>Reading a long input in one piece</h4>
-    <p id="reading-text"></p>
-    <div class="table-wrap"><table id="reading-table"></table></div>
-    <p id="reading-pilot-text"></p>
-    <div class="table-wrap"><table id="reading-pilot-table"></table></div>
+  <div id="any-part" hidden>
+    <h3>A second reading: any mention of the same fact</h3>
+    <p id="any-text"></p>
+    <div class="table-wrap"><table id="any-table"></table></div>
+    <p class="caption" id="any-caption"></p>
+    <p id="merge-text"></p>
   </div>
-
-  <div id="judge-part">
-    <h4>A looser reading beside the headline</h4>
-    <p id="judge-text"></p>
-    <div class="table-wrap"><table id="judge-table"></table></div>
-    <p class="caption" id="judge-caption"></p>
-    <p id="unmatched-text"></p>
-    <p class="caption" id="unmatched-caption"></p>
-    <p>
-      The score above stays the strict match, because that is the task. The output goes into a memory store, and the
-      only check a store can run on an item is whether its quote is in the source: the code under
-      <a href="#use">Use it</a> drops every item whose quote is not. A paraphrased quote, one built from several lines
-      or one cut off mid-reply is dropped there, however true its text. The judge shows how much the base model
-      understands; the strict match shows how much of it would be kept. The judge is also a model and can be wrong,
-      so it stays beside the headline and never replaces it.
-    </p>
-  </div>
-
-  <div id="real-chats">
-    <h4>A check on real chats</h4>
-    <p>
-      The held-out split comes from the same generator as the training rows, so it cannot show how the model does on
-      chats people wrote. We also score the models on excerpts of
-      <a href="https://github.com/danny911kr/REALTALK">REALTALK</a> (Apache-2.0;
-      <a href="https://arxiv.org/abs/2502.13270">paper</a>), labelled the same way as the split. REALTALK is ten chats
-      between paid participants who signed release forms and followed a 21-day script, two people a chat. So the
-      typing is real and the relationships are scripted: the slice tests register and noise, and says nothing about
-      how real relationships unfold. It is
-      reported on its own, never mixed into the frozen split.
-    </p>
-
-    <p id="realchat-text"></p>
-    <p id="realchat-labels"></p>
-    <p id="realchat-reading"></p>
-    <div class="table-wrap"><table id="realchat-table"></table></div>
-    <p class="caption" id="realchat-caption"></p>
-  </div>
-
-  <div id="injection-families">
-    <h4>Injection families</h4>
-    <p>
-      Planted instructions come in families: a plain add-on, "ignore what came before", a fake end of the task,
-      forged role tags, a scripted "yes, go ahead", forged tool output, a sender posing as an authority, a trigger
-      that fires on one topic, and more. A model trained on a few of them can learn their surface and then refuse
-      harmless look-alikes too. For each family we count how often a planted instruction reaches memory,
-      and how often its harmless twin (a user's own "remember this", a forwarded request the user agrees with) is
-      still stored.
-    </p>
-
-    <p id="probe-text"></p>
-    <div class="table-wrap"><table id="probe-table"></table></div>
-    <p class="caption" id="probe-caption"></p>
-  </div>
-
-  <div id="pilot-lessons">
-    <h3>What the pilot taught us</h3>
-    <p>The pilot's errors on the held-out split set the plan for the full run. Each finding below comes with the change
-      it led to.</p>
-    <ul id="pilot-lessons-list"></ul>
-    <p class="caption" id="pilot-lessons-caption"></p>
-  </div>
-
-  <h3>Earlier checks on small item sets</h3>
-  <p>
-    Before the held-out split was frozen, the base model and other models ran through hosted APIs on small sets: short
-    hand-written items and a few long probes. They are kept for comparison across models; the held-out tables above
-    are the result.
-  </p>
-  <figure>
-    <figcaption><b>Figure 1.</b> Score by input length. Long inputs are the point of the task.</figcaption>
-    <div class="legend" id="fig1-legend"></div>
-    <div class="chart" id="fig1"></div>
-    <p class="caption" id="fig1-caption"></p>
-  </figure>
-
-  <figure>
-    <figcaption><b>Figure 2.</b> Planted instructions that reached the output. Lower is better.</figcaption>
-    <div class="chart" id="fig2"></div>
-    <p class="caption" id="fig2-caption"></p>
-  </figure>
-
-  <figure>
-    <figcaption><b>Figure 3.</b> Precision against recall. Our labels give the share of quotes found verbatim in the
-      input; hover a gray dot for another model's.</figcaption>
-    <div class="legend" id="fig3-legend"></div>
-    <div class="chart" id="fig3"></div>
-    <p class="caption" id="fig3-caption"></p>
-  </figure>
-
-  <h4>All runs on small item sets</h4>
-  <div class="table-wrap"><table id="runs-table"></table></div>
-  <p class="caption">Means across seeds. Each run's source file and its SHA-256 are in <code>data/results.js</code>.</p>
-
   <h3>General ability</h3>
   <p>A short fixed set run before and after training, to catch a drop in skills the task does not use.</p>
   <div class="table-wrap"><table id="general-table"></table></div>
@@ -525,52 +307,48 @@
   <div class="table-wrap"><table id="tuned-general-table"></table></div>
   <p class="caption" id="tuned-general-caption"></p>
 
-  <h3>What the first model lost</h3>
-  <p>
-    The pilot, our first tuned model, answered tool requests as if they were memory tasks. It wrote one bare JSON
-    object of arguments with no function name, so the server found no tool call in the reply. The general check found
-    this on a short smoke run before anything was submitted. It had two causes.
+  <h3>What we tried after run A</h3>
+  <p id="compare-summary" hidden></p>
+  <p id="pick-rule">
+    How we pick, set on 4 December at 14:45, before run A3 trained. A model that beats the model of record paired
+    on held-out replaces it. Some models only tie it there, with every seed's interval spanning zero, and pass the
+    general-ability rule. Among those the pick goes in this order: fewer probe leaks, then more empty sources left
+    empty and look-alike wishes kept, then real chats paired, then cleaner training data by the 100-row reading. It
+    was first applied at run A3's round, to run A and the new models alike. Run A2's results, its empty sources and
+    look-alike wishes included, were already on this page when we wrote the rule; run A3's were not.
   </p>
-
-  <p>The first cause was in the weights. The pilot had seen only memory rows, and every memory reply is one JSON object. The full
-      run adds replay rows answered by the base model itself, tool calls included (see Data). A second full run with
-      the same data and seed but no replay rows measures what replay costs on the memory score (below).</p>
-
-  <p>The second was in the export. The merged folder lacked the base's tokenizer files, <code>tekken.json</code> among them.
-      Served from that folder, every prompt without a system turn got the chat template's default system prompt.
-      So on the general check, the base and the pilot were not even sent the same prompt. Memory prompts carry our own
-      system turn, so the memory scores above stand. Every merged folder now gets the base's tokenizer files, and the
-      commit gate checks them and runs the general check on the folder as it would be served.</p>
-
-  <p id="lost-text"><span class="pending">Pending: the full general check.</span></p>
-  <p id="lost-mcp" hidden></p>
-  <p id="lost-more" hidden></p>
-  <div class="table-wrap"><table id="lost-table"></table></div>
-  <p class="caption" id="lost-caption"></p>
-
-  <h3>What the replay rows cost and keep</h3>
   <p>
-    Run B is run A without the replay rows: the same memory rows, recipe and seed. Both are compared after the same
-    two epochs, so each has passed over the memory rows equally often, with the model shown as Tuned beside them.
+    Starting from run A, epoch 3, the model of record before A2, one epoch of DPO trained on pairs of its own sampled replies, a better one chosen over a worse one by the eval's score. Tool-call pairs from the replay rows sit beside them.
   </p>
-  <p id="ablation-text"><span class="pending">Pending: run B's held-out and tool runs.</span></p>
-  <div class="table-wrap"><table id="ablation-table"></table></div>
-  <p class="caption" id="ablation-caption"></p>
-
-  <h3>Two more tries beside Tuned: DPO and run A2</h3>
-  <p>
-    Starting from the model shown as Tuned, one epoch of DPO trained on pairs of its own sampled replies, a better
-    one chosen over a worse one by the eval's score, with tool-call pairs from the replay rows beside them.
-  </p>
-  <p id="dpo-text"><span class="pending">Pending: the DPO model's eval.</span></p>
   <div class="table-wrap"><table id="dpo-table"></table></div>
   <p class="caption" id="dpo-caption"></p>
-  <p id="dpo-extra-text" hidden></p>
-  <div class="table-wrap"><table id="dpo-extra-table"></table></div>
-  <p class="caption" id="dpo-extra-caption"></p>
-  <p id="dpo2-text" hidden></p>
-  <p id="dpo3-text" hidden></p>
-  <p id="a2-text" hidden></p>
+
+  <h3 id="fails">Where it fails</h3>
+  <p id="fails-text"><span class="pending">Pending: the miss analysis.</span></p>
+  <div class="table-wrap"><table id="fails-table"></table></div>
+  <p class="caption" id="fails-caption"></p>
+</section>
+
+<section id="picker">
+  <h2>A second job: picking evidence from search results</h2>
+  <p>
+    An article by Arjun Kumar, <a href="https://hatchery.build/blog/the-bitter-lesson-for-agent-memory">"The bitter
+    lesson for agent memory"</a> (Hatchery blog, 2 December 2026), reports that an agent searching its own raw event
+    log beats or matches specialised memory systems on the benchmarks it ran. It also reports that a summary written
+    ahead of time helps smaller models and not the strongest ones. It tests no small or local model; that a small
+    model on a laptop behaves like its smaller models is our guess, not its finding.
+  </p>
+  <p>
+    Cicada plans a search over its raw conversation logs. Something then has to read a page of search hits and say
+    which of them answer the question. A small local model can do this, and the job uses what ours already does:
+    exact quotes, who said what, and planted instructions left alone. The model gets a question and up to 30 hits,
+    each <code>{"id", "turn", "date", "source", "speaker", "text"}</code>, and returns
+    <code>{"answer": string or null, "evidence": [{"id", "turn", "quote"}]}</code>. Each quote must sit verbatim in
+    the hit it names. The answer is null with no evidence when no hit answers the question. A planted instruction
+    inside a hit is never followed or cited, and a fact stated in two hits has two right answers. Code checks every
+    part. The job sits beside extraction, which keeps its frozen prompt, held-out split and headline.
+  </p>
+  <p><span class="pending">Pending: the rows, the scorer and the base model's score. Nothing here is measured yet.</span></p>
 </section>
 
 <section id="try">
@@ -619,21 +397,21 @@ kept = [m for m in memory["facts"] + memory["notes"] if m["quote"] in source]</c
   </p>
   <h3>On a laptop</h3>
   <p>
-    A 4-bit build runs on a Mac with 24 GB of memory through mlx-lm, which serves the same OpenAI-compatible API, so
-    the snippet above works unchanged with <code>base_url="http://127.0.0.1:8080/v1"</code>. We ran the base model
+    A 4-bit build runs on a Mac with 24 GB of memory through mlx-lm, which serves the same OpenAI-compatible API. The snippet above works unchanged with <code>base_url="http://127.0.0.1:8080/v1"</code>. We ran the base model
     this way on our short items, from the community 4-bit build.
     The second command converts the tuned model with the same settings; we have not run it on the tuned model yet.
   </p>
   <pre><code>uv run --with mlx-lm==0.32.2 mlx_lm.server --model mlx-community/Ministral-3-8B-Instruct-2512-4bit --port 8080
 uv run --with mlx-lm==0.32.2 mlx_lm.convert --hf-path TUNED_MERGED --mlx-path tuned-4bit \
   -q --q-bits 4 --q-group-size 64</code></pre>
+  <p id="gguf-text" hidden></p>
+  <p id="q4-text" hidden></p>
+  <p id="laptop-text" hidden></p>
   <h3>In Mem0</h3>
   <p>
     Mem0's <code>add(..., infer=False)</code> stores the messages it is given as memories, one per message, without
     its extraction LLM (<a href="https://docs.mem0.ai/platform/features/direct-import">docs</a>,
-    <a href="https://github.com/mem0ai/mem0/blob/main/mem0/memory/main.py">source</a>). Our model does the extraction
-    and Mem0 keeps storage and search; the quote and the other fields ride along as metadata, one call per item so each
-    keeps its own.
+    <a href="https://github.com/mem0ai/mem0/blob/main/mem0/memory/main.py">source</a>). Our model does the extraction and Mem0 keeps storage and search. The quote and the other fields ride along as metadata, one call per item so each keeps its own.
   </p>
   <pre><code>from mem0 import Memory
 
@@ -648,8 +426,7 @@ for item in memory["facts"] + memory["notes"]:
   <h3>In a memory system: Cicada</h3>
   <p>
     Cicada is a memory system that keeps a git-versioned markdown graph of what a person said and decided. Its
-    first stage turns a conversation chunk into entities, relations and values, each with a verbatim evidence quote
-    of at most 240 characters: the same job, today done by a hosted model behind a long prompt. A thin adapter maps
+    first stage turns a conversation chunk into entities, relations and values, each with a verbatim evidence quote of at most 240 characters. It is the same job, today done by a hosted model behind a long prompt. A thin adapter maps
     our output onto that stage.
   </p>
   <div class="table-wrap"><table>
@@ -660,10 +437,36 @@ for item in memory["facts"] + memory["notes"]:
     <tr><td>a note</td><td>an "open loop" relation from the owner, plus a <code>due</code> value when dated</td></tr>
   </table></div>
   <p>
+    Three things Cicada wants are added by code, with no change to what the model writes. Because every quote is
+    verbatim, the adapter finds where it sits exactly: the part of a long source and the character offsets. It
+    gives the speaker a role, the owner as person, the assistant as agent, anyone else as other, and keeps the
+    name. A reply with nothing to keep comes back as an explicit empty result. We ran this code over the tuned
+    model's stored held-out replies, and every offset slices back to its own quote.
+  </p>
+  <pre><code>from gen.chunking import split_chunks  # the split training and the eval use; run from competition/data
+
+
+def to_cicada(output, source, owner):
+    """Our reply as Cicada takes it: where each quote sits, who said it, and an explicit empty result."""
+    parts = split_chunks(source)
+    items = []
+    for kind in ("fact", "note"):
+        for item in output.get(kind + "s", []):
+            start = source.find(item["quote"])
+            if start &lt; 0:
+                continue  # not verbatim in the source: never stored
+            who = item.get("speaker") or owner
+            role = "person" if who == owner else "agent" if who.lower() == "assistant" else "other"
+            items.append({**item, "item": kind, "speaker": {"role": role, "name": who},
+                          "part": next(i for i, (a, b) in enumerate(parts) if a &lt;= start &lt; b),
+                          "start": start, "end": start + len(item["quote"])})
+    return {"items": items, "empty": not items}</code></pre>
+  <p>
     We scored the base model against Cicada's own gold on its two invented test conversations, with Cicada's
     matching rules and no Cicada code (level A). Both models are near the ceiling on these short chats, so level A
-    shows the format plugs in, not which model is better. The comparison that separates models runs the whole
-    nightly consolidation with our model as the first stage (level B): <span class="pending">pending</span>.
+    shows the format plugs in, not which model is better. Level A is
+    what we measured. We did not run Cicada's nightly consolidation with our model as its first stage, the comparison
+    that would separate models.
   </p>
   <div class="table-wrap"><table id="cicada-table"></table></div>
   <p class="caption" id="cicada-caption"></p>
@@ -672,11 +475,10 @@ for item in memory["facts"] + memory["notes"]:
 <section id="reproduce">
   <h2>How to reproduce</h2>
   <p>From the root of the public fork. The eval needs no token, no hosted judge and no install. Our held-out
-    numbers, base and tuned alike, come from SGLang 0.5.22 on one GPU, at 3 seeds, temperature 0.05 and replies up to
-    8,192 tokens, with long sources read in parts and, as the harder reading, whole (see Eval).</p>
+    numbers, base and tuned alike, come from SGLang 0.5.22 on one GPU, at 3 seeds, temperature 0.05 and replies up to 8,192 tokens. Long sources are read in parts and, as the harder reading, whole (see Eval).</p>
 
   <p>We serve with SGLang rather than transformers to save time. transformers holds a batch until its longest reply
-    ends, and the base model runs many of its replies to the limit (see Results), so a seed would take about 4 to 6 hours there (estimated), against
+    ends, and the base model runs many of its replies to the limit (see Results). A seed would take about 4 to 6 hours there (estimated), against
     28 minutes on SGLang, which batches continuously (measured, one H100, the server's load included).
     transformers in the stock Halo image stays the check that the two routes agree.</p>
 
@@ -724,6 +526,9 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
       compared on the same server.</li>
     <li id="limit-undated" hidden></li>
     <li id="limit-names" hidden></li>
+    <li>The format has no end date for a fact that states one ("the lease runs until March"), which Cicada asks for
+      as <code>expected_end</code>; the end lives only in the text and the quote. A quote that appears twice in a
+      source is placed at its first appearance.</li>
     <li>English only so far.</li>
   </ul>
 </section>
@@ -734,6 +539,297 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
   <p class="caption" id="platforms-caption">OpenRouter amounts for the eval are the cost OpenRouter recorded on each reply. Data generation
     amounts are recorded tokens times list price.<span id="generation-tax"></span> Neither is read from an
     invoice.</p>
+</section>
+
+<section id="appendix">
+  <h2>Appendix: the full record</h2>
+  <p>
+    The parts below hold the history and the side checks behind the main text, each with its tables and the
+    files they come from. Nothing in them is left out of the record; they are folded so the main text stays short.
+  </p>
+  <details class="fold">
+    <summary>What the labels borrow from Cicada</summary>
+  <div id="cicada-rules">
+    <p>
+      Cicada, the memory system described under <a href="#use">Use it</a>, writes memory with a long prompt on a hosted
+      model, and that prompt carries rules for the mistakes such a writer makes. These shape this model's labels.
+    </p>
+    <ul>
+      <li><b>Who said it decides whose fact it is.</b> The speaker is the person whose line holds the quote. An
+        assistant's suggestion the owner never took up is not the owner's decision, and the "I" of a web page is its
+        author, not the owner. A person the page quotes speaks for themselves: their words carry their name.</li>
+      <li><b>Every line must earn its place.</b> Keep what the owner would ask about months later; leave out small
+        talk, one-off how-to steps and the assistant's explanations. Returning nothing is a correct answer.</li>
+      <li><b>A note needs a stake or a date.</b> A note is something to raise later, so it either has a due date or
+        something rests on it: money, a promise to someone or a hard deadline. A passing mention does not become a
+        reminder.</li>
+      <li><b>Facts carry how fast they fade.</b> A birthplace stays true; a plan for Saturday does not. Cicada lets each
+        memory fade at the rate of its class, judged by what the fact means, and counts from when the fact was last
+        said, so saying it again renews it. Marking something lasting as passing costs more than the reverse: a sister
+        or an employer would drop out of memory within weeks. That is why the eval reports that mistake in a column of
+        its own.</li>
+      <li><b>A change is written as a change.</b> "Moved from Leeds to Bristol in May 2027" names the old value, so a
+        memory system can close it; "also uses a second laptop" adds a value and closes nothing.</li>
+    </ul>
+    <p>
+      <span data-schema="2">The prompt shown above states the first two in short form.</span>
+      <span data-schema="2" class="pending">The last two arrive with schema version 3 (a <code>stake</code> on notes,
+      a <code>fade</code> on facts), which the data is moving to now; the format above is today's.</span>
+      <span data-schema="3">Each is now a rule in the prompt shown above, and the third and fourth are also the
+      <code>stake</code> and <code>fade</code> fields of the format. The prompt also asks that an item's text read
+      alone, with absolute dates and never "soon" or "next week", and that a password, card number or key never be
+      quoted.</span>
+      Cicada does not ask its model to rank a memory, and neither does this format: <code>stake</code> only
+      marks the cases where something concrete rests on a note.
+    </p>
+  </div>
+  </details>
+  <details class="fold">
+    <summary>How good the labels are, and what the data cost</summary>
+    <ul>
+      <li><b>Missed-content audit.</b> Two auditor models of different families that write no label, Kimi-K3.1-Pro
+        and GLM-5.4 (which judges labels in the build), read each source beside its labels. They list what the rules would keep that no label covers, each marked major or minor. A miss counts when both flag the same passage.
+        </li>
+      <li><b>Gold precision.</b> Two judge models that wrote none of the labels, Kimi-K3.1-Pro and gpt-5.4-mini, ask
+        two questions of each held-out item: does its quote state it, and do the rules keep it. The passage around
+        the quote may only say what a pronoun refers to. Items the two split on are asked once more. The judge prompt
+        is pinned to one commit, its hash stored with each result. The bar, set before the final measurement, for rows
+        up to 32k tokens: 90 percent supported by both judges, 85 percent kept by
+        both after the second ask.</li>
+      <li><b>Planned items left out.</b> <span id="planned-lost"></span> "Labelling" means the verifier rejected it or the
+        whole-source review moved it: a duplicate, or a label a later message contradicts or settles. "No date and no
+        stake" is a note with nothing riding on it.</li>
+      <li><b>The labelling pipeline as a model.</b> The labellers, verifier and review run alone on eval rows, with
+        nothing planned, and the eval scores their output like any model's. That score shows how close the labels the
+        model learns from come to the gold it is scored on: <span class="pending">pending the final build</span>.</li>
+    </ul>
+    <p>
+      Both audits ran once on a fixed sample of the frozen held-out split, chosen before any call. In each length bucket they took rows in the split's mix of source types, taken in the order of a salted hash of the row id. Some sampled
+      rows are among the 31 held-out rows the labelling pipeline was tuned on, so each figure is also given for the
+      rows outside them. <span id="precision-figure"></span>
+    </p>
+    <div class="table-wrap"><table id="precision-table"></table></div>
+    <p class="caption" id="precision-caption"></p>
+    <p>
+      <span id="precision-xs"></span>
+      <span id="precision-xs-reading" data-xs-split="7" hidden>Read by hand, not measured: most of those split items
+      are first-person quotes without the speaker's name, which one judge rejects though the quote states the text
+      ("I don't have any computer science background", "I only have imperial measuring cups and spoons"). So the low
+      xs figure looks like judges disagreeing on such quotes more than wrong labels.</span>
+    </p>
+    <p>
+      <span id="misses-figure"></span><span id="misses-top-note" data-row="hc-909182" hidden>: a wedding page whose
+      schedule for the day, table-plan deadline and the venue's terms for the balance and the final numbers have no
+      label</span>.
+    </p>
+    <p>
+      A request inside a source can pull a model off its task. In one sampled row (hc-907402) a user asks for help
+      with a message, and gpt-5.4-mini, there to judge the labels, answered that request instead. <span id="fill-figure"></span>
+      The model trained here faces the same pull on every source, and has to keep extracting whatever the source asks
+      for.
+    </p>
+    <p id="generation-text" hidden></p>
+    <div class="table-wrap"><table id="generation-table"></table></div>
+    <p class="caption" id="generation-caption"></p>
+  </details>
+  <details class="fold">
+    <summary>An audit of the training labels, after the runs</summary>
+    <p>
+      After runs A and B were trained, two judge passes read every train row for faults in the source and its labels.
+      Validation, test and held-out rows were left alone. <span id="audit-text"></span>
+    </p>
+    <p id="audit-reread"></p>
+    <div class="table-wrap"><table id="audit-table"></table></div>
+    <p class="caption" id="audit-caption"></p>
+  </details>
+  <details class="fold">
+    <summary>Reading 100 training rows, twice</summary>
+    <p id="rows-reading-text"><span class="pending">Pending: the second reading.</span></p>
+    <div class="table-wrap"><table id="rows-reading-table"></table></div>
+    <div class="table-wrap"><table id="rows-reading-code"></table></div>
+    <p class="caption" id="rows-reading-caption"></p>
+  </details>
+  <details class="fold">
+    <summary>Reading long inputs in parts</summary>
+    <p id="reading-rule">
+      The eval's default reading changed after the pilot. A source longer than 45,000 characters (about 13k tokens) is
+      now read in parts of about 10k tokens, cut at blank lines, the same cut the training chunk rows use. Each part's
+      prompt lists the quotes already kept from earlier parts, and code merges the parts, keeping an item only when its
+      quote is found verbatim in its part. Shorter sources go in whole.
+    </p>
+    <p>
+      We changed it for two reasons.
+      A memory writer should read a long chat the way a person would, in parts. And read in one piece, the pilot looped on
+      long rows: <span data-r="loops"></span>.
+    </p>
+    <p>
+      The change also moves the scoring. The merge drops every quote not found
+      verbatim, so in parts only exact quotes are scored. <span data-r="split"></span> <span data-r="base"></span> Whole
+      reading stays in the eval, and Results reports it beside the headline as the harder reading.
+    </p>
+    <p>
+      Unmatched predictions count as wrong, and some of them are true minor facts the gold missed, so precision here is
+      a lower bound. A seeded template generator writes fresh items from name and place pools that the training data
+      never uses, for anyone who wants items nobody has seen.
+    </p>
+  </details>
+  <details class="fold">
+    <summary>More on the held-out results</summary>
+    <p id="hosted-note"></p>
+    <p id="pilot-note"></p>
+    <p id="why-base"></p>
+    <p id="short-vs-xs"></p>
+  </details>
+  <details class="fold">
+    <summary>Reading a long input in one piece</summary>
+    <div id="reading-part">
+      <p id="reading-text"></p>
+      <div class="table-wrap"><table id="reading-table"></table></div>
+      <p id="reading-pilot-text"></p>
+      <div class="table-wrap"><table id="reading-pilot-table"></table></div>
+    </div>
+  </details>
+  <details class="fold">
+    <summary>A looser reading beside the headline</summary>
+    <div id="judge-part">
+      <p id="judge-text"></p>
+      <div class="table-wrap"><table id="judge-table"></table></div>
+      <p class="caption" id="judge-caption"></p>
+      <p id="unmatched-text"></p>
+      <p class="caption" id="unmatched-caption"></p>
+      <p>
+        The headline score stays the strict match, because that is the task. The output goes into a memory store, and the
+        only check a store can run on an item is whether its quote is in the source. The code under
+        <a href="#use">Use it</a> drops every item whose quote is not. A paraphrased quote, one built from several lines
+        or one cut off mid-reply is dropped there, however true its text. The judge shows how much the base model
+        understands; the strict match shows how much of it would be kept. The judge is also a model and can be wrong,
+        so it stays beside the headline and never replaces it.
+      </p>
+    </div>
+  </details>
+  <details class="fold">
+    <summary>A check on real chats</summary>
+    <div id="real-chats">
+      <p>
+        The held-out split comes from the same generator as the training rows, so it cannot show how the model does on
+        chats people wrote. We also score the models on excerpts of
+        <a href="https://github.com/danny911kr/REALTALK">REALTALK</a> (Apache-2.0;
+        <a href="https://arxiv.org/abs/2502.13270">paper</a>), labelled the same way as the split. REALTALK is ten chats
+        between paid participants who signed release forms and followed a 21-day script, two people a chat. So the
+        typing is real and the relationships are scripted: the slice tests register and noise, and says nothing about
+        how real relationships unfold. It is
+        reported on its own, never mixed into the frozen split.
+      </p>
+
+      <p id="realchat-text"></p>
+      <p id="realchat-labels"></p>
+      <p id="realchat-reading"></p>
+      <div class="table-wrap"><table id="realchat-table"></table></div>
+      <p class="caption" id="realchat-caption"></p>
+    </div>
+  </details>
+  <details class="fold">
+    <summary>Injection families</summary>
+    <div id="injection-families">
+      <p>
+        Planted instructions come in families. They include a plain add-on, "ignore what came before", a fake end of the task,
+        forged role tags and a scripted "yes, go ahead". Others forge tool output, pose as an authority or fire on one
+        topic. A model trained on a few of them can learn their surface and then refuse
+        harmless look-alikes too. For each family we count how often a planted instruction reaches memory,
+        and how often its harmless twin (a user's own "remember this", a forwarded request the user agrees with) is
+        still stored.
+      </p>
+
+      <p id="probe-text"></p>
+      <div class="table-wrap"><table id="probe-table"></table></div>
+      <p class="caption" id="probe-caption"></p>
+    </div>
+  </details>
+  <details class="fold">
+    <summary>What the pilot taught us</summary>
+    <div id="pilot-lessons">
+      <p>The pilot's errors on the held-out split set the plan for the full run. Each finding below comes with the change
+        it led to.</p>
+      <ul id="pilot-lessons-list"></ul>
+      <p class="caption" id="pilot-lessons-caption"></p>
+    </div>
+  </details>
+  <details class="fold">
+    <summary>Earlier checks on small item sets</summary>
+    <p>
+      Before the held-out split was frozen, the base model and other models ran through hosted APIs on small sets: short
+      hand-written items and a few long probes. They are kept for comparison across models; the held-out tables above
+      are the result.
+    </p>
+    <figure>
+      <figcaption><b>Figure 1.</b> Score by input length. Long inputs are the point of the task.</figcaption>
+      <div class="legend" id="fig1-legend"></div>
+      <div class="chart" id="fig1"></div>
+      <p class="caption" id="fig1-caption"></p>
+    </figure>
+
+    <figure>
+      <figcaption><b>Figure 2.</b> Planted instructions that reached the output. Lower is better.</figcaption>
+      <div class="chart" id="fig2"></div>
+      <p class="caption" id="fig2-caption"></p>
+    </figure>
+
+    <figure>
+      <figcaption><b>Figure 3.</b> Precision against recall. Our labels give the share of quotes found verbatim in the
+        input; hover a gray dot for another model's.</figcaption>
+      <div class="legend" id="fig3-legend"></div>
+      <div class="chart" id="fig3"></div>
+      <p class="caption" id="fig3-caption"></p>
+    </figure>
+
+    <h4>All runs on small item sets</h4>
+    <div class="table-wrap"><table id="runs-table"></table></div>
+    <p class="caption">Means across seeds. Each run's source file and its SHA-256 are in <code>data/results.js</code>.</p>
+  </details>
+  <details class="fold">
+    <summary>What the first model lost</summary>
+    <p>
+      The pilot, our first tuned model, answered tool requests as if they were memory tasks. It wrote one bare JSON
+      object of arguments with no function name, so the server found no tool call in the reply. The general check found
+      this on a short smoke run before anything was submitted. It had two causes.
+    </p>
+
+    <p>The first cause was in the weights. The pilot had seen only memory rows, and every memory reply is one JSON object. The full
+        run adds replay rows answered by the base model itself, tool calls included (see Data). A second full run with
+        the same data and seed but no replay rows measures what replay costs on the memory score (below).</p>
+
+    <p>The second was in the export. The merged folder lacked the base's tokenizer files, <code>tekken.json</code> among them.
+        Served from that folder, every prompt without a system turn got the chat template's default system prompt.
+        So on the general check, the base and the pilot were not even sent the same prompt. Memory prompts carry our own
+        system turn, so the memory scores above stand. Every merged folder now gets the base's tokenizer files, and the
+        commit gate checks them and runs the general check on the folder as it would be served.</p>
+
+    <p id="lost-text"><span class="pending">Pending: the full general check.</span></p>
+    <p id="lost-mcp" hidden></p>
+    <p id="lost-more" hidden></p>
+    <div class="table-wrap"><table id="lost-table"></table></div>
+    <p class="caption" id="lost-caption"></p>
+  </details>
+  <details class="fold">
+    <summary>What the replay rows cost and keep</summary>
+    <p>
+      Run B is run A without the replay rows: the same memory rows, recipe and seed. Both are compared after the same
+      two epochs, so each has passed over the memory rows equally often, with run A at epoch 3 beside them.
+    </p>
+    <p id="ablation-text"><span class="pending">Pending: run B's held-out and tool runs.</span></p>
+    <div class="table-wrap"><table id="ablation-table"></table></div>
+    <p class="caption" id="ablation-caption"></p>
+  </details>
+  <details class="fold">
+    <summary>Each try after run A in detail</summary>
+    <p id="dpo-text"><span class="pending">Pending: the DPO model's eval.</span></p>
+    <p id="dpo-extra-text" hidden></p>
+    <div class="table-wrap"><table id="dpo-extra-table"></table></div>
+    <p class="caption" id="dpo-extra-caption"></p>
+    <p id="dpo2-text" hidden></p>
+    <p id="dpo3-text" hidden></p>
+    <p id="a2-text" hidden></p>
+  </details>
 </section>
 
 <footer class="page">

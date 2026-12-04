@@ -14,6 +14,7 @@ From the repository root, with PYTHONPATH=competition/eval:
 """
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -59,6 +60,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--native", choices=("memreader", "hymemory"), default=None, help="another writer's own prompt")
     r.add_argument(
+        "--part-chars",
+        type=int,
+        default=None,
+        help="chunked only: characters per part (default the training cut, 36,000; a source up to 1.25x stays whole)",
+    )
+    r.add_argument(
         "--exact-quotes", action="store_true", help="score only predictions quoted verbatim (chunked: always)"
     )
     r.add_argument(
@@ -95,7 +102,14 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument("--timeout", type=float, default=600.0)
     s.add_argument("--concurrency", type=int, default=8)
     s.add_argument("--exact-quotes", action="store_true", help="score only predictions quoted verbatim")
-    s.add_argument("--out", default=None)
+    s.add_argument(
+        "--any-mention",
+        action="store_true",
+        help="second reading: a verbatim quote from any place in the input counts when it supports the gold item",
+    )
+    s.add_argument(
+        "--out", default=None, help="report.json path; each seed's scores_seed<N>.jsonl is written beside it"
+    )
 
     v = sub.add_parser("validate", help="check that items are well formed")
     v.add_argument("paths", nargs="+")
@@ -172,15 +186,26 @@ def main(argv=None) -> int:
         per_seed, rows_by_seed = {}, []
         for i, replies in enumerate(seeds):
             rows = score_replies(
-                items, replies, exact_quotes=args.exact_quotes, judge=judge, concurrency=args.concurrency
+                items,
+                replies,
+                exact_quotes=args.exact_quotes,
+                judge=judge,
+                concurrency=args.concurrency,
+                any_mention=args.any_mention,
             )
             rows_by_seed.append(rows)
-            per_seed[replies[0].get("seed", i) if replies else i] = breakdown(rows)
+            seed = replies[0].get("seed", i) if replies else i
+            per_seed[seed] = breakdown(rows)
+            if args.out:
+                scores = Path(args.out).parent / f"scores_seed{seed}.jsonl"
+                scores.write_text("".join(json.dumps(r) + "\n" for r in rows))
         report = {
             "items": args.items,
+            "items_sha256": hashlib.sha256(Path(args.items).read_bytes()).hexdigest(),
             "n_items": len(items),
             "mode": mode,
-            "exact_quotes": args.exact_quotes or mode == "chunked",
+            "reading": "any-mention" if args.any_mention else "strict",
+            "exact_quotes": args.exact_quotes or args.any_mention or mode == "chunked",
             "across_seeds": across_seeds(per_seed),
             "bootstrap": bootstrap_intervals(rows_by_seed),
             "per_seed": per_seed,

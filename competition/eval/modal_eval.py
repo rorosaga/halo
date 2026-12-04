@@ -57,17 +57,22 @@ def _score(
     mode: str = "chunked",
     role: str = "",
     few_shot: str = "",
+    part_chars: int = 0,
+    task: str = "memory",
 ) -> dict:
     """Run run.sh once; return its headline per seed mean, the wall time and where the report is. ``few_shot`` is
-    run.sh's FEW_SHOT, a path in the eval folder (items/fewshot3.jsonl) or on the Volume."""
+    run.sh's FEW_SHOT, a path in the eval folder (items/fewshot3.jsonl) or on the Volume; ``task`` is MEMEVAL_TASK."""
     for sub in ("hf", "tmp", "eval"):
         Path("/mnt/halo", sub).mkdir(parents=True, exist_ok=True)
     out = f"/mnt/halo/eval/{run}"
     env = {**os.environ, "MEMEVAL_BACKEND": backend, "SEEDS": seeds, "MEMEVAL_MODE": mode, "MEMEVAL_ROLE": role}
+    env["MEMEVAL_TASK"] = task
     if temperature is not None:  # else run.sh's default
         env["TEMPERATURE"] = str(temperature)
     if prefill:  # else memeval.local.PREFILL_TOKENS
         env["PREFILL_TOKENS"] = str(prefill)
+    if part_chars:  # else the training cut
+        env["PART_CHARS"] = str(part_chars)
     if few_shot:
         env["FEW_SHOT"] = few_shot if few_shot.startswith("/") else f"{EVAL}/{few_shot}"
     start = time.monotonic()
@@ -77,6 +82,9 @@ def _score(
     if proc.returncode:
         return {"run": run, "backend": backend, "exit": proc.returncode, "wall_s": wall}
     report = json.loads(Path(out, "report.json").read_text())
+    if task == "picker":
+        scores = {seed: r["overall"]["score"] for seed, r in report["per_seed"].items()}
+        return {"run": run, "backend": backend, "wall_s": wall, "score_per_seed": scores}
     spread = {k: {"mean": round(v["mean"], 4), "std": round(v["std"], 4)} for k, v in report["across_seeds"].items()}
     return {
         "run": run,
@@ -347,8 +355,71 @@ def full_sglang(
     role: str = "",
     temperature: float | None = None,
     few_shot: str = "",
+    part_chars: int = 0,
+    task: str = "memory",
 ) -> dict:
-    return _score(model, items, run, "sglang", seeds, temperature=temperature, mode=mode, role=role, few_shot=few_shot)
+    return _score(
+        model,
+        items,
+        run,
+        "sglang",
+        seeds,
+        temperature=temperature,
+        mode=mode,
+        role=role,
+        few_shot=few_shot,
+        part_chars=part_chars,
+        task=task,
+    )
+
+
+LLAMA_CPP = "/opt/llama.cpp"
+LLAMA_CPP_COMMIT = "34bb65674c44"  # the build halo-train's GGUF files and template check came from
+llamacpp_image = (
+    modal.Image.from_registry("nvidia/cuda:12.8.1-devel-ubuntu24.04", add_python="3.12")
+    .entrypoint([])
+    .apt_install("git", "cmake", "build-essential")
+    .run_commands(
+        f"git clone https://github.com/ggml-org/llama.cpp {LLAMA_CPP} && git -C {LLAMA_CPP} checkout {LLAMA_CPP_COMMIT}",
+        f"cmake -S {LLAMA_CPP} -B {LLAMA_CPP}/build -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=90 -DLLAMA_CURL=OFF"
+        " -DCMAKE_EXE_LINKER_FLAGS=-Wl,--allow-shlib-undefined",
+        f"cmake --build {LLAMA_CPP}/build --config Release -j 16 --target llama-server",
+    )
+    .env({"TMPDIR": "/mnt/halo/tmp"})
+    .add_local_dir(COMPETITION / "eval", EVAL, ignore=["**/__pycache__", "**/.ruff_cache"])
+    .add_local_dir(COMPETITION / "data" / "gen", "/opt/hc/competition/data/gen", ignore=["**/__pycache__"])
+)
+
+
+@app.function(image=llamacpp_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=3 * 3600)
+def full_llamacpp(
+    gguf: str, items: str, run: str, seeds: str = "0", slots: int = 12, slot_context: int = 32768
+) -> dict:
+    """One GGUF file served by llama-server (its own chat template, every layer on the GPU, ``slots`` requests in
+    parallel with ``slot_context`` tokens each), scored by run.sh through its url backend as the SGLang runs are."""
+    server = subprocess.Popen(
+        [f"{LLAMA_CPP}/build/bin/llama-server", "-m", gguf, "--jinja", "-ngl", "99", "-c", str(slots * slot_context)]
+        + ["-np", str(slots), "--host", "127.0.0.1", "--port", "8000", "--alias", "gguf"]
+    )
+    try:
+        for _ in range(600):
+            try:
+                urllib.request.urlopen("http://127.0.0.1:8000/health", timeout=5)
+                break
+            except OSError:
+                time.sleep(2)
+        else:
+            raise RuntimeError("llama-server did not answer /health within 20 minutes")
+        os.environ |= {
+            "MEMEVAL_BASE_URL": "http://127.0.0.1:8000/v1",
+            "MEMEVAL_MODEL": "gguf",
+            "CONCURRENCY": str(slots),
+        }
+        return {"gguf": gguf, "slots": slots, "slot_context": slot_context, **_score(gguf, items, run, "url", seeds)}
+    finally:
+        server.terminate()
+        server.wait(timeout=120)
+        volume.commit()
 
 
 CHAIN_STEPS = {"sglang": full_sglang, "general": general_sglang}
@@ -488,14 +559,28 @@ def sglang(
     role: str = "",
     temperature: float = -1.0,
     few_shot: str = "",
+    part_chars: int = 0,
+    task: str = "memory",
 ) -> None:
     """The held-out numbers we report: SGLang 0.5.22 in its public image, run.sh's default sampling, the seeds in turn
     in one container (continuous batching, so a reply that loops to max_tokens holds only itself). ``mode`` and
     ``role`` are run.sh's MEMEVAL_MODE (chunked, the default | whole | stored) and MEMEVAL_ROLE (base | base-fewshot |
     tuned | hosted); ``temperature`` overrides run.sh's TEMPERATURE when 0 or above (sampling for preference pairs);
-    ``few_shot`` is run.sh's FEW_SHOT, a path in the eval folder such as items/fewshot3.jsonl."""
+    ``few_shot`` is run.sh's FEW_SHOT, a path in the eval folder such as items/fewshot3.jsonl; ``part_chars`` is
+    run.sh's PART_CHARS, the chunked part size (0: the training cut); ``task`` is run.sh's MEMEVAL_TASK (memory |
+    picker, the evidence picker's rows)."""
     # spawn, not remote: under `modal run --detach` a spawned call outlives a client that disconnects or sleeps.
-    call = full_sglang.spawn(items, run, model, seeds, mode, role, temperature if temperature >= 0 else None, few_shot)
+    temp = temperature if temperature >= 0 else None
+    call = full_sglang.spawn(items, run, model, seeds, mode, role, temp, few_shot, part_chars, task)
+    print(f"function call {call.object_id}; results land in /mnt/halo/eval/{run}/", flush=True)
+    print(json.dumps(call.get(), indent=2))
+
+
+@app.local_entrypoint()
+def llamacpp(gguf: str, items: str, run: str, seeds: str = "0", slots: int = 12, slot_context: int = 32768) -> None:
+    """A GGUF build on llama.cpp (commit ``LLAMA_CPP_COMMIT``, CUDA, one H100), scored with run.sh's defaults.
+    Run with --detach; results land in /mnt/halo/eval/<run>/."""
+    call = full_llamacpp.spawn(gguf, items, run, seeds, slots, slot_context)
     print(f"function call {call.object_id}; results land in /mnt/halo/eval/{run}/", flush=True)
     print(json.dumps(call.get(), indent=2))
 

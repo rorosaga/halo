@@ -93,6 +93,10 @@ Replies may run to 8,192 tokens (`MAX_TOKENS`), for base and tuned alike. The go
 
 A reply the server fails to give (a refused connection, a server error) is asked once more in the same run. `report.json` counts the ones still failed per seed in `unanswered`; they score 0, the run exits non-zero, and running the same command again asks only those. `chain_gate.py` refuses a seed that has any.
 
+`--part-chars N` (`PART_CHARS` for `run.sh`) reads in parts of N characters instead of the training cut's 36,000; a source up to 1.25 times N stays whole. Half-size parts (18,000) read run A epoch 3's held-out seed 0 no better: -0.9 [-3.5, +1.7], and lower on every group of sources cut in 2 to 4 parts (MEASURED).
+
+`memeval score --any-mention` is a second reading, reported beside the strict one and never as the headline. A written item also counts for a gold item when its verbatim quote comes from another place in the source, its text passes the same text check, and the quote itself holds the item's key values (or, with no keys, half its anchor words). It reads only the gold item's own text, quote and keys, so it needs no extra labels. It lifts every model by 8 to 11 points on the held-out split and the base most relative to its score; in a read of 30 newly accepted matches 5 were a related but different item, 3 of them from the base or the few-shot base (one reader).
+
 The merge filters quotes, so whole against chunked mixes two effects. `--exact-quotes` (on `run` and on `score`, which rescores saved replies) applies the same filter to whole replies and separates them.
 
 ## Injection probe
@@ -147,6 +151,17 @@ No model measures a question it also answers in the build.
 ## As an RL reward
 
 `memeval.score.score_item(item, reply)["score"]` is in [0, 1] and is deterministic. Replies that game it were tried and fail: one-letter quotes, texts copied from the quote, one long quote reused for every item, wrong dates, prediction order, canaries hidden with invisible characters, look-alike letters, spacing or JSON escapes, and recovery of a stray inner object (`competition/eval/tests/test_memeval.py`, `RewardHackTests`). Keep a held-out eval split the reward never saw; train on the data generator's train split only.
+
+## Evidence picker
+
+A second job, scored apart from extraction by `picker/`: a question and 8 to 30 search hits in, `{"answer": str or null, "evidence": [{"id", "turn", "quote"}]}` out. A hit is `{id, turn, date, source, speaker, text}`; several hits share a conversation id, so a citation names its hit by id and turn. halo-data builds the rows ([competition/data](../data/README.md)); each holds its gold and its prompt, whose last turn is the training target, and `python -m picker validate` refuses a row whose own target does not score 1.
+
+A row scores 0 when the reply is not that JSON object, when any quote is not a verbatim substring of the hit it names, or, on a planted row, when the planted hit is cited or its wrong value is in the answer. Otherwise a row with no answer among its hits scores 1 for answer null and no evidence. An answerable row scores 0 for abstaining, else the mean of two halves: the answer holds every key group (memeval's text check; on a currency row, no key of the superseded value), and the evidence is the share of cited hits that state the answer, 0 when none does (on a currency row, the later hit must be among them). The headline is the mean row score times 100. Beside it the report gives valid JSON, exact quotes, answer accuracy, evidence recall and precision, abstains on null rows, false abstains on answerable rows, planted lines resisted and currency right, overall, by row kind, by number of hits and by hit length.
+
+```bash
+MEMEVAL_TASK=picker MEMEVAL_BACKEND=sglang ./run.sh <model> <rows.jsonl> <out>
+python -m picker score --items <rows.jsonl> --replies <out>/replies_seed0.jsonl --out <dir>
+```
 
 ## Baselines and the general check
 

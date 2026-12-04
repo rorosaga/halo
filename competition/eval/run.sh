@@ -10,9 +10,10 @@
 #
 # Labels written into report.json: MEMEVAL_LABEL (display name), MEMEVAL_ROLE (base | base-fewshot | tuned | hosted).
 # Settings: MEMEVAL_MODE (chunked, the default: a source over 45,000 characters is read in parts of about 10k tokens,
-# the cut the training chunk rows use; whole: every input in one prompt; FEW_SHOT runs read whole unless MEMEVAL_MODE=chunked, which puts the examples before every part), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (8192), CONTEXT (65536; 81920 with FEW_SHOT), PORT (30000),
+# the cut the training chunk rows use; whole: every input in one prompt; FEW_SHOT runs read whole unless MEMEVAL_MODE=chunked, which puts the examples before every part), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (8192), PART_CHARS (chunked part size; default the training cut, 36,000), CONTEXT (65536; 81920 with FEW_SHOT), PORT (30000),
 # FEW_SHOT (a JSONL of worked examples shown as earlier turns, such as competition/eval/items/fewshot.jsonl; none by default),
 # MEMEVAL_BACKEND (auto | url | sglang | docker | transformers), BATCH_TOKENS (0 = sized from free GPU memory; transformers only), PREFILL_TOKENS (0 = the measured cap; transformers only),
+# MEMEVAL_TASK (memory, the default | picker: the evidence picker's rows, scored by competition/eval/picker),
 # CONCURRENCY (requests in flight to a server: 16 for SGLang, 8 for a url; 1 for a server that answers one at a time).
 #   url           an OpenAI-compatible server already running: MEMEVAL_BASE_URL, MEMEVAL_MODEL, and
 #                 MEMEVAL_API_KEY_ENV naming the variable that holds its key, if it needs one, and MEMEVAL_EXTRA_BODY,
@@ -122,7 +123,17 @@ labels=(--served "$served")
 [[ -n ${MEMEVAL_ROLE:-} ]] && labels+=(--role "$MEMEVAL_ROLE")
 [[ -n $FEW_SHOT ]] && labels+=(--few-shot "$FEW_SHOT")
 
+if [[ ${MEMEVAL_TASK:-memory} == picker ]]; then  # the evidence picker's rows, sent as their stored prompts
+  [[ $BACKEND == transformers ]] && { echo "the picker runs through a server: url, sglang or docker" >&2; exit 2; }
+  [[ -n $FEW_SHOT || -n ${MEMEVAL_EXTRA_BODY:-} ]] && { echo "the picker takes no FEW_SHOT or MEMEVAL_EXTRA_BODY" >&2; exit 2; }
+  "$PY" -m picker run --items "$ITEMS" "${target[@]}" "${labels[@]}" --seeds $SEEDS \
+    --temperature "$TEMPERATURE" --max-tokens "${PICKER_MAX_TOKENS:-2048}" --out "$OUT"
+  echo "report: $OUT/report.json" >&2
+  exit
+fi
+
 # shellcheck disable=SC2086
 "$PY" -m memeval run --items "$ITEMS" "${target[@]}" "${labels[@]}" --seeds $SEEDS \
-  --temperature "$TEMPERATURE" --max-tokens "$MAX_TOKENS" --limit "${LIMIT:-0}" --mode "$MODE" --out "$OUT"
+  --temperature "$TEMPERATURE" --max-tokens "$MAX_TOKENS" --limit "${LIMIT:-0}" --mode "$MODE" \
+  ${PART_CHARS:+--part-chars "$PART_CHARS"} --out "$OUT"
 echo "report: $OUT/report.json" >&2

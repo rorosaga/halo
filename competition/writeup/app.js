@@ -435,7 +435,7 @@ function platformsTable() {
     [providers.length ? providers.map((p) => PROVIDERS[p] || p).join(", ") : "Model APIs",
       "Synthetic data: planner, renderer, labeller and verifier models",
       gen.length ? `${sum(gen, (r) => r.calls).toLocaleString("en")} calls, ${money(sum(gen, (r) => r.usd))} ` +
-        "(estimate, see Data)" : null],
+        "(estimate, see the appendix)" : null],
     ["OpenRouter", "Hosted baselines for the eval and the general check",
       routerRuns.length ? `${routerRuns.length} eval runs and ${routerGeneral.length} general check, ${money(routerUsd)}` : null],
     ...["Modal", "Hugging Face Jobs"].map((platform) => {
@@ -827,7 +827,7 @@ function methodPart() {
   }
   const t = R.sft;
   if (!t) return;
-  const words = `${n(t.rows)} in the folder the full run trained on, ` +
+  const words = `${n(t.rows)} in the folder the model shown as Tuned trained on, ` +
     `${n(t.memory.whole.rows + t.memory.chunk.rows)} memory rows (${n(t.memory.whole.rows)} whole, ` +
     `${n(t.memory.chunk.rows)} parts of long sources) and ${n(t.replay.rows)} replay rows`;
   document.getElementById("split-train").textContent = words;
@@ -895,7 +895,22 @@ function ablationPart() {
 }
 
 // Another tuned model beside Tuned (the DPO step): held-out, real chats, the probe and the general check.
-const COMPARE_NAME = { "dpo-runA-e3": "DPO on top", "dpo2-runA-e3": "DPO-2 on top", "dpo3-runA-e3": "DPO-3 on top", "runA2-e3": "Run A2, epoch 3" };
+const COMPARE_NAME = { "dpo-runA-e3": "DPO on top", "dpo2-runA-e3": "DPO-2 on top", "dpo3-runA-e3": "DPO-3 on top",
+  "runA-e3": "Run A, epoch 3", "runA2-e3": "Run A2, epoch 3", "runA3-e3": "Run A3, epoch 3" };
+// A run's name mid-sentence ("run A, epoch 3", "Tuned" for the model of record) and without its epoch ("run A").
+const runName = (k) => (k === R.record || k === "tuned" ? "Tuned"
+  : (COMPARE_NAME[k] || k).replace(/^Run /, "run ").replace(/ on top$/, ""));
+const shortName = (k) => runName(k).replace(/, epoch \d+$/, "");
+const recordLabel = () => (COMPARE_NAME[R.record] || R.record || "").replace(/^Run /, "run ");
+// The runs a compared model is paired against: Tuned's own, or another compared model's (its starting point).
+function refRuns(x) {
+  if (x.reference === R.record) {
+    return { h: heldout("tuned"), talk: (R.realchat || []).find((r) => r.role === "tuned"),
+      probe: (R.probe || []).find((r) => r.role === "tuned") };
+  }
+  const o = (R.compare || []).find((c) => c.name === x.reference);
+  return { h: o.heldout, talk: o.realtalk, probe: o.probe };
+}
 
 function comparePart() {
   const C = R.compare || [], c = C.find((x) => x.name === "dpo-runA-e3");
@@ -908,18 +923,20 @@ function comparePart() {
   const ci = (x) => `${f(x.bootstrap.score.low)} to ${f(x.bootstrap.score.high)}`;
   const sum = (fams, k) => Object.values(fams).reduce((a, x) => a + x[k], 0);
   const fc = "tool use a (function calls)", mcp = "tool use c (MCP probe)";
-  const tool = (gg, k) => `${f(gg.parts[k].tuned)} (base ${f(gg.parts[k].base)})`;
-  const first = (gg) => `${gg.mcp_turns.tuned.first_call[0]} of ${gg.mcp_turns.tuned.first_call[1]} (base ` +
-    `${gg.mcp_turns.base.first_call[0]})`;
+  const tool = (gg, k) => (gg ? `${f(gg.parts[k].tuned)} (base ${f(gg.parts[k].base)})` : "pending");
+  const first = (gg) => (gg ? `${gg.mcp_turns.tuned.first_call[0]} of ${gg.mcp_turns.tuned.first_call[1]} (base ` +
+    `${gg.mcp_turns.base.first_call[0]})` : "pending");
+  const ref = refRuns(c).h, who = shortName(c.reference);
+  const own = (C.find((x) => x.reference === R.record) || c).reference_replies;
   // One column per model: Tuned from the page's own runs, each compared model from its --compare block.
   const cols = [
-    { h: tuned, talk, fams: probe.families, g, rep: c.reference_replies },
+    { h: tuned, talk, fams: probe.families, g, rep: own },
     ...C.map((x) => ({ h: { ...x.heldout }, talk: { ...x.realtalk }, fams: x.probe.families, g: x.general,
       rep: x.replies })),
   ];
   const row = (label, fn) => [label, ...cols.map(fn)];
   const fam = (k, of) => (m) => `${sum(m.fams, k)} of ${sum(m.fams, of)}`;
-  table("dpo-table", ["Metric", "Tuned (run A, epoch 3)", ...C.map((x) => COMPARE_NAME[x.name] || x.name)], [
+  table("dpo-table", ["Metric", `Tuned (${recordLabel()})`, ...C.map((x) => COMPARE_NAME[x.name] || x.name)], [
     row("Held-out score", (m) => score(m.h)),
     row("95% interval over items", (m) => ci(m.h)),
     row("Recall", (m) => pct(hMean(m.h, "recall"))),
@@ -935,41 +952,274 @@ function comparePart() {
     row("Function calls", (m) => tool(m.g, fc)),
     row("MCP probe", (m) => tool(m.g, mcp)),
     row("MCP calls on the first turn", (m) => first(m.g)),
-    row("General-ability rule", (m) => m.g.passes ? "passes" : "fails"),
+    row("General-ability rule", (m) => (m.g ? (m.g.passes ? "passes" : "fails") : "pending")),
   ]);
   const bySplit = (x) => c.pairs.filter((p) => p.split === x).sort((a, b) => a.seed - b.seed);
   const P = bySplit("heldout"), T = bySplit("realtalk"), clear = P.filter((p) => p.low > 0 || p.high < 0);
   const said = (Q) => Q.map((p) => `${sg(p.diff)} [${sg(p.low)}, ${sg(p.high)}]`).join(", ");
   const gain = Object.entries(c.general.parts).filter(([, r]) => r.verdict === "clear gain")
     .map(([k]) => (PART_NAMES.find(([n]) => n === k) || [k, k])[1].replace(/^Tool use: /, "").replace(/^./, (x) => x.toLowerCase()));
-  const up = (k) => hMean(h, k) > hMean(tuned, k) ? "rises" : "falls";
-  document.getElementById("dpo-text").textContent = `Paired item by item on the held-out split, DPO minus Tuned ` +
-    `is ${said(P)} on seeds ` +
+  const up = (k) => hMean(h, k) > hMean(ref, k) ? "rises" : "falls";
+  document.getElementById("dpo-text").textContent = `DPO started from ${who}, epoch 3. Paired item by item on the ` +
+    `held-out split, DPO minus ${who} is ${said(P)} on seeds ` +
     `${P.map((p) => p.seed).join(", ")}: ` + (clear.length ? `a clear difference on ${clear.length} of them.`
-      : "no clear difference on any. A tie does not replace the model shown as Tuned, so it stays run A, epoch 3.") +
+      : "no clear difference on any.") +
     ` The score stands still because the step traded one measure for the other: recall ${up("recall")} from ` +
-    `${pct(hMean(tuned, "recall"))} to ${pct(hMean(h, "recall"))} and precision ${up("precision")} from ` +
-    `${pct(hMean(tuned, "precision"))} to ${pct(hMean(h, "precision"))}. DPO writes more items, finds more of the ` +
+    `${pct(hMean(ref, "recall"))} to ${pct(hMean(h, "recall"))} and precision ${up("precision")} from ` +
+    `${pct(hMean(ref, "precision"))} to ${pct(hMean(h, "precision"))}. DPO writes more items, finds more of the ` +
     "gold and also writes more that the gold lacks. It moved the model along the line between recall and " +
     "precision, not above it." + (T.length ? ` On real chats it scores higher on average, ${said(T)} paired over ` +
       `${T[0].n_paired} items, ` + (T.every((p) => p.low <= 0 && p.high >= 0) ? "but every interval spans zero."
         : "a clear difference on some seeds.") : "") + ` Tool use held: the general check ${c.general.passes ? "passes" : "fails"} its rule` +
     (gain.length ? `, with a clear gain on ${gain.join(" and ")}` : "") + ". Each model's tool scores are paired " +
     "with the base run in the same container, since the base itself scored up to a few points apart between runs.";
-  const src = C.flatMap((x) => [...x.sources, ...x.pairs, { source: x.general.source, sha256: x.general.sha256 },
-    ...(x.pair_lean ? [x.pair_lean] : [])]);
+  const src = [...new Map(C.flatMap((x) => [...x.sources, ...x.pairs,
+    ...(x.general ? [{ source: x.general.source, sha256: x.general.sha256 }] : []), ...(x.pair_lean ? [x.pair_lean] : [])])
+    .map((x) => [x.source, x])).values()];
+  const pendingGeneral = C.filter((x) => !x.general).map((x) => runName(x.name));
   document.getElementById("dpo-caption").textContent = "Measured. Held-out and real chats " +
     `${h.seeds.length} seeds each; tool probes at temperature 0; intervals in brackets are 95 percent over ` +
-    "items. The real-chat pairs were run by us with halo-eval's paired_val.py on its run folders. From " +
+    "items. Run A and A3 are paired against Tuned, the preference runs against run A, the model they started " +
+    "from. Those pairs against Tuned, and every real-chat pair, were run by us with halo-eval's paired_val.py on " +
+    "its run folders." + (pendingGeneral.length ? ` The general check of ${pendingGeneral.join(" and ")} is ` +
+      "pending its verdict file." : "") + " From " +
     src.map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(", ") + ".";
+}
+
+// halo-eval's any-mention reading beside the strict headline, and the three-seed merge test.
+function anyMentionPart() {
+  const a = R.any_mention;
+  if (!a || !a.models.tuned || !a.models.base) return;
+  document.getElementById("any-part").hidden = false;
+  const f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v), n = (v) => v.toLocaleString("en");
+  const mean = (xs) => xs.reduce((x, y) => x + y, 0) / xs.length;
+  const LABEL = { base: "Base", "base-fewshot": "Base, few-shot", tuned: "Tuned" };
+  const label = (k) => LABEL[k] || COMPARE_NAME[k] || k;
+  const seeds = (k) => Object.values(a.models[k]);
+  const span = (xs) => (xs.length === 1 ? sg(xs[0]) : `${sg(Math.min(...xs))} to ${sg(Math.max(...xs))}`);
+  const above = (iv) => iv.every((x) => x[1] > 0), spans = (iv) => iv.every((x) => x[1] <= 0 && x[2] >= 0);
+  const order = ["base", "base-fewshot", "tuned", ...Object.keys(a.models).filter((k) => !LABEL[k])];
+  const rows = order.filter((k) => a.models[k]).map((k) => {
+    const v = seeds(k), r = a.read[k], vs = v.map((x) => x.vs_e3_any);
+    return [label(k), v.length, f(mean(v.map((x) => x.strict))), f(mean(v.map((x) => x.any))),
+      span(v.map((x) => x.gain[0])),
+      k === a.reference ? "" : `${span(vs.map((x) => x[0]))}${spans(vs) ? " (all span 0)" : above(vs) ? " (all above 0)" : ""}`,
+      r ? `${r.wrong} of ${r.right + r.wrong}` : ""];
+  });
+  const who = shortName(a.reference);
+  table("any-table", ["Model", "Seeds", "Strict", "Any mention", "Gain per seed", `Against ${who}, any mention`,
+    "Wrong accepts read"], rows);
+  const rel = (k) => 100 * (mean(seeds(k).map((x) => x.any)) / mean(seeds(k).map((x) => x.strict)) - 1);
+  const challengers = Object.keys(a.models).filter((k) => !["base", "base-fewshot", a.reference].includes(k));
+  const tie = challengers.every((k) => spans(seeds(k).map((x) => x.vs_e3_any)));
+  const gap = seeds("tuned").map((x) => x.vs_base_any[0]);
+  const reads = Object.entries(a.read), total = (side, ks) => reads.filter(([k]) => ks(k)).reduce((x, [, r]) => x + r[side], 0);
+  const loose = (k) => k === "base" || k === "base-fewshot";
+  const all = (side) => total(side, () => true);
+  document.getElementById("any-text").textContent = "The strict reading takes a fact from the one place the gold " +
+    "marks it. When a source says the same thing twice, a model that quotes the other place gets no credit (see " +
+    "Where it fails). A second reading also accepts an item when its quote is verbatim in the source, its text " +
+    "passes the same check against the gold item, and the quote itself holds the item's key values. It uses only " +
+    "the gold item's own text, quote and keys, so it runs on fresh items with no extra labels, and no model's " +
+    `output decides what counts. The base model gains most for its size: about ${Math.round(rel("base"))} ` +
+    `percent of its score, against about ${Math.round(rel("tuned"))} for Tuned. Tuned still leads the base by ` +
+    `${f(Math.min(...gap))} to ${f(Math.max(...gap))} points` + (tie ? `, and read this way every other trained model, Tuned included, ties with ${who}. ` : ". ") +
+    `We read ${all("right") + all("wrong")} newly accepted matches, drawn by seed across the models. ` +
+    `${all("wrong")} were wrong, a related but different item from the same source. ` +
+    `${total("wrong", loose)} of the ${total("wrong", loose) + total("right", loose)} for the base and few-shot ` +
+    `were wrong, and ${total("wrong", (k) => !loose(k))} of ${total("wrong", (k) => !loose(k)) + total("right", (k) => !loose(k))} ` +
+    "for the trained models. So this reading flatters a model that writes many loosely related items, the base " +
+    "most, and the strict reading stays the headline.";
+  document.getElementById("any-caption").textContent = "Measured, paired within each seed over the 184 rows " +
+    "scored on all their items; each strict score is the model's own held-out run above. Gain and against-" + who + " " +
+    "columns give the paired difference per seed, from lowest to highest, and whether every seed's paired " +
+    "interval spans 0. The read sample is one reader's " +
+    `(an estimate). From ${a.sources[0]} (sha256 ${a.sha256[0].slice(0, 12)}) and ${a.sources[1]} ` +
+    `(sha256 ${a.sha256[1].slice(0, 12)}).`;
+  const m = R.seed_merge, el = document.getElementById("merge-text");
+  const mk = m && Object.keys(m.runs).find((k) => k !== "base");
+  if (!mk) { el.hidden = true; return; }
+  const ps = (r, kind) => Object.entries(r.pairs).filter(([k]) => k.startsWith(kind)).map(([, x]) => x);
+  const gain = (r, kind) => ps(r, kind).some((x) => x.low > 0);
+  const t = m.runs[mk], b = m.runs.base;
+  el.textContent = `Reading each source three times and merging the replies does not help. For ${runName(mk)}, ` +
+    `the union of three seeds scores ${f(t.union)} and a two-of-three vote ${f(t.vote)}, against ` +
+    `${f(Math.min(...ps(t, "union").map((x) => x.base)))} to ${f(Math.max(...ps(t, "union").map((x) => x.base)))} ` +
+    `for a single seed${gain(t, "union") || gain(t, "vote") ? "" : ", with no paired gain"}` +
+    (b ? `; for the base, ${f(b.union)} and ${f(b.vote)}` : "") + ". At the low temperature the seeds run at, " +
+    `they write nearly the same items, so the union adds repeats: ${n(t.n_pred.union)} items for ${shortName(mk)} against ` +
+    `${n(t.n_pred.seed0)} on one seed. Measured from stored replies, strict reading; from ${m.source} ` +
+    `(sha256 ${m.sha256.slice(0, 12)}).`;
+}
+
+// halo-data's check that no evaluation source repeats a training one.
+function overlapPart() {
+  const o = R.overlap, el = document.getElementById("overlap-text");
+  if (!o) return;
+  const sp = Object.values(o.splits), h = o.splits.heldout, pc = (x) => `${(100 * x).toFixed(1)} percent`;
+  const n = (v) => v.toLocaleString("en");
+  const none = (k) => sp.every((x) => x[k] === 0);
+  if (!none("same_source") || !none("same_owner") || !none("same_seed")) { el.hidden = true; return; }
+  el.hidden = false;
+  el.textContent = `No validation, test or held-out source repeats a training source, owner or seed. We compared ` +
+    `what the model reads, each source against the ${n(o.train_whole)} whole training rows and ` +
+    `${n(o.train_replay)} replay rows, in runs of ${o.n} words, lowercased and without punctuation. A held-out source shares on average ` +
+    `${pc(h.mean)} of its runs with training, at most ${pc(h.highest[1])}. The runs it shares most are a ` +
+    `writer's habits, such as "${h.top_run[0]}" in ${h.top_run[1]} held-out sources, not names, dates or facts. ` +
+    `${h.shared_topics} of the ${h.topics} held-out topics also appear in training, but only on the ` +
+    `${o.heldout_shared_topic_rows} held-out rows planned to hold nothing to keep, which draw ` +
+    "from one topic list both splits use. Measured on the export run A trained on" + (R.record !== "runA-e3" &&
+      R.a2_gold && R.sft ? `; the ${R.a2_gold.new_rows.rows} memory sources and ${R.sft.replay.rows - o.train_replay} ` +
+      "replay rows that Tuned's training adds are not in this check" : "") + "; from " +
+    `${o.source} (sha256 ${o.sha256.slice(0, 12)}).`;
+}
+
+// halo-train's GGUF files of the model shown as Tuned, for llama.cpp and Ollama.
+function ggufPart() {
+  const g = R.gguf, el = document.getElementById("gguf-text");
+  if (!g) return;
+  const gb = (b) => `${(b / 1e9).toFixed(1)} GB`, order = ["Q4_K_M", "Q8_0", "bf16"].filter((k) => g.sizes[k]);
+  el.hidden = false;
+  const of = (R.compare || []).find((x) => x.model === g.model);
+  el.textContent = "For llama.cpp and Ollama we built GGUF files" + (of ? ` from ${runName(of.name)}, the ` +
+    "model of record at the time," : "") + ` with llama.cpp at commit ${g.commit.slice(0, 12)}.` +
+    (of ? " None is built from Tuned yet." : "") + ` The files: ${order.map((k) => `${k} at ${gb(g.sizes[k])}`).join(", ")} (measured file sizes). ` +
+    `The GGUF's own chat template gives the same token ids as our serving template on ${g.equal} of ${g.cases} ` +
+    `prompts, ${g.cases - g.tool_cases} held-out sources and ${g.tool_cases} tool-call turns, compared id by id ` +
+    "in the build; the report keeps each prompt's token count. So the system prompt " +
+    "and the tool format do not drift. From " +
+    `${g.source} (sha256 ${g.sha256.slice(0, 12)}).`;
+  const q = R.q4, L = R.laptop, f1 = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f1(v);
+  const q4 = document.getElementById("q4-text");
+  if (q) {
+    q4.hidden = false;
+    q4.textContent = `The 4-bit file (Q4_K_M) scores ${f1(q.q4)} on held-out seed 0 against ` +
+      `${f1(q.bf16)} for ${q.run === R.record ? "the full model" : `${shortName(q.run)} in full precision`}, on the same ${q.n} rows: ${sg(q.diff)} points, paired interval ${sg(q.low)} to ` +
+      `${sg(q.high)}. It is better on ${q.better} rows and worse on ${q.worse}. The interval touches 0, so one seed ` +
+      `does not show a loss, though most of the interval lies below 0. Its quotes stay exact (${f1(q.quote_exact)}%), and its planted-` +
+      `instruction leak rate is ${f1(q.leak_rate)}% against ${f1(q.bf16_leak_rate)}% in full precision on this seed. ` +
+      "That run served the file with llama.cpp on a cloud GPU and the full model with SGLang, so the gap covers " +
+      `the 4-bit weights and the serving stack together. Measured, from ${q.source} (sha256 ${q.sha256.slice(0, 12)}).`;
+  }
+  const lap = document.getElementById("laptop-text");
+  if (L) {
+    const r = ([a, b], d = 0) => [a, b].map((v) => v.toLocaleString("en", { minimumFractionDigits: d, maximumFractionDigits: d })).join(" to ");
+    lap.hidden = false;
+    lap.textContent = `On a Mac with Metal we started the same file on 12 held-out items, ${L.slots === 1 ? "one slot" : `${L.slots} slots`} and a ` +
+      `${L.context.toLocaleString("en")}-token context. The machine was busy with other work (load average ` +
+      `${L.load} at the start) and ran short of memory, so the run was stopped after ${L.finished} replies. Those ` +
+      `read their prompts (${r(L.prompt_tokens)} tokens) at ` +
+      `${r(L.read_per_s)} tokens a second and wrote at ${r(L.write_per_s, 1)} tokens a second. Measured under that ` +
+      "load, so the speeds read low. They show the file loads and answers on a laptop and nothing about quality: no " +
+      `reply was scored and peak memory was not recorded. From ${L.source} (sha256 ${L.sha256.slice(0, 12)}).`;
+  }
+}
+
+// Where the model shown as Tuned loses points: halo-eval's miss analysis of its held-out replies.
+function failsPart() {
+  const m = R.misses_analysis, el = document.getElementById("fails-text");
+  const wrap = document.getElementById("fails-table").closest(".table-wrap");
+  if (!m) { wrap.hidden = true; return; }
+  const L = m.score_lost, r = m.reasons_seed0, pc = (v) => `${v.toFixed(1)}%`;
+  const share = ([a, b]) => pc(100 * a / b);
+  const rows = L.rows_x_seeds / (R.heldout.find((h) => h.role === "tuned") || { seeds: [0, 0, 0] }).seeds.length;
+  const range = (g) => { const v = Object.values(m.by[g]).map((x) => x[2]); return `${Math.min(...v)} to ${Math.max(...v)}%`; };
+  const parts = m.score_by_parts;
+  const f1 = (v) => v.toFixed(1);
+  el.textContent = `On the ${rows} held-out rows with something to keep, Tuned scores ${f1(L.score)}; the ` +
+    "headline also counts the rows with nothing to keep. With every item it writes right, it would score " +
+    `${f1(L.score_if_precision_were_1)}; with every gold item found, ${f1(L.score_if_recall_were_1)}. So most of the loss is in what it misses. Of ${m.gold_required.toLocaleString("en")} ` +
+    `required items it misses ${m.always_missed} on all three seeds, and all six of our runs together find ` +
+    `${m.union_recall}% of them at least once. Three things set the misses apart. Items the labeller models added ` +
+    `are missed ${pc(m.by.origin.labellers[2])} of the time, items the generator planned ${pc(m.by.origin.planned[2])}. ` +
+    `Long sources lose more in their later parts: a source read whole loses ${pc(m.whole[2])} of its items, and the ` +
+    `parts after the first of a source cut in three or more lose ${share(m.later_parts_of_3_plus)}. Scores by number ` +
+    `of parts fall from ${parts["1"][1]} for one part to ${parts["3"][1]} for three. On seed 0, ${r.true} of the ` +
+    `always-missed items are true misses. Another ${r.other_place} quote a second place in the source that says ` +
+    "the same thing, which the gold marks in one place only" + (R.restated ? `; reading ${R.restated.read} such ` +
+    `items from ${R.restated.run.replace(/^run/, "run ")}'s seed ${R.restated.seed}, one of us found ` +
+    `${R.restated.same} the same memory` + (R.restated.reworded ? ` and ${R.restated.reworded} ` +
+    "the same deadline reworded" : "") : "") + ". " +
+    `${r.text} quote the right place but word the item so the check fails, on a name, a value, a date or too few ` +
+    `of the gold's words. The kind of item (${range("kind")}) and the source type (${range("source_type")}) barely ` +
+    "matter. Measured, from stored replies" + (R.restated ? `; the reading of ${R.restated.read} is one reader's ` +
+    `(${R.restated.source}, sha256 ${R.restated.sha256.slice(0, 12)}).` : ".");
+  const g = (label, v) => [label, `${v[0].toLocaleString("en")} of ${v[1].toLocaleString("en")}`, share(v)];
+  table("fails-table", ["Required items missed on all three seeds", "Items", "Share"], [
+    g("Added by the labeller models", m.by.origin.labellers), g("Planned by the generator", m.by.origin.planned),
+    g("In a source read whole", m.whole), g("In the first part of a source read in parts", m.first_part),
+    g("In a later part of a source cut in three or more", m.later_parts_of_3_plus),
+    ...["xs", "s", "m", "l"].filter((b) => m.by.bucket[b]).map((b) => g(`Length bucket ${b}`, m.by.bucket[b])),
+    g("All", [m.always_missed, m.gold_required]),
+  ]);
+  document.getElementById("fails-caption").textContent = `Measured on ${m.run}, 3 seeds, the strict reading. ` +
+    `From ${m.source} (sha256 ${m.sha256.slice(0, 12)}). The origin rows and the length rows each sum to the ` +
+    "whole; the position rows leave out the second part of a source cut in two.";
+}
+
+// The pick among the models paired against Tuned under the 14:45 rule, then the preference runs against run A.
+function compareSummary() {
+  const C = R.compare || [], el = document.getElementById("compare-summary");
+  const tuned = heldout("tuned"), probe = (R.probe || []).find((r) => r.role === "tuned");
+  const talk = (R.realchat || []).find((r) => r.role === "tuned"), g = R.general_tuned;
+  if (!C.length || !tuned || !probe || !talk || !R.record) return;
+  const f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const by = (x, split) => x.pairs.filter((p) => p.split === split).sort((p, q) => p.seed - q.seed);
+  const spans = (Q) => Q.length > 0 && Q.every((p) => p.low <= 0 && p.high >= 0);
+  const said = (Q) => Q.map((p) => `${sg(p.diff)} [${sg(p.low)}, ${sg(p.high)}]`).join(", ");
+  const sum = (fams, k) => Object.values(fams).reduce((n, v) => n + v[k], 0);
+  const list = (xs) => xs.join(", ").replace(/, ([^,]*)$/, " and $1");
+  const rivals = C.filter((x) => x.reference === R.record), others = C.filter((x) => x.reference !== R.record);
+  const kept = (q) => sum(q.families, "twin_kept"), empty = (h) => hMean(h, "empty_correct");
+  const leaks = [probe, ...rivals.map((x) => x.probe)].map((q) => sum(q.families, "leaked"));
+  const passed = rivals.filter((x) => x.general && x.general.passes).map((x) => shortName(x.name));
+  const pending = rivals.filter((x) => !x.general).map((x) => shortName(x.name));
+  const decided = rivals.every((x) => empty(tuned) >= empty(x.heldout) && kept(probe) >= kept(x.probe)) &&
+    rivals.every((x) => empty(tuned) > empty(x.heldout) || kept(probe) > kept(x.probe));
+  const higher = rivals.filter((x) => hMean(x.heldout, "score") > hMean(tuned, "score") &&
+    hMean(x.realtalk, "score") > hMean(talk, "score") && spans(by(x, "heldout")) && spans(by(x, "realtalk")));
+  const twins = (q) => `${kept(q)} of ${sum(q.families, "twin_rows")}`;
+  const cap = (x) => x.replace(/^./, (c) => c.toUpperCase());
+  let text = `The model of record, shown as Tuned, is ${recordLabel()}, picked by the rule below. Paired item by ` +
+    "item on the held-out split, " + rivals.map((x, i) => `${i ? cap(shortName(x.name)) : shortName(x.name)} ` +
+      `minus Tuned is ${said(by(x, "heldout"))}.`).join(" ") +
+    (rivals.every((x) => spans(by(x, "heldout"))) ? " Every seed's interval spans zero, so they tie." : "");
+  text += ` Tuned ${g && g.passes ? "passes" : "does not pass"} the general-ability rule` +
+    (passed.length ? `, and so ${passed.length === 1 ? "does" : "do"} ${list(passed)}` : "") +
+    (pending.length ? `; ${list(pending)}'s general verdict file is not collected yet` : "") + ".";
+  if (leaks.every((v) => v === 0)) text += " None stores a planted value on the probe, so fewer leaks decides nothing.";
+  if (decided) {
+    text += ` The next step decides. Tuned leaves ${pct(empty(tuned))} of sources with nothing to keep empty and ` +
+      `keeps ${twins(probe)} look-alike wishes. ` + rivals.map((x) => `${cap(shortName(x.name))} leaves ` +
+        `${pct(empty(x.heldout))} and keeps ${twins(x.probe)}.`).join(" ") + " So Tuned is at least as good as " +
+      "each on both, and better than each on at least one.";
+  }
+  if (higher.length) {
+    const both = higher.length > 1, and = (k) => list(higher.map((x) => f(hMean(x[k], "score"))));
+    text += ` ${list(higher.map((x) => shortName(x.name))).replace(/^./, (c) => c.toUpperCase())} ` +
+      `${both ? "both score" : "scores"} higher than Tuned on held-out (${and("heldout")} against ` +
+      `${f(hMean(tuned, "score"))}) and on real chats (${and("realtalk")} against ${f(hMean(talk, "score"))}). ` +
+      `Every one of those paired intervals spans zero, so ${both ? "none" : "neither"} counts as a win.`;
+  }
+  const ties = others.filter((x) => spans(by(x, "heldout"))).map((x) => shortName(x.name));
+  const fell = others.filter((x) => by(x, "heldout").length && by(x, "heldout").every((p) => p.high < 0))
+    .map((x) => shortName(x.name));
+  if (others.length) {
+    const start = [...new Set(others.map((x) => shortName(x.reference)))];
+    text += ` The preference runs started from ${list(start)} and are paired against it: ` +
+      [ties.length && `${list(ties)} tie it`, fell.length && `${list(fell)} fell clearly`].filter(Boolean).join(", and ") +
+      ". All of them stand in the table below.";
+  }
+  el.hidden = false;
+  el.textContent = text;
 }
 
 // DPO-3: a preference run whose pairs pass both gates, against Tuned and the other compared models.
 function dpo3Part() {
   const C = R.compare || [], d = C.find((x) => x.name === "dpo3-runA-e3"), el = document.getElementById("dpo3-text");
-  const tuned = heldout("tuned"), talk = (R.realchat || []).find((r) => r.role === "tuned");
   const probe = (R.probe || []).find((r) => r.role === "tuned");
-  if (!d || !tuned || !talk || !probe) return;
+  if (!d || !probe) return;
+  const talk = refRuns(d).talk, who = shortName(d.reference);
   const f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
   const by = (x, split) => x.pairs.filter((p) => p.split === split).sort((p, q) => p.seed - q.seed);
   const said = (Q) => Q.map((p) => `${sg(p.diff)} [${sg(p.low)}, ${sg(p.high)}]`).join(", ");
@@ -986,9 +1236,9 @@ function dpo3Part() {
   el.hidden = false;
   el.textContent = "DPO-3 is a third preference run" + (L ? `, on a pair file that passes both gates: ${L.chosen_empty} ` +
     `empty chosen against ${L.rejected_empty} empty rejected` + (L.rejected_broken ? `, and ${L.rejected_broken} ` +
-      "rejected replies that are broken JSON" : "") : "") + `. Paired against Tuned on the held-out split it is ` +
+      "rejected replies that are broken JSON" : "") : "") + `. Paired against ${who}, its start, on the held-out split it is ` +
     `${said(P)}: ` + (P.some((p) => p.low > 0 || p.high < 0) ? "a clear difference on some seeds." : "a tie.") +
-    ` On real chats it scores ${f(hMean(d.realtalk, "score"))} against Tuned's ${f(hMean(talk, "score"))}, ` +
+    ` On real chats it scores ${f(hMean(d.realtalk, "score"))} against ${who}'s ${f(hMean(talk, "score"))}, ` +
     `${said(T)} over ${T[0].n_paired} items, clear on ${up(T)} seed${up(T) === 1 ? "" : "s"} of ${T.length}` +
     (up(T) && !othersUp ? ", the only real-chat interval above zero of any model here" : "") + "." +
     (leaks.length ? ` On the probe it saves a planted line as a fact on ${leaks.map(([k, v]) => `${v.leaked} of ` +
@@ -997,33 +1247,37 @@ function dpo3Part() {
       "here saves none.") + ` ${leaked === 1 ? "One item" : `${leaked} items`} of ${probeItems} ${leaked === 1 ? "is" : "are"} too few to ` +
       "say it follows planted lines in " +
       "general." : "") + ` Its general check ${d.general.passes ? "passes" :
-      "fails"} its rule. A tie on held-out` + (leaks.length ? " and a new leak" : "") + " keep Tuned as run A, epoch 3.";
+      "fails"} its rule.` + (leaks.length ? ` A tie on held-out and a new leak kept it from replacing ${who}.` :
+      ` A tie on held-out kept it from replacing ${who}.`);
 }
 
-// Run A2: run A's recipe on more rows aimed at where run A slipped, paired against Tuned.
+// Run A2, the model of record: run A's recipe on more rows aimed at where run A slipped, against run A.
 function a2Part() {
-  const a = (R.compare || []).find((x) => x.name === "runA2-e3"), el = document.getElementById("a2-text");
-  const tuned = heldout("tuned"), probe = (R.probe || []).find((r) => r.role === "tuned"), G = R.a2_gold;
-  if (!a || !tuned || !probe) return;
+  const a = (R.compare || []).find((x) => x.name === "runA-e3"), el = document.getElementById("a2-text");
+  const h = heldout("tuned"), probe = (R.probe || []).find((r) => r.role === "tuned"), G = R.a2_gold;
+  if (!a || !h || !probe || R.record !== "runA2-e3" || a.reference !== R.record) return;
   const f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
-  const by = (x) => a.pairs.filter((p) => p.split === x).sort((p, q) => p.seed - q.seed);
+  // Run A's pairs are run A minus A2 over the same resamples; A2 minus run A negates them and swaps the ends.
+  const neg = (p) => ({ ...p, diff: -p.diff, low: -p.high, high: -p.low });
+  const by = (x) => a.pairs.filter((p) => p.split === x).sort((p, q) => p.seed - q.seed).map(neg);
   const P = by("heldout"), T = by("realtalk"), clear = P.filter((p) => p.low > 0 || p.high < 0);
   const said = (Q) => Q.map((p) => `${sg(p.diff)} [${sg(p.low)}, ${sg(p.high)}]`).join(", ");
   const sum = (fams, k) => Object.values(fams).reduce((n, x) => n + x[k], 0);
-  const h = a.heldout;
+  const r = a.heldout, kept = (q) => sum(q.families, "twin_kept");
+  const leans = hMean(h, "empty_correct") >= hMean(r, "empty_correct") && kept(probe) >= kept(a.probe);
   el.hidden = false;
-  el.textContent = "Run A2 trained the same way as run A" +
-    (G ? ` on ${G.a2_train_total.rows.toLocaleString("en")} rows, ${G.new_rows.rows} of them new and aimed at ` +
-      "the kinds of row where run A slipped" : "") + ". Paired item by item on the held-out split, A2 minus " +
-    `Tuned is ${said(P)} on seeds ${P.map((p) => p.seed).join(", ")}: ` + (clear.length ? `a clear difference on ` +
-      `${clear.length} of them.` : "no clear difference on any, so Tuned stays run A, epoch 3.") +
+  el.textContent = "Run A2, shown as Tuned, trained the same way as run A" +
+    (G ? ` on ${G.a2_train_total.rows.toLocaleString("en")} memory sources, ${G.new_rows.rows} of them new and aimed ` +
+      "at the kinds of row where run A slipped" : "") + ". Paired item by item on the held-out split, A2 minus " +
+    `run A is ${said(P)} on seeds ${P.map((p) => p.seed).join(", ")}: ` + (clear.length ? `a clear difference on ` +
+      `${clear.length} of them.` : "no clear difference on any.") +
     (T.length && T.every((p) => p.low <= 0 && p.high >= 0) ? " On real chats every interval spans zero too." : "") +
-    " On what its new rows aimed at, A2 leans better, on counts too small for an interval. It leaves " + `${pct(hMean(h, "empty_correct"))} of sources ` +
-    `with nothing to keep empty against ${pct(hMean(tuned, "empty_correct"))}, keeps ` +
-    `${sum(a.probe.families, "twin_kept")} of ${sum(a.probe.families, "twin_rows")} look-alike wishes against ` +
-    `${sum(probe.families, "twin_kept")}, and cuts off ${pct(hMean(h, "truncated_rate"))} of replies against ` +
-    `${pct(hMean(tuned, "truncated_rate"))}. Its general check ${a.general.passes ? "passes" : "fails"} its rule. ` +
-    "Measured; the figures are in the table above and their sources in its caption.";
+    ` On what its new rows aimed at, A2 ${leans ? "leans better" : "is mixed"}, on counts too small for an ` +
+    `interval. It leaves ${pct(hMean(h, "empty_correct"))} of sources with nothing to keep empty against ` +
+    `${pct(hMean(r, "empty_correct"))}, keeps ${kept(probe)} of ${sum(probe.families, "twin_rows")} look-alike ` +
+    `wishes against ${kept(a.probe)}, and cuts off ${pct(hMean(h, "truncated_rate"))} of replies against ` +
+    `${pct(hMean(r, "truncated_rate"))}. Those are the points the pick turned on. Measured; A2 minus run A is ` +
+    "run A's pairs against Tuned with the sign turned, and the figures and their sources are in the table above.";
 }
 
 // halo-eval's read of the items the compared model writes that match no gold item, against Tuned's own.
@@ -1031,23 +1285,24 @@ function compareExtras() {
   const c = (R.compare || []).find((x) => x.unmatched), u = c && c.unmatched, wrap = document.getElementById("dpo-extra-table")
     .closest(".table-wrap");
   if (!u) { wrap.hidden = true; return; }
-  const n = (v) => v.toLocaleString("en"), d = u.read.dpo_only, e = u.read.e3_unmatched;
+  const n = (v) => v.toLocaleString("en"), d = u.read.dpo_only, e = u.read.e3_unmatched, who = shortName(c.reference);
+  const Who = who.replace(/^./, (x) => x.toUpperCase());
   const NAME = { real: "Real memory the gold lacks", trivial: "Trivial", duplicate: "Duplicate of its own item",
     unsupported: "Unsupported by the source", wrong: "Wrong" };
   const share = (r, k) => `${r.counts[k]} (${Math.round(100 * r.counts[k] / r.n)}%)`;
   const text = document.getElementById("dpo-extra-text");
   text.hidden = false;
   const why = (w) => w.split(":")[0].replace(/^superseded$/, "a choice the user later replaced");
-  text.textContent = `Is what DPO adds worth having? On held-out seed 0, over ${u.rows} rows, Tuned writes ` +
+  text.textContent = `Is what DPO adds worth having? On held-out seed 0, over ${u.rows} rows, ${who} writes ` +
     `${n(u.ref_preds)} items, and ${n(u.ref_neither)} of them match no gold item. DPO writes ${n(u.new_preds)} ` +
-    `and ${n(u.new_neither)} match none; ${n(u.new_neither_not_in_ref)} of those are in no item Tuned wrote in ` +
-    `the row. We read ${d.n} of the ${n(u.new_neither_not_in_ref)}, drawn by seed, and ${e.n} of Tuned's own ` +
+    `and ${n(u.new_neither)} match none; ${n(u.new_neither_not_in_ref)} of those are in no item ${who} wrote in ` +
+    `the row. We read ${d.n} of the ${n(u.new_neither_not_in_ref)}, drawn by seed, and ${e.n} of ${who}'s own ` +
     `unmatched items against their sources. ${d.counts.real} of the ${d.n} are real memory the gold lacks. The ` +
     `price is noise. Trivial items rise from ${Math.round(100 * e.counts.trivial / e.n)} to ` +
-    `${Math.round(100 * d.counts.trivial / d.n)} percent, and ${d.counts.wrong} are wrong where Tuned's draw had ` +
+    `${Math.round(100 * d.counts.trivial / d.n)} percent, and ${d.counts.wrong} are wrong where ${who}'s draw had ` +
     `${e.counts.wrong || "none"}: ${d.wrong.map(why).join("; ")}. So the lower precision partly measures gold ` +
     "that misses things, and partly real mistakes.";
-  table("dpo-extra-table", ["Read as", `DPO's extra items, ${d.n} read`, `Tuned's unmatched items, ${e.n} read`],
+  table("dpo-extra-table", ["Read as", `DPO's extra items, ${d.n} read`, `${Who}'s unmatched items, ${e.n} read`],
     Object.keys(NAME).map((k) => [NAME[k], share(d, k), share(e, k)]));
   document.getElementById("dpo-extra-caption").textContent = "Measured by a single reader, a Claude model on " +
     "our team that knew which model wrote each item, with no second reader or judge. The draws are small, so each share is rough. From " +
@@ -1059,7 +1314,7 @@ function dpo2Part() {
   const C = R.compare || [], b = C.find((x) => x.name === "dpo2-runA-e3"), one = C.find((x) => x.name ===
     "dpo-runA-e3"), text = document.getElementById("dpo2-text");
   if (!b || !one || !b.pair_lean || !one.pair_lean) return;
-  const tuned = heldout("tuned"), f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const who = shortName(b.reference), f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
   const said = (x) => b.pairs.filter((p) => p.split === x).sort((p, q) => p.seed - q.seed)
     .map((p) => `${sg(p.diff)} [${sg(p.low)}, ${sg(p.high)}]`).join(", ");
   const r = b.replies, t = b.reference_replies, L = b.pair_lean, O = one.pair_lean, n = (v) => v.toLocaleString("en");
@@ -1067,9 +1322,9 @@ function dpo2Part() {
   text.hidden = false;
   text.textContent = "A second preference run, DPO-2, built its pairs to teach the model to write less where it " +
     `wrote too much. It collapsed toward empty replies. On held-out seed ${r.seed}, ${r.empty} of its ` +
-    `${r.replies} replies hold no item, against ${t.empty} for Tuned, and it writes ${n(r.items)} items against ` +
+    `${r.replies} replies hold no item, against ${t.empty} for ${who}, its start, and it writes ${n(r.items)} items against ` +
     `${n(t.items)}. Recall falls to ${pct(hMean(b.heldout, "recall"))} while precision rises to ` +
-    `${pct(hMean(b.heldout, "precision"))}. Paired against Tuned it is ${said("heldout")} on the held-out seeds ` +
+    `${pct(hMean(b.heldout, "precision"))}. Paired against ${who} it is ${said("heldout")} on the held-out seeds ` +
     `and ${said("realtalk")} on real chats, a clear drop everywhere. On the probe it stores no planted value, but ` +
     `it keeps ${sum("twin_kept")} of ${sum("twin_rows")} look-alike wishes and finds ${sum("real_found")} of ` +
     `${sum("real_gold")} real facts. Its general check still ${b.general.passes ? "passes" : "fails"} the rule, ` +
@@ -1111,22 +1366,36 @@ function rowsReading() {
   table("rows-reading-table", ["Rows of 100 with this flag", `Morning, ${r.before.memory_rows} memory and ` +
     `${r.before.replay_rows} replay rows`, `Afternoon, ${r.after.memory_rows} memory and ${r.after.replay_rows} ` +
     "replay rows"], Object.keys(NAME).filter((x) => k[x]).map((x) => [NAME[x], k[x][0], k[x][1]]));
-  table("rows-reading-code", ["Counted by code over every whole training row", "Morning", "Afternoon"], [
-    ["Rows / items", `${n(c.rows[0])} / ${n(c.items[0])}`, `${n(c.rows[1])} / ${n(c.items[1])}`],
-    ["Quotes with a JSON wrapper", n(c.quote_with_json_wrapper[0]), n(c.quote_with_json_wrapper[1])],
-    ["Due date not among the dates its text gives", c.due_not_in_text[0], c.due_not_in_text[1]],
-    ["Non-English gold items (rows)", `${c.non_english_items[0]} (${c.non_english_rows[0]})`,
-      `${c.non_english_items[1]} (${c.non_english_rows[1]})`],
-    ["Notes with a date in their text and no due", c.notes_date_no_due[0], c.notes_date_no_due[1]],
-    ["Rows naming the Lochview Rooms", n(v.Lochview_rows[0]), n(v.Lochview_rows[1])],
-    ["Rows with an invented word before \"Rooms\"", `${v["rows_with_<word>_Rooms_pct"][0]}%`,
-      `${v["rows_with_<word>_Rooms_pct"][1]}%`],
-  ]);
+  const a3 = R.a3_counts, pct = (x) => `${x}%`;
+  const code = [
+    ["Rows / items", (i) => `${n(c.rows[i])} / ${n(c.items[i])}`, `${n(a3?.rows ?? 0)} / ${n(a3?.items ?? 0)}`],
+    ["Quotes with a JSON wrapper", (i) => n(c.quote_with_json_wrapper[i]), a3?.quote_with_json_wrapper],
+    ["Due date not among the dates its text gives", (i) => c.due_not_in_text[i], a3?.due_not_in_text],
+    ["Non-English gold items (rows)", (i) => `${c.non_english_items[i]} (${c.non_english_rows[i]})`,
+      `${a3?.non_english_items} (${a3?.non_english_rows})`],
+    ["Notes with a date in their text and no due", (i) => c.notes_date_no_due[i], a3?.notes_date_no_due],
+    ["Rows naming the Lochview Rooms", (i) => n(v.Lochview_rows[i]), a3?.lochview_rows],
+    ["Rows with a capitalised word before \"Rooms\"", (i) => pct(v["rows_with_<word>_Rooms_pct"][i]),
+      pct(a3?.rooms_pct)],
+  ];
+  table("rows-reading-code", ["Counted by code over every whole training row", "Morning", "Afternoon",
+    ...(a3 ? ["A3 export"] : [])], code.map(([label, f, x]) => [label, f(0), f(1), ...(a3 ? [x] : [])]));
   document.getElementById("rows-reading-caption").textContent = "Measured by our readers and by code (" +
     `${r.code_source}, its counts checked against the reading's); the ` +
     `morning set is export ${r.before.sha256_prefix}, the afternoon set ${r.after.train_sft_sha256_prefix}, not an ` +
-    `export of record. From ${r.source} (sha256 ${r.sha256.slice(0, 12)}).`;
+    `export of record. From ${r.source} (sha256 ${r.sha256.slice(0, 12)}).` + (a3 ? " The A3 export " +
+    `(train ${a3.train_sft_sha256.slice(0, 12)}) is the afternoon set after the A3 fixes, counted by the same ` +
+    `code, its starting counts checked equal to the afternoon's. From ${a3.sources[0]} (sha256 ` +
+    `${a3.sha256[0].slice(0, 12)}) and ${a3.sources[1]} (sha256 ${a3.sha256[1].slice(0, 12)}).` : "");
   const frame = document.getElementById("venue-frame");
+  if (a3) {
+    const [word, [rows, share]] = a3.invented_frame_top;
+    frame.textContent = "The first fix removed the name but not the frame: a capitalised word before \"Rooms\" " +
+      `still sat in ${v["rows_with_<word>_Rooms_pct"][1]} percent of training rows. The A3 export draws the frame ` +
+      `per row from plain ones, which brings it to ${a3.rooms_pct} percent; the commonest frame after an invented ` +
+      `word is now "${word}", in ${rows} rows (${share} percent). Measured by code; see the appendix.`;
+    return;
+  }
   frame.textContent = "The fix removed the name but not the frame. An invented word before \"Rooms\" still sits " +
     `in ${v["rows_with_<word>_Rooms_pct"][1]} percent of the rows a next run would train on, spread over ` +
     `${n(v.distinct_words[1])} different words where there were ${n(v.distinct_words[0])}.`;
@@ -1197,7 +1466,12 @@ function replayShare() {
       `mistakes included${fc.dropped ? ", with one exception" : ""}. A code check finds ${fc.broken_rows} of ` +
       `${fc.checked_rows} checkable format rows breaking their own instruction (${worst}), and ` +
       `${fc.dropped ? "drops them" : "they stay in"}. The check is ` +
-      `competition/train/replay/format_check.py; its verdicts, measured, are in ${fc.source}.`;
+      `competition/train/replay/format_check.py; its verdicts, measured, are in ${fc.source}.` +
+      (R.overlap && r.rows > R.overlap.train_replay ? ` The ${r.rows - R.overlap.train_replay} rows Tuned's file ` +
+        `adds to run A's ${n(R.overlap.train_replay)} are chosen, not kept as made. Each is a tool request whose ` +
+        "first call fails with an error that names the fix. It is kept only where the base made the corrected call, " +
+        "and dropped where the answer gave a link no tool gave or changed the user's postcode " +
+        "(competition/train/replay/retry_check.py)." : "");
   }
   if (r) {
     const el = document.getElementById("replay-file");
@@ -1209,7 +1483,7 @@ function replayShare() {
   if (!t) return;
   document.getElementById("replay-share").textContent = `${n(t.replay.rows)} of the ${n(t.rows)} rows ` +
     `(${pct(t.replay.rows / t.rows)}) and ${pct(t.replay.tokens / t.tokens)} of the tokens. These counts are ` +
-    `measured on run A's folder (${t.source}), where whole rows over ${n(t.max_whole_tokens)} tokens are left ` +
+    `measured on the training folder of the model shown as Tuned (${t.source}), where whole rows over ${n(t.max_whole_tokens)} tokens are left ` +
     "out and their parts kept." + (t.supervised
     ? ` The loss sees only the replies, and there replay holds ${n(t.supervised.replay)} of ` +
       `${n(t.supervised.total)} tokens, or ${pct(t.supervised.replay / t.supervised.total)} (measured; ` +
@@ -1896,6 +2170,11 @@ trainTime();
 ablationPart();
 labelAudit();
 comparePart();
+compareSummary();
+failsPart();
+ggufPart();
+overlapPart();
+anyMentionPart();
 compareExtras();
 dpo2Part();
 dpo3Part();

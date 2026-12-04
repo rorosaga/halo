@@ -10,8 +10,10 @@ from memeval.prompt import build_messages, chunking, few_shot_turns
 from memeval.schema import parse_output
 
 
-def part_bounds(item: dict) -> list[tuple[int, int]]:
-    return chunking.split_chunks(item["input"])
+def part_bounds(item: dict, part_chars: int | None = None) -> list[tuple[int, int]]:
+    """The training cut by default; ``part_chars`` reads in parts of another size (a source up to 1.25 times it stays
+    whole)."""
+    return chunking.split_chunks(item["input"], part_chars or chunking.CHUNK_CHARS)
 
 
 class MemoryReader:
@@ -49,14 +51,14 @@ def _quotes(merged: dict) -> list[str]:
     return [entry.get("quote") for key in ("facts", "notes") for entry in merged[key] if entry.get("quote")]
 
 
-def ask_chunked(items: list[dict], ask, reader=None) -> dict[str, dict]:
+def ask_chunked(items: list[dict], ask, reader=None, part_chars: int | None = None) -> dict[str, dict]:
     """One reply per item id, its content the merged JSON; ``ask(jobs)`` yields (key, reply) per (key, messages).
 
     Parts run in rounds (every item's first part, then every second part) so a batching client stays full.
     An item whose part fails gets that part's error and no merged content.
     """
     reader = reader or MemoryReader()
-    bounds = {it["id"]: part_bounds(it) for it in items}
+    bounds = {it["id"]: part_bounds(it, part_chars) for it in items}
     parts: dict[str, list[dict]] = {it["id"]: [] for it in items}
     quotes: dict[str, list[str]] = {it["id"]: [] for it in items}
     failed: set[str] = set()

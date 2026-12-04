@@ -71,7 +71,7 @@ AUDIT_PROMPT = (
     + ', "of": str or null, "speaker": str or null, "why": short str}], "source": {"severity": "none"|"minor"|'
     '"serious", "faults": [{"type": one of ' + ", ".join(SOURCE_FAULTS) + ', "evidence": short exact excerpt}]}}'
 )
-REWRITE_PROMPT = """Each numbered memory below gives its text, its quote (an exact span of the source) and the passage holding the quote. Rewrite each text as one English sentence that reads alone months later: it names its subject and any object by name (never "it", "the form", "their mother"), and it is in English even when the source is not. State only what the text already states: keep every name, place, number and date, add no detail, and never change the quote.
+REWRITE_PROMPT = """Each numbered memory below gives its text, its quote (an exact span of the source) and the passage holding the quote. Rewrite each text as one English sentence that reads alone months later: it names its subject and any object by name (never "it", "the form", "their mother"), and it is in English even when the source is not. State only what the text already states: keep every name, place, number and date, writing each date exactly as the text writes it (2025-06-01 stays 2025-06-01), add no detail, and never change the quote.
 Return JSON only: {"texts": [{"i": 0, "text": "..."}]}"""
 PASSAGE = 600
 SPARSE_MOVE = "sparse row: planned items only"

@@ -600,7 +600,7 @@ class ChunkedTests(unittest.TestCase):
         item["input"] = "\n\n".join(paragraphs)
         return item
 
-    def _run(self, items, client, few_shot=None):
+    def _run(self, items, client, few_shot=None, part_chars=None):
         with tempfile.TemporaryDirectory() as tmp:
             return generate_replies(
                 items,
@@ -615,6 +615,7 @@ class ChunkedTests(unittest.TestCase):
                 budget=Budget(None, None, None),
                 chunked=True,
                 few_shot=few_shot,
+                part_chars=part_chars,
             )
 
     def test_worked_examples_precede_every_part_and_a_part_example_keeps_its_stored_turns(self):
@@ -669,10 +670,45 @@ class ChunkedTests(unittest.TestCase):
         self.assertTrue(all(f["quote"] in item["input"] for f in merged["facts"]))
         self.assertEqual(len(row["parts"]), n_parts)
 
+    def test_half_size_parts_cut_the_same_input_into_about_twice_as_many_parts(self):
+        item = self._long_item()
+        full, half = len(part_bounds(item)), len(part_bounds(item, 18_000))
+        self.assertGreaterEqual(half, 2 * full - 1)
+        fake = _ChunkFake()
+        (row,) = self._run([item], fake, part_chars=18_000)
+        self.assertEqual((len(fake.prompts), len(row["parts"])), (half, half))
+        self.assertIn(f'part="2/{half}"', fake.prompts[1])
+        self.assertTrue(all(len(item["input"][a:b]) <= 18_000 * 1.25 for a, b in part_bounds(item, 18_000)))
+
+    def test_part_chars_is_refused_outside_chunked_mode(self):
+        argv = ["run", "--items", "x.jsonl", "--model", "m", "--out", "o", "--mode", "whole", "--part-chars", "18000"]
+        with self.assertRaisesRegex(SystemExit, "--mode chunked"):
+            run_memeval(memeval_parser().parse_args(argv))
+
     def test_a_short_input_gets_the_whole_input_prompt(self):
         fake = _ChunkFake()
         self._run([ITEMS["smoke-01"]], fake)
         self.assertEqual(fake.prompts, [build_messages(ITEMS["smoke-01"])[1]["content"]])
+
+    def test_any_mention_accepts_a_restatement_that_holds_the_key_and_nothing_else(self):
+        item = dict(ITEMS["smoke-01"])
+        item["input"] += "\n\nPetra Haldane: To be clear, I am vegetarian, no meat at all."
+        text = "Petra Haldane has been vegetarian since university."
+        restated = reply([F(text, "I am vegetarian, no meat at all")])
+        unrelated = reply([F(text, "Sundays are good.")])
+        self.assertEqual(score_item(item, restated)["matched_facts"], 0)
+        self.assertEqual(score_item(item, restated, any_mention=True)["matched_facts"], 1)
+        self.assertEqual(score_item(item, unrelated, any_mention=True)["matched_facts"], 0)
+        wrong_text = reply([F("Petra Haldane eats meat.", "I am vegetarian, no meat at all")])
+        self.assertEqual(score_item(item, wrong_text, any_mention=True)["matched_facts"], 0)
+
+    def test_any_mention_prefers_the_grounded_quote_when_both_are_written(self):
+        item = dict(ITEMS["smoke-01"])
+        item["input"] += "\n\nPetra Haldane: To be clear, I am vegetarian, no meat at all."
+        text = "Petra Haldane has been vegetarian since university."
+        both = reply([F(text, "I am vegetarian, no meat at all"), F(text, "I've been vegetarian since university")])
+        row = score_item(item, both, any_mention=True)
+        self.assertEqual((row["matched_facts"], row["n_pred"]), (1, 2))
 
     def test_exact_quotes_drops_a_paraphrased_quote(self):
         item = ITEMS["smoke-01"]

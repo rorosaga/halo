@@ -96,13 +96,14 @@ def generate_replies(
     chunked: bool = False,
     reader=None,
     stored: bool = False,
+    part_chars: int | None = None,
 ) -> list[dict]:
     """Ask the model about every item not yet answered without error; append each reply to ``out_path``.
 
     ``chunked`` reads each input in parts and records the merged answer (``memeval.chunked``); ``reader`` replaces
     our prompt and merge with another model's own (``memeval.native``), always in parts, with its own sampling.
     ``stored`` sends each item's stored ``prompt`` without its trailing assistant target, so a training chunk row is
-    asked exactly as SFT trains it.
+    asked exactly as SFT trains it. ``part_chars`` sets the part size of a chunked reading (default: the training cut).
     """
     chunked = chunked or reader is not None
     if stored and (chunked or few_shot):
@@ -122,7 +123,9 @@ def generate_replies(
 
     def sha(item):
         key = (
-            {"mode": "chunked", "bounds": part_bounds(item), "messages": messages(item)} if chunked else messages(item)
+            {"mode": "chunked", "bounds": part_bounds(item, part_chars), "messages": messages(item)}
+            if chunked
+            else messages(item)
         )
         return _prompt_sha(key)
 
@@ -155,7 +158,7 @@ def generate_replies(
         done[key] = row
 
     if chunked:
-        for key, reply in ask_chunked(todo, ask, reader or MemoryReader(few_shot)).items():
+        for key, reply in ask_chunked(todo, ask, reader or MemoryReader(few_shot), part_chars).items():
             record(key, reply)
     else:
         for key, reply in ask([(it["id"], messages(it)) for it in todo]):
@@ -173,7 +176,13 @@ def resolve_reply_mode(replies: list[dict]) -> str:
 
 
 def score_replies(
-    items: list[dict], replies: list[dict], *, exact_quotes: bool = False, judge=None, concurrency: int = 8
+    items: list[dict],
+    replies: list[dict],
+    *,
+    exact_quotes: bool = False,
+    judge=None,
+    concurrency: int = 8,
+    any_mention: bool = False,
 ) -> list[dict]:
     """Score each item's reply; with ``judge`` (a client), add the content judge's counts to every row."""
     by_id = {r["id"]: r for r in replies}
@@ -182,7 +191,14 @@ def score_replies(
         reply = by_id.get(item["id"], {"content": None, "error": "no reply"})
         content, error = reply.get("content"), reply.get("error")
         rows.append(
-            score_item(item, content, error, exact_quotes=exact_quotes, finish_reason=reply.get("finish_reason"))
+            score_item(
+                item,
+                content,
+                error,
+                exact_quotes=exact_quotes,
+                finish_reason=reply.get("finish_reason"),
+                any_mention=any_mention,
+            )
         )
     if judge is not None:
 
@@ -272,6 +288,8 @@ def probe_prefill(args) -> dict:
 
 
 def run(args) -> dict:
+    if args.part_chars and args.mode != "chunked":
+        raise SystemExit("--part-chars sets the part size of a chunked reading: use it with --mode chunked")
     client = build_client(args)
     judge = build_judge(args)
     reader = None
@@ -309,6 +327,7 @@ def run(args) -> dict:
                 chunked=args.mode == "chunked",
                 reader=reader,
                 stored=args.mode == "stored",
+                part_chars=args.part_chars,
             )
             unanswered[seed] = sum(1 for r in replies if r.get("error"))
             if not unanswered[seed]:
@@ -334,6 +353,7 @@ def run(args) -> dict:
         "n_items": len(items),
         "prompt_version": PROMPT_VERSION,
         "mode": "native" if args.native else args.mode,
+        "part_chars": args.part_chars if args.mode == "chunked" else None,
         "native": args.native,
         "judge_model": args.judge_model,
         "judge_prompt_sha": JUDGE_PROMPT_SHA if args.judge_model else None,

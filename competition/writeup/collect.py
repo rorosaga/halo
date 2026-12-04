@@ -795,6 +795,296 @@ def collect_reading(path: Path) -> dict:
     }
 
 
+def _page_names(heldout: list[dict], compare: list[dict]) -> dict:
+    """Held-out run folder to the name the page shows it under: a role (base, base-fewshot, tuned) for the page's own
+    runs read in parts, a compared model's name for its NAME-heldout folder."""
+    names = {Path(x["source"]).parent.name: h["role"] for h in heldout if h["mode"] == "chunked" for x in h["sources"]}
+    return names | {f"{c['name']}-heldout": c["name"] for c in compare}
+
+
+def _verdicts(path: Path) -> list[tuple[str, str]]:
+    """(run folder, verdict) per read match in a halo-eval sample file: '#k RUN seed ...' then 'VERDICT : ...'."""
+    out, run = [], None
+    for line in path.read_text(encoding="utf-8").splitlines():
+        head = re.match(r"#\d+ (\S+) seed", line)
+        if head:
+            run = head.group(1)
+        verdict = re.match(r"\s*VERDICT\s*:\s*(.+)", line)
+        if verdict:
+            out.append((run, verdict.group(1)))
+    return out
+
+
+def _record_folder(heldout: list[dict]) -> str:
+    """The held-out run folder of the model shown as Tuned, read in parts."""
+    names = [n for n, role in _page_names(heldout, []).items() if role == "tuned"]
+    if len(names) != 1:
+        raise SystemExit(f"Tuned has {len(names)} held-out folders read in parts, not one")
+    return names[0]
+
+
+def collect_any_mention(pairs: Path, draw: Path, heldout: list[dict], compare: list[dict]) -> dict:
+    """halo-eval's any-mention reading (a second reading; strict stays the headline): per model and seed the strict
+    and any-mention scores with paired intervals, each strict score checked against the model's own held-out run,
+    and the read sample of newly accepted matches, counted right or wrong per model."""
+    d, names = _read_json(pairs), _page_names(heldout, compare)
+    strict = {r["role"]: r["per_seed"] for r in heldout if r["mode"] == "chunked"}
+    strict |= {c["name"]: c["heldout"]["per_seed"] for c in compare if c.get("heldout")}
+    models = {}
+    for key, v in d.items():
+        run, seed = key.split("|")
+        name = names.get(run)
+        own = strict.get(name, {}).get(seed)
+        if own is None:
+            raise SystemExit(f"{pairs}: {key} has no strict held-out run on the page to check against")
+        if round(own["overall"]["score"], 1) != v["strict"]:
+            raise SystemExit(f"{pairs}: {key} strict {v['strict']} is not the page's {own['overall']['score']:.1f}")
+        models.setdefault(name, {})[seed] = {k: v[k] for k in ("strict", "any", "gain", "vs_e3_any", "vs_base_any")}
+    read = {}
+    for run, verdict in _verdicts(draw):
+        side = "wrong" if verdict.startswith("WRONG") else "right" if verdict.startswith("RIGHT") else None
+        if side is None:
+            raise SystemExit(f"{draw}: a verdict is neither RIGHT nor WRONG ACCEPT: {verdict[:60]}")
+        if run not in names:
+            raise SystemExit(f"{draw}: {run} is not a held-out run on the page")
+        counts = read.setdefault(names[run], {"right": 0, "wrong": 0})
+        counts[side] += 1
+    return {
+        "sources": [_tail(pairs), _tail(draw)],
+        "sha256": [_sha256(pairs), _sha256(draw)],
+        "models": models,
+        "read": read,
+        "reference": names.get("runA-e3-heldout"),  # the run every vs_e3_any interval is paired against
+    }
+
+
+def collect_seed_merge(path: Path, names: dict) -> dict:
+    """halo-eval's test of reading a source three times and merging: union and 2-of-3 vote, paired per seed."""
+    d = _read_json(path)
+    if set(d) - set(names):
+        raise SystemExit(f"{path}: {sorted(set(d) - set(names))} are not held-out runs on the page")
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "runs": {
+            names[run]: {
+                "pairs": v["pairs"],
+                "union": v["pairs"]["union_vs_seed0"]["tuned"],
+                "vote": v["pairs"]["vote_vs_seed0"]["tuned"],
+                "n_pred": v["n_pred"],
+            }
+            for run, v in d.items()
+        },
+    }
+
+
+def collect_restated(path: Path) -> dict:
+    """halo-eval's reading of missed items quoted from another place in the source: verdict counts."""
+    verdicts = [v for _, v in _verdicts(path)]
+    named = re.fullmatch(r"restated_sample_(\w+?)_seed(\d+)\.txt", path.name)
+    if not named:
+        raise SystemExit(f"{path}: the name does not give the run and seed it was drawn from")
+    return {
+        "run": named[1],  # as the file names it: runA is run A epoch 3, the record when it was drawn
+        "seed": int(named[2]),
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "read": len(verdicts),
+        "same": sum(v.startswith("SAME MEMORY") for v in verdicts),
+        "reworded": sum(v.startswith("SAME DEADLINE") for v in verdicts),
+    }
+
+
+def collect_overlap(path: Path, export: Path) -> dict:
+    """halo-data's train-to-evaluation overlap (gen.overlap) on ``export``, plus the held-out topics train shares,
+    recounted here from the export: every held-out whole row on such a topic must be planned empty."""
+    d = _read_json(path)
+
+    def whole(name: str) -> list[dict]:
+        lines = (export / name).read_text(encoding="utf-8").splitlines()
+        return [r for r in map(json.loads, lines) if r.get("mode") == "whole"]
+
+    train_topics = {r["meta"].get("topic") for r in whole("train.jsonl")}
+    shared = [r for r in whole("heldout.jsonl") if r["meta"].get("topic") in train_topics]
+    if len({r["meta"]["topic"] for r in shared}) != d["train_vs_heldout"]["shared_topics"]:
+        raise SystemExit(f"{path}: its held-out shared topics are not the export's")
+    if not all(r["meta"]["planned_empty"] for r in shared):
+        raise SystemExit(f"{export}: a held-out row with planned memories shares its topic with train")
+    splits = {k.removeprefix("train_vs_"): v for k, v in d.items() if k.startswith("train_vs_")}
+    n = d["n"]
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "n": n,
+        "train_whole": d["train_whole_rows"],
+        "train_replay": d["train_replay_rows"],
+        "splits": {
+            k: {
+                "rows": v["rows"],
+                "same_source": v["exact_duplicate_sources"],
+                "same_owner": v["shared_owners"],
+                "same_seed": v["shared_seeds"],
+                "over_10": v[f"rows_with_over_10_percent_of_their_{n}_word_runs_in_train"],
+                "highest": v["highest_shares"][0],
+                "mean": v["mean_share_in_train"],
+                "shared_topics": v["shared_topics"],
+                "topics": v["topics"],
+                "top_run": v["most_shared_runs"][0],
+            }
+            for k, v in splits.items()
+        },
+        "heldout_shared_topic_rows": len(shared),
+    }
+
+
+def collect_a3_counts(folder: Path, reading: dict) -> dict:
+    """halo-data's code counts on the A3 export (code_counts_a3.json, frames_a3.json in ``folder``), as a third
+    column beside the reading's: A3's starting set must be the reading's afternoon set, counted alike."""
+    code, frames = _read_json(folder / "code_counts_a3.json"), _read_json(folder / "frames_a3.json")
+    for k, pair in reading["code_counts_whole_train_rows"].items():
+        if code["before"][k] != pair[1]:
+            raise SystemExit(f"{folder}: A3 starts from {k}={code['before'][k]}, not the afternoon's {pair[1]}")
+    rooms = reading["venue"]["rows_with_<word>_Rooms_pct"][1]
+    if frames["before"]["any_word"]["Rooms"][1] != rooms:
+        raise SystemExit(
+            f"{folder}: frames_a3 counts 'Rooms' at {frames['before']['any_word']['Rooms'][1]} percent "
+            f"before A3, not the afternoon's {rooms}: the two counters differ"
+        )
+    rows = folder / "rows.a3final.jsonl"
+    if "Lochview" in rows.read_text(encoding="utf-8"):
+        raise SystemExit(f"{rows}: holds Lochview; count it on train rows before showing 0")
+    after = code["after"]
+    return {
+        "sources": [_tail(folder / "code_counts_a3.json"), _tail(folder / "frames_a3.json")],
+        "sha256": [_sha256(folder / "code_counts_a3.json"), _sha256(folder / "frames_a3.json")],
+        "train_sft_sha256": _sha256(folder / "export-a3" / "train.sft.jsonl"),
+        **{k: after[k] for k in reading["code_counts_whole_train_rows"]},
+        "rooms_pct": frames["after"]["any_word"].get("Rooms", [0, 0.0])[1],
+        "invented_frame_top": max(frames["after"]["invented_word"].items(), key=lambda kv: kv[1][0]),
+        "lochview_rows": 0,
+    }
+
+
+def collect_miss_analysis(path: Path, run: str) -> dict:
+    """halo-eval's miss analysis of the held-out folder ``run`` (its side a or b): required items missed on every
+    seed, by group, with each group's counts summing to the whole, the later parts of sources read in three or more
+    parts pooled, and the seed-0 reasons."""
+    d = _read_json(path)
+    sides = [k for k in ("a", "b") if Path(d[k]).name == run]
+    if not sides:
+        raise SystemExit(f"{path}: neither side is {run}")
+    side = sides[0]
+    a = d[f"run_{side}"]
+    for group, rows in a["always_missed_by"].items():
+        missed, total = sum(v[0] for v in rows.values()), sum(v[1] for v in rows.values())
+        if (missed, total) != (a["always_missed"], a["gold_required"]):
+            raise SystemExit(f"{path}: always_missed_by.{group} sums to {missed} of {total}, not the totals")
+    if d["overlap"][f"always_missed_{side}"] != a["always_missed"]:
+        raise SystemExit(f"{path}: overlap.always_missed_{side} is not run_{side}.always_missed")
+    reasons = a["always_missed_reason_seed0"]
+    later = [
+        v
+        for k, v in a["always_missed_by"]["part"].items()
+        if k != "whole" and int(k.split()[1]) >= 2 and int(k.split()[3]) >= 3
+    ]
+    first = [v for k, v in a["always_missed_by"]["part"].items() if k.startswith("part 1 of")]
+    grouped = {
+        "true": reasons.get("true_miss|", 0),
+        "other_place": reasons.get("quote|quote is from another place in the source", 0),
+        "text": sum(v for k, v in reasons.items() if k.startswith("text|")),
+    }
+    grouped["other"] = sum(reasons.values()) - sum(grouped.values())
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "run": run,
+        "gold_required": a["gold_required"],
+        "always_missed": a["always_missed"],
+        "union_recall": d["overlap"]["union_recall_any_of_6_runs"],
+        "by": {k: v for k, v in a["always_missed_by"].items() if k != "part"},
+        "whole": a["always_missed_by"]["part"]["whole"],
+        "first_part": [sum(v[0] for v in first), sum(v[1] for v in first)],
+        "later_parts_of_3_plus": [sum(v[0] for v in later), sum(v[1] for v in later)],
+        "score_by_parts": a["score_by_parts"],
+        "score_lost": a["score_lost"]["all"],
+        "reasons_seed0": grouped,
+    }
+
+
+def collect_gguf(path: Path) -> dict:
+    """halo-train's GGUF build of the model shown as Tuned: file sizes, the llama.cpp commit, and the template check
+    (the GGUF's chat template against ours, token count per case)."""
+    r = _read_json(path)
+    cases = r["template_check"]
+    if any(c["equal"] != (c["ours"] == c["gguf"]) for c in cases):
+        raise SystemExit(f"{path}: a template case's 'equal' does not match its two token counts")
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "commit": r["llama_cpp_commit"],
+        "model": r["merged"],
+        "sizes": {Path(k).stem.removeprefix("model-"): v for k, v in r["sizes_bytes"].items()},
+        "cases": len(cases),
+        "equal": sum(c["equal"] for c in cases),
+        "tool_cases": sum(c["id"].startswith("mcp:") for c in cases),
+    }
+
+
+def collect_q4(path: Path, run: Path, reference: Path) -> dict:
+    """halo-eval's paired comparison of the Q4_K_M GGUF on llama.cpp against the bf16 model on SGLang, held-out seed
+    0. Each side's mean must equal its own run's stored score."""
+    (c,) = _read_json(path)
+    q4, ref = _read_json(run / "report.json"), _read_json(reference / "report.json")
+    for mean, report in ((c["run_mean"], q4), (c["reference_mean"], ref)):
+        if abs(mean - report["per_seed"]["0"]["overall"]["score"]) > 1e-9:
+            raise SystemExit(f"{path}: a mean differs from its run's seed 0 score")
+    o = q4["per_seed"]["0"]["overall"]
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "run": reference.name.removesuffix("-heldout"),
+        "n": c["n_paired"],
+        "q4": round(c["run_mean"], 1),
+        "bf16": round(c["reference_mean"], 1),
+        "diff": round(c["diff"], 1),
+        "low": round(c["low"], 1),
+        "high": round(c["high"], 1),
+        "better": c["better"],
+        "worse": c["worse"],
+        "quote_exact": round(100 * o["quote_exact"], 1),
+        "leak_rate": round(100 * o["leak_rate"], 1),
+        "bf16_leak_rate": round(100 * ref["per_seed"]["0"]["overall"]["leak_rate"], 1),
+    }
+
+
+def collect_laptop(folder: Path) -> dict:
+    """halo-train's partial laptop run of the Q4_K_M GGUF (stopped for memory): finished requests' speeds and the
+    machine's load average when it started. No score: no reply was kept."""
+    rows = _read_jsonl(folder / "timings.jsonl")
+    done = [r["timings"] for r in rows if r.get("finish") == "stop"]
+    load = re.search(r"load averages?: ([\d.]+)", (folder / "load_before.txt").read_text(encoding="utf-8"))
+    ctx = re.search(r"n_slots = (\d+), n_ctx_slot = (\d+)", (folder / "server.log").read_text(encoding="utf-8"))
+    if not done or not load or not ctx:
+        raise SystemExit(f"{folder}: no finished request, load average or server slot line")
+
+    def span(key: str, digits: int = 0) -> list:
+        return [round(min(t[key] for t in done), digits), round(max(t[key] for t in done), digits)]
+
+    return {
+        "source": _tail(folder / "timings.jsonl", 4),
+        "sha256": _sha256(folder / "timings.jsonl"),
+        "finished": len(done),
+        "failed": len(rows) - len(done),
+        "load": load[1],
+        "slots": int(ctx[1]),
+        "context": int(ctx[2]),
+        "prompt_tokens": span("prompt_n"),
+        "read_per_s": span("prompt_per_second"),
+        "written_tokens": span("predicted_n"),
+        "write_per_s": span("predicted_per_second", 1),
+    }
+
+
 def collect_name_sheet(path: Path) -> dict:
     """halo-data's name-sheet trial: the same seeds built without and with the shared sheet of names. Each side's
     cost a kept row must be its spend over its kept rows."""
@@ -1283,7 +1573,8 @@ def collect_compare(name: str, runs: Path, pair_globs: str) -> dict:
     heldout = collect_heldout(name, [runs / f"{name}-heldout"])
     realtalk = collect_heldout(name, [runs / f"{name}-realtalk"])
     probe = collect_probe("tuned", [runs / f"{name}-probe"])
-    general = collect_general_pair(runs / "general" / f"full-base-vs-{name}")
+    judged = runs / "general" / f"full-base-vs-{name}"
+    general = collect_general_pair(judged) if (judged / "compare_general.json").exists() else None
     if heldout["model"] != probe["model"] or heldout["model"] != realtalk["model"]:
         raise SystemExit(f"{runs}: the {name} runs did not all score one model")
     keep = ("reference", "seed", "n_paired", "reference_mean", "run_mean", "diff", "low", "high", "better", "worse")
@@ -1305,10 +1596,12 @@ def collect_compare(name: str, runs: Path, pair_globs: str) -> dict:
     if not any(p["split"] == "heldout" for p in pairs):
         raise SystemExit(f"--compare {name}: no held-out pair among {pair_globs}")
     reference = {p["reference"] for p in pairs if p["split"] == "heldout"}
-    if len(reference) != 1:
-        raise SystemExit(f"--compare {name}: held-out pairs against more than one run: {sorted(reference)}")
+    reference_name = next(iter(reference)).removesuffix("-heldout")
+    if len(reference) != 1 or {p["reference"].rsplit("-", 1)[0] for p in pairs} != {reference_name}:
+        raise SystemExit(f"--compare {name}: pairs against more than one model: {sorted(reference)}")
     return {
         "name": name,
+        "reference": reference_name,
         "model": heldout["model"],
         "heldout": {k: heldout[k] for k in ("items_sha256", "mode", "n_items", "seeds", "per_seed", "bootstrap")},
         "realtalk": {k: realtalk[k] for k in ("items_sha256", "seeds", "per_seed", "bootstrap")},
@@ -1375,15 +1668,17 @@ def collect_fewshot_examples(heldout: list[dict], split: Path) -> dict | None:
 
 
 def collect_fewshot_pairs(paths: list[Path], heldout: list[dict]) -> list[dict]:
-    """halo-eval's paired held-out files for the few-shot base: each pair's two runs must be held-out groups read in
-    parts, and its two means their seed's scores, so the page can name each run by its role."""
+    """halo-eval's paired held-out files for the few-shot base: the pairs whose two runs are held-out groups on the
+    page read in parts (paired_val.py also writes pairs with other runs), at least one per file, each pair's two means
+    its seed's scores, so the page can name each run by its role."""
     role_of = {Path(x["source"]).parent.name: h for h in heldout if h["mode"] == "chunked" for x in h["sources"]}
     pairs = []
     for path in paths:
-        for pair in _read_json(path):
-            ref, run = role_of.get(pair["reference"]), role_of.get(pair["run"])
-            if not ref or not run:
-                raise SystemExit(f"{path}: {pair['reference']} or {pair['run']} is not a held-out run read in parts")
+        mine = [p for p in _read_json(path) if p["reference"] in role_of and p["run"] in role_of]
+        if not mine:
+            raise SystemExit(f"{path}: no pair of two held-out runs on the page read in parts")
+        for pair in mine:
+            ref, run = role_of[pair["reference"]], role_of[pair["run"]]
             seed = str(pair["seed"])
             for h, mean in ((ref, pair["reference_mean"]), (run, pair["run_mean"])):
                 if abs(h["per_seed"][seed]["overall"]["score"] - mean) > 1e-6:
@@ -1400,11 +1695,17 @@ def collect_fewshot_pairs(paths: list[Path], heldout: list[dict]) -> list[dict]:
     return pairs
 
 
-def _check_compare(compare: dict, heldout: list[dict], realchat: list[dict]) -> None:
+def _check_compare(compare: dict, heldout: list[dict], realchat: list[dict], others: list[dict]) -> None:
     """A compared model must have scored the Tuned model's held-out and real-chat items the same way, and each pair's
-    two means must be the two models' scores on that seed."""
+    two means must be the two models' scores on that seed. Its pairs are against Tuned or another compared model."""
     tuned = next((h for h in heldout if h["role"] == "tuned" and h["mode"] == compare["heldout"]["mode"]), None)
     talk = next((r for r in realchat if r["role"] == "tuned"), None)
+    names = _page_names(heldout, others)
+    if names.get(f"{compare['reference']}-heldout") is None:
+        raise SystemExit(f"--compare {compare['name']}: paired against {compare['reference']}, not a run on the page")
+    if names[f"{compare['reference']}-heldout"] != "tuned":
+        ref = next(o for o in others if o["name"] == compare["reference"])
+        tuned, talk = {**ref["heldout"], "mode": compare["heldout"]["mode"]}, ref["realtalk"]
     if tuned is None or talk is None or tuned["items_sha256"] != compare["heldout"]["items_sha256"]:
         raise SystemExit(f"--compare {compare['name']}: no Tuned held-out run on the same items and reading")
     if talk["items_sha256"] != compare["realtalk"]["items_sha256"]:
@@ -1558,11 +1859,10 @@ def collect_sft(stats_path: Path, export: Path) -> dict:
     replay = {k.split(" ", 1)[1]: g for k, g in groups.items() if k.startswith("replay ")}
     supervised = None
     sup_path = stats_path.parent / "supervised.json"
-    if sup_path.exists():
+    # The folder can hold one model's supervised.json beside another's stats: read it only for this export.
+    if sup_path.exists() and _read_json(sup_path)["train_sft_sha256"] == _sha256(export / "train.sft.jsonl"):
         sup = _read_json(sup_path)
         tokens = sup["supervised_tokens"]
-        if sup["train_sft_sha256"] != _sha256(export / "train.sft.jsonl"):
-            raise SystemExit(f"{sup_path}: counted on another train.sft.jsonl than {export}'s")
         if tokens["memory"] + tokens["replay"] != tokens["total"]:
             raise SystemExit(f"{sup_path}: memory and replay do not add up to total")
         supervised = {"source": _tail(sup_path), "sha256": _sha256(sup_path), "counted": sup["counted"], **tokens}
@@ -1595,7 +1895,9 @@ def collect_cicada(path: Path) -> dict:
 
 def _write_js(path: Path, name: str, payload: dict) -> None:
     """A JSON payload as one assignment, so the page loads it from file:// where fetch() is refused."""
-    path.write_text(f"window.{name} = {json.dumps(payload, ensure_ascii=False, indent=1)};\n", encoding="utf-8")
+    path.write_text(
+        f"window.{name} = {json.dumps(payload, ensure_ascii=False, separators=(',', ':'))};\n", encoding="utf-8"
+    )
 
 
 def main() -> None:
@@ -1705,6 +2007,33 @@ def main() -> None:
     )
     ap.add_argument("--fewshot-pairs", type=Path, nargs="+", default=[], help="halo-eval's few-shot pair files")
     ap.add_argument("--reading", type=Path, help="halo-data's reading2.json: two 100-row readings side by side")
+    ap.add_argument("--misses-analysis", type=Path, help="halo-eval's miss_analysis JSON for the model shown as Tuned")
+    ap.add_argument(
+        "--overlap",
+        type=Path,
+        nargs=2,
+        metavar=("JSON", "EXPORT"),
+        help="halo-data's gen.overlap output and its export folder",
+    )
+    ap.add_argument(
+        "--any-mention",
+        type=Path,
+        nargs=2,
+        metavar=("PAIRS", "DRAW"),
+        help="halo-eval's any-mention pairs.json and its read sample",
+    )
+    ap.add_argument("--seed-merge", type=Path, help="halo-eval's seed_merge_test.json")
+    ap.add_argument("--restated", type=Path, help="halo-eval's restated_sample with verdicts")
+    ap.add_argument("--a3-counts", type=Path, help="halo-data's a3fix folder (needs --reading)")
+    ap.add_argument("--gguf", type=Path, help="halo-train's GGUF build report.json")
+    ap.add_argument(
+        "--q4",
+        type=Path,
+        nargs=3,
+        metavar=("COMPARE", "RUN", "REFERENCE"),
+        help="halo-eval's Q4_K_M against bf16 comparison and the two run folders",
+    )
+    ap.add_argument("--laptop", type=Path, help="halo-train's laptop-run folder")
     ap.add_argument("--name-sheet", type=Path, help="halo-data's name_sheet_trial.json")
     ap.add_argument("--a2-gold", type=Path, help="halo-data's gold_counts.a2.json: run A2's train gold in steps")
     ap.add_argument("--replay", type=Path, help="the frozen replay file (halo-train's rows.jsonl)")
@@ -1802,12 +2131,13 @@ def main() -> None:
         add_general_part(general_pair, Path(run), label)
     general_tuned = collect_general_pair(args.general_tuned) if args.general_tuned else None
     compare = [collect_compare(n, Path(d), g) for n, d, g in args.compare]
+    reading = collect_reading(args.reading) if args.reading else None
     if args.compare_unmatched:
         if not compare:
             raise SystemExit("--compare-unmatched needs a --compare model")
         read = collect_unmatched_read(args.compare_unmatched)
         match = [c for c in compare if f"{c['name']}-heldout" == read["new"]]
-        if not match or read["ref"] != "runA-e3-heldout":
+        if not match or read["ref"] != f"{match[0]['reference']}-heldout":
             raise SystemExit(f"--compare-unmatched: a read of {read['new']} against {read['ref']}, no compared model")
         match[0]["unmatched"] = read
     for name, path in args.pair_lean:
@@ -1816,8 +2146,8 @@ def main() -> None:
             raise SystemExit(f"--pair-lean {name}: no --compare model of that name")
         match[0]["pair_lean"] = collect_pair_lean(Path(path))
     for c in compare:
-        _check_compare(c, heldout, realchat)
-        if general_tuned and c["general"]["models"]["base"] != general_tuned["models"]["base"]:
+        _check_compare(c, heldout, realchat, compare)
+        if general_tuned and c["general"] and c["general"]["models"]["base"] != general_tuned["models"]["base"]:
             raise SystemExit(f"--compare {c['name']}: its general check's base is not the Tuned model's base")
     ablation = [collect_ablation_run(n, Path(h), Path(t)) for n, h, t in args.ablation]
     if len({(r["items_sha256"], r["mode"]) for r in ablation}) > 1:
@@ -1834,6 +2164,10 @@ def main() -> None:
             "draft": not any(run["meta"]["role"] == "tuned" for run in runs)
             and not any(h["role"] == "tuned" for h in heldout),
             "heldout": heldout,
+            # The model of record's run name (its held-out folder without -heldout), shown as Tuned.
+            "record": _record_folder(heldout).removesuffix("-heldout")
+            if any(h["role"] == "tuned" and h["mode"] == "chunked" for h in heldout)
+            else None,
             "judge": judge,
             "unmatched_judge": unmatched,
             "probe": probe,
@@ -1856,10 +2190,23 @@ def main() -> None:
             "label_audit": collect_label_audit(*args.label_audit) if args.label_audit else None,
             "a2_gold": collect_a2_gold(args.a2_gold) if args.a2_gold else None,
             "compare": compare,
-            "reading": collect_reading(args.reading) if args.reading else None,
+            "reading": reading,
+            "a3_counts": collect_a3_counts(args.a3_counts, reading) if args.a3_counts and reading else None,
             "fewshot_pairs": collect_fewshot_pairs(args.fewshot_pairs, heldout),
             "fewshot_examples": collect_fewshot_examples(heldout, args.split) if args.split else None,
             "name_sheet": collect_name_sheet(args.name_sheet) if args.name_sheet else None,
+            "gguf": collect_gguf(args.gguf) if args.gguf else None,
+            "q4": collect_q4(*args.q4) if args.q4 else None,
+            "laptop": collect_laptop(args.laptop) if args.laptop else None,
+            "overlap": collect_overlap(*args.overlap) if args.overlap else None,
+            "any_mention": collect_any_mention(*args.any_mention, heldout, compare) if args.any_mention else None,
+            "seed_merge": collect_seed_merge(args.seed_merge, _page_names(heldout, compare))
+            if args.seed_merge
+            else None,
+            "restated": collect_restated(args.restated) if args.restated else None,
+            "misses_analysis": collect_miss_analysis(args.misses_analysis, _record_folder(heldout))
+            if args.misses_analysis
+            else None,
             "ablation_pairs": collect_ablation_pairs(args.ablation_pairs, ablation) if args.ablation_pairs else None,
             "precision": precision,
             "precision_tuning": tuning,

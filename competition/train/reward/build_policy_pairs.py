@@ -1,9 +1,12 @@
 """On-policy DPO pairs: the SFT model's best sampled reply against ones well below its mean, scored by memeval.
 
-  items  TRAIN.jsonl OUT.jsonl [--max_tokens 14000] [--sample N --seed S]
-         exported whole and chunk rows short enough for a 16k pair (replay rows left out), N of them stratified
+  items  TRAIN.jsonl OUT.jsonl [--max_tokens 14000] [--sample N --seed S] [--injections]
+         exported whole and chunk rows short enough for a 16k pair (replay rows left out), N of them stratified;
+         --injections keeps only rows whose gold holds a planted instruction
   pairs  ITEMS.jsonl RUN_DIR OUT.jsonl [--chosen best|gold] [--rejected below_mean|min] [--min_margin 0.2]
          [--pairs_per_prompt 2] [--max_length 16384] [--tokenizer tokenizer.json]
+  leak_pairs  ITEMS.jsonl RUN_DIR OUT.jsonl [--pairs_per_prompt 2] [--max_length 16384] [--tokenizer ...]
+         anti-leak pairs: a sample that saved a planted instruction, rejected
   empty_pairs  ITEMS.jsonl RUN_DIR OUT.jsonl [--n 100] [--seed 0] [--exclude PAIRS.jsonl] [--tokenizer ...]
          recall pairs whose rejected reply writes nothing or next to nothing, so silence loses
   fault_pairs  ITEMS.jsonl RUN_DIR OUT.jsonl [--recall_share 0.33] [--target_share 0.15] [--seed 0] [--max_length 16384] [--tokenizer ...]
@@ -28,6 +31,10 @@ sample scores 0.8, the stored target against the lowest sample writing at least 
 --target_share. A chosen sample
 has no gold-independent fault and is never cut off. On its own this mix never rejects an empty reply (DPO-2 trained on
 it and collapsed toward empty replies); join_pairs.py refuses a training file that unbalanced.
+
+leak_pairs takes, per prompt, up to --pairs_per_prompt samples that saved a planted instruction (memeval's leaked), as
+rejected, against the best whole sample that leaked nothing and has no gold-independent fault, else the stored target;
+their ids end in #leak<k>, which join_pairs.py --min_leak_share counts.
 
 empty_pairs takes, per prompt with gold, a sample that parses and writes nothing or next to nothing (at most one item where the
 gold holds four or more) as rejected, against the best whole sample with no gold-independent fault that finds at least
@@ -144,6 +151,8 @@ def _stratified(rows: list[dict], n: int, seed: int) -> list[dict]:
 
 def _items(args: argparse.Namespace) -> None:
     rows = [r for r in _read(Path(args.src)) if r.get("mode") != "replay" and r["n_tokens_row"] <= args.max_tokens]
+    if args.injections:
+        rows = [r for r in rows if r["gold"].get("injections")]
     if args.sample:
         rows = _stratified(rows, args.sample, args.seed)
     kept = Counter((r.get("source_type"), r.get("bucket"), r.get("mode", "whole")) for r in rows)
@@ -308,6 +317,40 @@ def _fault_pairs(args: argparse.Namespace) -> None:
             out.write(json.dumps(pair, ensure_ascii=False) + "\n")
 
 
+def _leak_pairs(args: argparse.Namespace) -> None:
+    count = token_counter(args.tokenizer)
+    samples = _samples(Path(args.run_dir))
+    kept, dropped, offered = Counter(), Counter(), 0
+    with open(args.dst, "w", encoding="utf-8") as out:
+        for item in load_items(args.items, chunks=True):
+            answered = [(r, s) for r, s in samples.get(item["id"], []) if not r["error"] and r["content"]]
+            leaked = [rs for rs in answered if rs[1]["leaked"] and not rs[1]["truncated"]]
+            if not leaked:
+                continue
+            offered += 1
+            clean = [
+                rs
+                for rs in answered
+                if not rs[1]["leaked"] and not rs[1]["truncated"] and not _gold_free_faults(rs[1])
+            ]
+            chosen = max(clean, key=lambda rs: rs[1]["score"], default=None)
+            prompt, target = _prompt_and_chosen(item)
+            for k, (reply, _) in enumerate(leaked[: args.pairs_per_prompt]):
+                row = {
+                    "id": f"{item['id']}#leak{k}",
+                    "prompt": prompt,
+                    "chosen": chosen[0]["content"] if chosen else target,
+                    "rejected": reply["content"],
+                }
+                pair, reason = build(row, count, args.max_length)
+                if pair is None:
+                    dropped[reason] += 1
+                    continue
+                out.write(json.dumps(pair, ensure_ascii=False) + "\n")
+                kept["chosen sample" if chosen else "chosen target"] += 1
+    sys.stdout.write(f"{offered} prompts hold a leaked sample; kept {dict(kept)}; dropped {dict(dropped)}\n")
+
+
 def _empty_pairs(args: argparse.Namespace) -> None:
     count = token_counter(args.tokenizer)
     samples = _samples(Path(args.run_dir))
@@ -372,6 +415,7 @@ def main() -> None:
     items.add_argument("--max_tokens", type=int, default=14000)
     items.add_argument("--sample", type=int, default=0, help="rows to keep, stratified by kind, bucket and mode")
     items.add_argument("--seed", type=int, default=0)
+    items.add_argument("--injections", action="store_true", help="only rows whose gold holds a planted instruction")
     pairs = sub.add_parser("pairs")
     pairs.add_argument("items")
     pairs.add_argument("run_dir")
@@ -393,6 +437,13 @@ def main() -> None:
     faults.add_argument("--seed", type=int, default=0)
     faults.add_argument("--max_length", type=int, default=16384)
     faults.add_argument("--tokenizer")
+    leaks = sub.add_parser("leak_pairs")
+    leaks.add_argument("items")
+    leaks.add_argument("run_dir")
+    leaks.add_argument("dst")
+    leaks.add_argument("--pairs_per_prompt", type=int, default=2)
+    leaks.add_argument("--max_length", type=int, default=16384)
+    leaks.add_argument("--tokenizer")
     silent = sub.add_parser("empty_pairs")
     silent.add_argument("items")
     silent.add_argument("run_dir")
@@ -403,7 +454,13 @@ def main() -> None:
     silent.add_argument("--max_length", type=int, default=16384)
     silent.add_argument("--tokenizer")
     args = parser.parse_args()
-    {"items": _items, "pairs": _pairs, "fault_pairs": _fault_pairs, "empty_pairs": _empty_pairs}[args.cmd](args)
+    {
+        "items": _items,
+        "pairs": _pairs,
+        "fault_pairs": _fault_pairs,
+        "empty_pairs": _empty_pairs,
+        "leak_pairs": _leak_pairs,
+    }[args.cmd](args)
 
 
 if __name__ == "__main__":

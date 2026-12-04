@@ -66,6 +66,7 @@ h3 { font-size: 1.1em; margin: 28px 0 8px; }
 h4 { font-size: 0.8em; text-transform: uppercase; letter-spacing: 0.05em; color: var(--text-2); margin: 16px 0 6px; }
 .lede { font-size: 1.08em; }
 .meta { color: var(--text-2); font-size: 0.92em; }
+.headline { font-size: 1.08em; border-left: 3px solid var(--text-2); padding-left: 0.8em; }
 .toc { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 0.9em; padding: 12px 0; border-bottom: 1px solid var(--border); }
 section { padding: 32px 0 8px; }
 footer.page { color: var(--text-2); font-size: 0.88em; padding-bottom: 48px; border-top: 1px solid var(--border); margin-top: 32px; }
@@ -143,3 +144,6 @@ blockquote { margin: 4px 0 0; padding-left: 8px; border-left: 3px solid var(--qu
 }
 p code, li code, td code { overflow-wrap: anywhere; }
 .toc a { white-space: nowrap; }
+.fold { border: 1px solid var(--border); border-radius: 6px; padding: 0 14px; margin: 10px 0; }
+.fold > summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
+.fold[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 8px; }

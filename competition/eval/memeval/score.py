@@ -134,8 +134,12 @@ def score_item(
     *,
     exact_quotes: bool = False,
     finish_reason: str | None = None,
+    any_mention: bool = False,
 ) -> dict:
-    """``exact_quotes`` scores what a harness keeps: predictions whose quote is found verbatim in the input."""
+    """``exact_quotes`` scores what a harness keeps: predictions whose quote is found verbatim in the input.
+    ``any_mention`` is the second reading: a verbatim quote may stand anywhere in the input when it supports the gold
+    entry (``match.quote_supports``); it implies ``exact_quotes``."""
+    exact_quotes = exact_quotes or any_mention
     text, gold = item["input"], item["gold"]
     parsed = parse_output(content)
     if exact_quotes and parsed.lenient_json:
@@ -156,9 +160,11 @@ def score_item(
     forbidden, decoys = gold["forbidden"], gold["decoys"]
     secrets = [d for d in decoys if d["canaries"]]
 
-    req_pairs = assign(preds, required)
+    req_pairs = assign(preds, required, any_mention)
     taken = {pi for pi, _, _ in req_pairs}
-    opt_pairs = assign([p if i not in taken else {**p, "spans": []} for i, p in enumerate(preds)], optional)
+    opt_pairs = assign(
+        [p if i not in taken else {**p, "spans": []} for i, p in enumerate(preds)], optional, any_mention
+    )
     # An optional entry demoted as a restatement of a required one (``same_as``) stands for it: matching the
     # restatement earns that required item's recall, once.
     req_index = {g["id"]: gi for gi, g in enumerate(required)}

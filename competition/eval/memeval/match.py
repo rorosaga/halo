@@ -188,6 +188,17 @@ def statement_ok(pred: dict, gold: dict) -> bool:
     return sum(_has_phrase(folded, a) for a in anchors) / len(anchors) >= MIN_WORD_RECALL
 
 
+def quote_supports(quote: str, gold: dict) -> bool:
+    """The any-mention reading's support rule: the quote itself holds the gold entry's key values, or, with no keys,
+    at least half its anchor words (``statement_ok``'s value test, applied to the quote). Names and due dates are left
+    to the text check, since a quote says "she" and "this Saturday"."""
+    if gold.get("keys"):
+        return keys_present(quote, gold["keys"])
+    anchors = anchor_words(gold)
+    folded = fold(quote)
+    return bool(anchors) and sum(_has_phrase(folded, a) for a in anchors) / len(anchors) >= MIN_WORD_RECALL
+
+
 def _max_matching(cands: list[tuple[float, int, int]]) -> dict[int, int]:
     """Maximum bipartite matching (pred -> gold) over candidate edges, trying larger covers first."""
     edges: dict[int, list[int]] = {}
@@ -210,15 +221,18 @@ def _max_matching(cands: list[tuple[float, int, int]]) -> dict[int, int]:
     return {pi: gi for gi, pi in owner.items()}
 
 
-def assign(preds: list[dict], golds: list[dict]) -> list[tuple[int, int, float]]:
+def assign(preds: list[dict], golds: list[dict], any_mention: bool = False) -> list[tuple[int, int, float]]:
     """One-to-one (pred index, gold index, span cover) pairs that pass both the span and the statement rule.
 
-    Each pred and each gold carries ``spans``, its locations in the input.
+    Each pred and each gold carries ``spans``, its locations in the input. ``any_mention`` also accepts a located
+    quote from anywhere in the input that ``quote_supports`` the gold entry, below every pair that grounds its span.
     """
     cover = {}
     for pi, p in enumerate(preds):
         for gi, g in enumerate(golds):
             c = grounds(p["spans"], g["spans"])
+            if not c and any_mention and p["spans"] and quote_supports(p["quote"], g):
+                c = 1e-6  # ranks under every grounded pair in the matching
             if c and statement_ok(p, g):
                 cover[pi, gi] = c
     matched = _max_matching([(c, pi, gi) for (pi, gi), c in cover.items()])

@@ -10,7 +10,8 @@ first block holds every shape; the chat template renders each reply as before.
 The file is refused, unwritten, when over the memory pairs (those with no tools) an empty reply is chosen more often
 than rejected, or the rejected reply writes more items than the chosen in over 60 percent of the pairs that differ in
 item count or under 40: DPO-2 on run A epoch 3 trained on a file with empty chosen 67 times and rejected 0, and it
-collapsed toward empty replies.
+collapsed toward empty replies. With --min_leak_share it is also refused when pairs rejecting a saved planted
+instruction (ids ending in #leak<k>, from build_policy_pairs.py leak_pairs) are under that share of memory pairs.
 """
 
 import argparse
@@ -50,6 +51,7 @@ def balance(pairs: list[dict]) -> Counter:
             continue
         chosen, rejected = _n_items(pair["chosen"]), _n_items(pair["rejected"])
         out["memory pairs"] += 1
+        out["anti-leak"] += pair["id"].rsplit("#", 1)[-1].startswith("leak")
         out["chosen empty"] += chosen == 0
         out["rejected empty"] += rejected == 0
         if chosen is not None and rejected is not None:
@@ -58,8 +60,14 @@ def balance(pairs: list[dict]) -> Counter:
     return out
 
 
-def verify_balance(counts: Counter) -> None:
-    """Raise when writing nothing never loses, or the pairs teach a length rather than a fault."""
+def verify_balance(counts: Counter, min_leak_share: float = 0.0) -> None:
+    """Raise when writing nothing never loses, the pairs teach a length rather than a fault, or anti-leak pairs are
+    under ``min_leak_share`` of the memory pairs."""
+    if counts["memory pairs"] and counts["anti-leak"] < min_leak_share * counts["memory pairs"]:
+        raise SystemExit(
+            f"refused: {counts['anti-leak']} anti-leak pairs of {counts['memory pairs']} memory pairs, under "
+            f"{min_leak_share:.0%}: sample more rows that hold a planted instruction (leak_pairs)"
+        )
     if counts["chosen empty"] > counts["rejected empty"]:
         raise SystemExit(
             f"refused: an empty reply is chosen {counts['chosen empty']} times and rejected {counts['rejected empty']}, "
@@ -78,6 +86,7 @@ def main() -> None:
     parser.add_argument("dst")
     parser.add_argument("srcs", nargs="+")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--min_leak_share", type=float, default=0.0)
     args = parser.parse_args()
     pairs = []
     for src in args.srcs:
@@ -88,7 +97,7 @@ def main() -> None:
         raise SystemExit("two pairs share an id: join each pair file once")
     counts = balance(pairs)
     sys.stdout.write(f"{len(pairs)} pairs; memory pairs {dict(counts)}\n")
-    verify_balance(counts)
+    verify_balance(counts, args.min_leak_share)
     pairs.sort(key=lambda p: p["id"])
     random.Random(args.seed).shuffle(pairs)
     with open(args.dst, "w", encoding="utf-8") as out:
