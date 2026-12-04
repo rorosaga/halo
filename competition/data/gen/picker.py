@@ -6,6 +6,7 @@ Run from competition/data: python3 -m gen.picker --rows EXPORT/train.jsonl --spl
 """
 
 import argparse
+import contextlib
 import datetime as dt
 import hashlib
 import json
@@ -543,6 +544,18 @@ def _quotas(n, only=None):
     return q | {"answerable": n - sum(q.values())}
 
 
+def load_partial(path, jobs, quota):
+    """Rows an earlier run of the same command kept, by quota kind, and their job numbers (a missing file: none).
+    Jobs are drawn from the seed, so a job number names the same job in every run."""
+    kind_of = {job[7]: job[4] for job in jobs}
+    kept, done = {k: [] for k in quota}, set()
+    with contextlib.suppress(FileNotFoundError), open(path) as f:
+        for row in map(json.loads, f):
+            kept[kind_of[row["meta"]["job"]]].append(row)
+            done.add(row["meta"]["job"])
+    return kept, done
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--rows", required=True, help="an export file of whole rows (train.jsonl or heldout.jsonl)")
@@ -596,10 +609,15 @@ def main():
         jobs.append((r, item, others, job_rng, kind, mode, decoy, i))
 
     lock = threading.Lock()
-    kept = {k: [] for k in quota}
+    partial = args.out + ".partial.jsonl"
+    kept, done = load_partial(partial, jobs, quota)
+    if done:
+        logger.info("resuming: %d rows kept by an earlier run of this command", len(done))
 
     def run(job):
         kind = job[4]
+        if job[7] in done:
+            return None, "kept earlier"
         with lock:
             if len(kept[kind]) >= quota[kind]:
                 return None, "quota met"
@@ -610,10 +628,14 @@ def main():
         with lock:
             if out is not None and len(kept[kind]) < quota[kind]:
                 kept[kind].append(out)
+                sink.write(json.dumps(out, ensure_ascii=False) + "\n")
+                sink.flush()
+            elif out is not None:
+                return None, "quota met"
         return out, why
 
     why = Counter()
-    with ThreadPoolExecutor(args.workers) as ex:
+    with open(partial, "a") as sink, ThreadPoolExecutor(args.workers) as ex:
         for out, reason in ex.map(run, jobs):
             if out is None:
                 why[reason] += 1

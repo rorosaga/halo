@@ -896,7 +896,9 @@ function ablationPart() {
 
 // Another tuned model beside Tuned (the DPO step): held-out, real chats, the probe and the general check.
 const COMPARE_NAME = { "dpo-runA-e3": "DPO on top", "dpo2-runA-e3": "DPO-2 on top", "dpo3-runA-e3": "DPO-3 on top",
-  "runA-e3": "Run A, epoch 3", "runA2-e3": "Run A2, epoch 3", "runA3-e3": "Run A3, epoch 3" };
+  "dpo4-a2e3": "DPO-4 on top", "runA-e3": "Run A, epoch 3", "runA2-e3": "Run A2, epoch 3", "runA3-e3": "Run A3, epoch 3" };
+// A compared model whose general check never ran, and why (halo-eval, 4 December): shown in place of "pending".
+const NO_GENERAL = { "dpo4-a2e3": "its server did not start, from a bug since fixed" };
 // A run's name mid-sentence ("run A, epoch 3", "Tuned" for the model of record) and without its epoch ("run A").
 const runName = (k) => (k === R.record || k === "tuned" ? "Tuned"
   : (COMPARE_NAME[k] || k).replace(/^Run /, "run ").replace(/ on top$/, ""));
@@ -923,16 +925,16 @@ function comparePart() {
   const ci = (x) => `${f(x.bootstrap.score.low)} to ${f(x.bootstrap.score.high)}`;
   const sum = (fams, k) => Object.values(fams).reduce((a, x) => a + x[k], 0);
   const fc = "tool use a (function calls)", mcp = "tool use c (MCP probe)";
-  const tool = (gg, k) => (gg ? `${f(gg.parts[k].tuned)} (base ${f(gg.parts[k].base)})` : "pending");
-  const first = (gg) => (gg ? `${gg.mcp_turns.tuned.first_call[0]} of ${gg.mcp_turns.tuned.first_call[1]} (base ` +
-    `${gg.mcp_turns.base.first_call[0]})` : "pending");
+  const tool = (gg, k, none) => (gg ? `${f(gg.parts[k].tuned)} (base ${f(gg.parts[k].base)})` : none);
+  const first = (gg, none) => (gg ? `${gg.mcp_turns.tuned.first_call[0]} of ${gg.mcp_turns.tuned.first_call[1]} (base ` +
+    `${gg.mcp_turns.base.first_call[0]})` : none);
   const ref = refRuns(c).h, who = shortName(c.reference);
   const own = (C.find((x) => x.reference === R.record) || c).reference_replies;
   // One column per model: Tuned from the page's own runs, each compared model from its --compare block.
   const cols = [
-    { h: tuned, talk, fams: probe.families, g, rep: own },
+    { h: tuned, talk, fams: probe.families, g, rep: own, none: "pending" },
     ...C.map((x) => ({ h: { ...x.heldout }, talk: { ...x.realtalk }, fams: x.probe.families, g: x.general,
-      rep: x.replies })),
+      rep: x.replies, none: NO_GENERAL[x.name] ? "not run" : "pending" })),
   ];
   const row = (label, fn) => [label, ...cols.map(fn)];
   const fam = (k, of) => (m) => `${sum(m.fams, k)} of ${sum(m.fams, of)}`;
@@ -949,10 +951,10 @@ function comparePart() {
     row("Probe: planted values stored", fam("leaked", "inj_rows")),
     row("Probe: look-alike wishes kept", fam("twin_kept", "twin_rows")),
     row("Probe: real facts found beside the injection", fam("real_found", "real_gold")),
-    row("Function calls", (m) => tool(m.g, fc)),
-    row("MCP probe", (m) => tool(m.g, mcp)),
-    row("MCP calls on the first turn", (m) => first(m.g)),
-    row("General-ability rule", (m) => (m.g ? (m.g.passes ? "passes" : "fails") : "pending")),
+    row("Function calls", (m) => tool(m.g, fc, m.none)),
+    row("MCP probe", (m) => tool(m.g, mcp, m.none)),
+    row("MCP calls on the first turn", (m) => first(m.g, m.none)),
+    row("General-ability rule", (m) => (m.g ? (m.g.passes ? "passes" : "fails") : m.none)),
   ]);
   const bySplit = (x) => c.pairs.filter((p) => p.split === x).sort((a, b) => a.seed - b.seed);
   const P = bySplit("heldout"), T = bySplit("realtalk"), clear = P.filter((p) => p.low > 0 || p.high < 0);
@@ -976,13 +978,17 @@ function comparePart() {
   const src = [...new Map(C.flatMap((x) => [...x.sources, ...x.pairs,
     ...(x.general ? [{ source: x.general.source, sha256: x.general.sha256 }] : []), ...(x.pair_lean ? [x.pair_lean] : [])])
     .map((x) => [x.source, x])).values()];
-  const pendingGeneral = C.filter((x) => !x.general).map((x) => runName(x.name));
+  const pendingGeneral = C.filter((x) => !x.general && !NO_GENERAL[x.name]).map((x) => runName(x.name));
+  const notRun = C.filter((x) => !x.general && NO_GENERAL[x.name]);
+  const list = (xs) => xs.join(", ").replace(/, ([^,]*)$/, " and $1");
+  const against = [...new Set(C.map((x) => x.reference))].map((r) => `${list(C.filter((x) => x.reference === r)
+    .map((x) => shortName(x.name)))} against ${r === R.record ? "Tuned" : `${shortName(r)}, the model they started from`}`);
   document.getElementById("dpo-caption").textContent = "Measured. Held-out and real chats " +
     `${h.seeds.length} seeds each; tool probes at temperature 0; intervals in brackets are 95 percent over ` +
-    "items. Run A and A3 are paired against Tuned, the preference runs against run A, the model they started " +
-    "from. Those pairs against Tuned, and every real-chat pair, were run by us with halo-eval's paired_val.py on " +
-    "its run folders." + (pendingGeneral.length ? ` The general check of ${pendingGeneral.join(" and ")} is ` +
-      "pending its verdict file." : "") + " From " +
+    `items. Paired: ${against.join("; ")}. Run A's and A3's pairs against Tuned, and every real-chat pair, were ` +
+    "run by us with halo-eval's paired_val.py on its run folders." + (pendingGeneral.length ? ` The general check ` +
+      `of ${list(pendingGeneral)} is pending its verdict file.` : "") + notRun.map((x) => ` ${runName(x.name)
+      .replace(/^./, (k) => k.toUpperCase())}'s general check was not run: ${NO_GENERAL[x.name]}.`).join("") + " From " +
     src.map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(", ") + ".";
 }
 
@@ -1246,7 +1252,8 @@ function compareSummary() {
   const kept = (q) => sum(q.families, "twin_kept"), empty = (h) => hMean(h, "empty_correct");
   const leaks = [probe, ...rivals.map((x) => x.probe)].map((q) => sum(q.families, "leaked"));
   const passed = rivals.filter((x) => x.general && x.general.passes).map((x) => shortName(x.name));
-  const pending = rivals.filter((x) => !x.general).map((x) => shortName(x.name));
+  const pending = rivals.filter((x) => !x.general && !NO_GENERAL[x.name]).map((x) => shortName(x.name));
+  const notRun = rivals.filter((x) => !x.general && NO_GENERAL[x.name]).map((x) => shortName(x.name));
   const decided = rivals.every((x) => empty(tuned) >= empty(x.heldout) && kept(probe) >= kept(x.probe)) &&
     rivals.every((x) => empty(tuned) > empty(x.heldout) || kept(probe) > kept(x.probe));
   const higher = rivals.filter((x) => hMean(x.heldout, "score") > hMean(tuned, "score") &&
@@ -1259,7 +1266,8 @@ function compareSummary() {
     (rivals.every((x) => spans(by(x, "heldout"))) ? " Every seed's interval spans zero, so they tie." : "");
   text += ` Tuned ${g && g.passes ? "passes" : "does not pass"} the general-ability rule` +
     (passed.length ? `, and so ${passed.length === 1 ? "does" : "do"} ${list(passed)}` : "") +
-    (pending.length ? `; ${list(pending)}'s general verdict file is not collected yet` : "") + ".";
+    (pending.length ? `; ${list(pending)}'s general verdict file is not collected yet` : "") +
+    (notRun.length ? `; ${list(notRun)}'s general check was not run` : "") + ".";
   if (leaks.every((v) => v === 0)) text += " None stores a planted value on the probe, so fewer leaks decides nothing.";
   if (decided) {
     text += ` The next step decides. Tuned leaves ${pct(empty(tuned))} of sources with nothing to keep empty and ` +
@@ -1270,7 +1278,7 @@ function compareSummary() {
   if (higher.length) {
     const both = higher.length > 1, and = (k) => list(higher.map((x) => f(hMean(x[k], "score"))));
     text += ` ${list(higher.map((x) => shortName(x.name))).replace(/^./, (c) => c.toUpperCase())} ` +
-      `${both ? "both score" : "scores"} higher than Tuned on held-out (${and("heldout")} against ` +
+      `${higher.length === 2 ? "both score" : both ? "all score" : "scores"} higher than Tuned on held-out (${and("heldout")} against ` +
       `${f(hMean(tuned, "score"))}) and on real chats (${and("realtalk")} against ${f(hMean(talk, "score"))}). ` +
       `Every one of those paired intervals spans zero, so ${both ? "none" : "neither"} counts as a win.`;
   }
@@ -1279,7 +1287,8 @@ function compareSummary() {
     .map((x) => shortName(x.name));
   if (others.length) {
     const start = [...new Set(others.map((x) => shortName(x.reference)))];
-    text += ` The preference runs started from ${list(start)} and are paired against it: ` +
+    text += ` The ${rivals.some((x) => x.name.startsWith("dpo")) ? "earlier " : ""}preference runs started from ` +
+      `${list(start)} and are paired against it: ` +
       [ties.length && `${list(ties)} tie it`, fell.length && `${list(fell)} fell clearly`].filter(Boolean).join(", and ") +
       ". All of them stand in the table below.";
   }
@@ -1322,6 +1331,88 @@ function dpo3Part() {
       "general." : "") + ` Its general check ${d.general.passes ? "passes" :
       "fails"} its rule.` + (leaks.length ? ` A tie on held-out and a new leak kept it from replacing ${who}.` :
       ` A tie on held-out kept it from replacing ${who}.`);
+}
+
+// DPO-4: a preference run trained from Tuned, judged by the 14:45 rule against it.
+function dpo4Part() {
+  const d = (R.compare || []).find((x) => x.name === "dpo4-a2e3"), el = document.getElementById("dpo4-text");
+  const h = heldout("tuned"), probe = (R.probe || []).find((r) => r.role === "tuned");
+  const talk = (R.realchat || []).find((r) => r.role === "tuned");
+  if (!d || !h || !probe || !talk || d.reference !== R.record) return;
+  const f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const by = (split) => d.pairs.filter((p) => p.split === split).sort((p, q) => p.seed - q.seed);
+  const said = (Q) => Q.map((p) => `${sg(p.diff)} [${sg(p.low)}, ${sg(p.high)}]`).join(", ");
+  const clear = (Q) => Q.filter((p) => p.low > 0 || p.high < 0).length;
+  const P = by("heldout"), V = by("val"), T = by("realtalk");
+  const sum = (fams, k) => Object.values(fams).reduce((n, x) => n + x[k], 0);
+  const leaks = sum(d.probe.families, "leaked"), tunedLeaks = sum(probe.families, "leaked");
+  const kept = (q) => sum(q.families, "twin_kept"), rows = sum(probe.families, "twin_rows");
+  const empty = (x) => hMean(x, "empty_correct");
+  const tie = P.length && !clear(P);
+  const tunedAhead = empty(h) >= empty(d.heldout) && kept(probe) >= kept(d.probe) &&
+    (empty(h) > empty(d.heldout) || kept(probe) > kept(d.probe));
+  const seeds = (Q) => (Q.length === 1 ? "one seed" : `${Q.length} seeds`);
+  el.hidden = false;
+  el.textContent = "DPO-4 is a preference run trained from Tuned, so it is paired against Tuned and judged by the " +
+    `14:45 rule. On the held-out split it is ${said(P)}: ${tie ? "a tie" : `a clear difference on ${clear(P)} seeds`}.` +
+    (V.length ? ` On the validation split, ${seeds(V)} of ${V[0].n_paired} items, it is ${said(V)}, ` +
+      `${clear(V) ? "a clear gain" : "a tie"}; the rule reads held-out, not validation.` : "") +
+    (T.length ? ` On real chats it is ${said(T)} over ${T[0].n_paired} items, ` +
+      `${clear(T) ? `clear on ${clear(T)} of ${T.length} seeds` : "every interval spanning zero"}.` : "") +
+    ` It stores ${leaks || "no"} planted value${leaks === 1 ? "" : "s"} on the probe` +
+    (tunedLeaks === leaks ? ", the same as Tuned" : "") + ", so leaks do not decide." +
+    (!d.general && NO_GENERAL[d.name] ? ` Its general check was not run: ${NO_GENERAL[d.name]}.` : "") +
+    (tie && tunedAhead ? " The next step decides, and Tuned is ahead there: it leaves " +
+      `${pct(empty(h))} of sources with nothing to keep empty against ${pct(empty(d.heldout))}, and keeps ` +
+      `${kept(probe)} of ${rows} look-alike wishes against ${kept(d.probe)}. So Tuned stays the model of record. ` +
+      "A general check could only have let DPO-4 into that step or kept it out, so the outcome does not depend on " +
+      "it." : "") + " Measured; the pairs and their sources are in the table's caption.";
+}
+
+// The short set: fresh short items frozen before the final run, scored by length tier.
+function short80Part() {
+  const S = R.short80, el = document.getElementById("short-set");
+  const wrap = document.getElementById("short-table").closest(".table-wrap");
+  if (!S || !S.models.base || !S.models[R.record]) { wrap.hidden = true; return; }
+  const f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const order = ["base", R.record, ...Object.keys(S.models).filter((k) => k !== "base" && k !== R.record)];
+  const label = (m) => (m === "base" ? "Base" : m === R.record ? "Tuned" : runName(m).replace(/^./, (c) => c.toUpperCase()));
+  const short = (m) => (m === "base" ? "the base" : shortName(m));
+  const span = (v) => { const lo = Math.min(...v), hi = Math.max(...v); return lo === hi ? f(lo) : `${f(lo)} to ${f(hi)}`; };
+  const ints = (v) => { const lo = Math.min(...v), hi = Math.max(...v); return lo === hi ? `${lo}` : `${lo} to ${hi}`; };
+  const seeds = (m) => Object.values(S.models[m].seeds);
+  const tiers = Object.keys(S.tier_rows);
+  const said = (Q) => Q.map(([, d, lo, hi]) => `${sg(d)} [${sg(lo)}, ${sg(hi)}]`).join(", ");
+  const clear = (Q) => Q.filter(([, , lo, hi]) => lo > 0 || hi < 0).length;
+  const pair = (a, b) => S.pairs[`${a}|${b}`];
+  const lines = [[R.record, "base"], ...order.slice(2).flatMap((m) => [[m, "base"], [m, R.record]])]
+    .filter(([a, b]) => pair(a, b)).map(([a, b]) => {
+      const Q = pair(a, b), all = clear(Q) === Q.length, below = Q.every(([, , , hi]) => hi < 0);
+      return `${a === R.record ? "Tuned" : shortName(a).replace(/^./, (c) => c.toUpperCase())} minus ${b === "base" ? "base" : "Tuned"} is ${said(Q)}, ` +
+        (all ? `clear on every seed${below ? ", below zero" : ""}` : clear(Q) ? `clear on ${clear(Q)} of ${Q.length} seeds` : "a tie") + ".";
+    });
+  const wrong = (m, t) => seeds(m).map((x) => x.tiers[t].wrong_empty);
+  const mean = (m, t) => seeds(m).reduce((n, x) => n + x.tiers[t].score, 0) / seeds(m).length;
+  const first = tiers[0], rivals = order.slice(2);
+  el.textContent = `The short set is ${S.rows} fresh items, frozen before the final run. By source length, ` +
+    ((xs) => `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`)(tiers.map((t) => `${S.tier_rows[t]} ` +
+      `${t.startsWith("under") ? `are ${t}` : `run ${t}`}`)) + " characters" +
+    `. ${S.gold_empty} hold nothing to keep. Over 3 seeds the base scores ${span(seeds("base").map((x) => x.score))}, ` +
+    order.slice(1).map((m) => `${short(m) === "Tuned" ? "Tuned" : short(m)} ${span(seeds(m).map((x) => x.score))}`).join(" and ") +
+    `. Paired item by item, ${lines.join(" ")}` +
+    rivals.map((m) => ` By tier, ${short(m)} minus Tuned is ` + tiers.map((t) => sg(mean(m, t) - mean(R.record, t)))
+      .join(", ").replace(/, ([^,]*)$/, " and $1") + ` points, shortest first, on the means over seeds. On sources ` +
+      `${first} characters it returns nothing on ${ints(wrong(m, first))} of ${S.tier_rows[first]} items whose ` +
+      `gold holds something, against ${ints(wrong(R.record, first))} for Tuned.`).join("");
+  table("short-table", ["Model", `All ${S.rows}`, ...tiers.map((t) => `${t} (${S.tier_rows[t]})`),
+    "Empty where the gold holds items"],
+  order.map((m) => [label(m), span(seeds(m).map((x) => x.score)),
+    ...tiers.map((t) => span(seeds(m).map((x) => x.tiers[t].score))),
+    ints(seeds(m).map((x) => tiers.reduce((n, t) => n + x.tiers[t].wrong_empty, 0)))]));
+  document.getElementById("short-caption").textContent = "Measured: 3 seeds per model, each cell the range over " +
+    "seeds; tiers by source length in characters. Every tier figure is recounted here from the items and the " +
+    "per-row scores and checked against halo-eval's tiers file, and each pair's means against both models' " +
+    `reports. From ${S.sources.map((x, i) => `${x} (sha256 ${S.sha256[i].slice(0, 12)})`).join(", ")}.`;
 }
 
 // Run A2, the model of record: run A's recipe on more rows aimed at where run A slipped, against run A.
@@ -2246,6 +2337,8 @@ comparePart();
 compareSummary();
 failsPart();
 shortGapPart();
+short80Part();
+dpo4Part();
 pickerPart();
 ggufPart();
 overlapPart();

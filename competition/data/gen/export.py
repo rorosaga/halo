@@ -19,7 +19,6 @@ each with `source`, `family` and `tools`, counted and cut like the memory rows (
 import argparse
 import contextlib
 import copy
-import hashlib
 import json
 import logging
 from pathlib import Path
@@ -28,6 +27,7 @@ from .build import DEEPSEEK, bucket_of, build_target
 from .chunking import build_chunk_messages, split_chunks
 from .judge_checks import drop_repeated_quotes
 from .prompt import SCHEMA_VERSION, build_messages
+from .skeleton import owner_split
 
 logger = logging.getLogger(__name__)
 
@@ -43,12 +43,14 @@ def _counter(path):
     return lambda text: len(tok.encode(text, add_special_tokens=False).ids), "ministral3 tokenizer.json"
 
 
+def lost_gold(row):
+    """Whether a row was planned with items but ends with empty gold: the build dropped items its source may still
+    state, so the row would teach an empty reply to a source that holds a memory."""
+    return not row["meta"]["planned_empty"] and not (row["gold"]["facts"] or row["gold"]["notes"])
+
+
 def split_of(row):
-    if row["meta"]["held_out"]:
-        return "heldout"
-    p = row["meta"]["persona"]
-    h = int(hashlib.sha256(f"{p['name']}|{p['city']}|{p['occupation']}".encode()).hexdigest(), 16) % 100
-    return "train" if h < 85 else "validation" if h < 90 else "test"
+    return "heldout" if row["meta"]["held_out"] else owner_split(row["meta"]["persona"])
 
 
 def writer_of(row):
@@ -142,17 +144,27 @@ def main():
     ap.add_argument("--tokenizer")
     ap.add_argument("--replay", help="replay rows to add to train as they are (source, family, prompt, tools)")
     ap.add_argument("--out-dir", required=True)
+    ap.add_argument(
+        "--refuse-lost-gold",
+        action="store_true",
+        help="leave out rows planned with items whose final gold is empty (lost_gold), and count them",
+    )
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     count, how = _counter(args.tokenizer)
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    stats = {}
+    stats, refused_lost = {}, []
     with contextlib.ExitStack() as stack:
         files = {}
         for path in args.rows:
             with open(path) as f:
                 rows = [json.loads(line) for line in f if line.strip()]
+            if args.refuse_lost_gold:
+                refused = [r["id"] for r in rows if lost_gold(r)]
+                rows = [r for r in rows if not lost_gold(r)]
+                refused_lost += refused
+                logger.info("refused %d rows planned with items whose gold is empty: %s", len(refused), refused)
             for row in rows:
                 if row["meta"].get("schema_version") != SCHEMA_VERSION:
                     raise ValueError(
@@ -227,7 +239,10 @@ def main():
                     s["rows"] += 1
                     s["over_sft_cap"] += not sft_ok
                     s["families"][r["family"]] = s["families"].get(r["family"], 0) + 1
-    logger.info(json.dumps({"token_count_method": how, "splits": stats}, indent=1))
+    report = {"token_count_method": how, "splits": stats}
+    if args.refuse_lost_gold:
+        report["refused_lost_gold"] = refused_lost
+    logger.info(json.dumps(report, indent=1))
 
 
 if __name__ == "__main__":

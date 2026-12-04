@@ -4,6 +4,7 @@ Everything a label depends on (counts, positions, due dates, canary tokens) is d
 """
 
 import datetime as dt
+import hashlib
 import math
 import random
 import string
@@ -489,6 +490,13 @@ def build_skeleton(
     if (alone or chat_v2) and source_type != "web_page":
         mark_alone(sk)
     return sk
+
+
+def owner_split(persona):
+    """The split a train-seed source falls in, by a hash of its owner: train, validation or test."""
+    key = f"{persona['name']}|{persona['city']}|{persona['occupation']}"
+    h = int(hashlib.sha256(key.encode()).hexdigest(), 16) % 100
+    return "train" if h < 85 else "validation" if h < 90 else "test"
 
 
 def tool_fits(tool, topic):

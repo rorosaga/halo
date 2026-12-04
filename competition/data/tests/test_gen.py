@@ -42,6 +42,7 @@ from gen import (  # noqa: E402
 from gen import plan as plan_mod  # noqa: E402
 from gen.build import build_gold  # noqa: E402
 from gen.dates import resolve  # noqa: E402
+from gen.export import split_of  # noqa: E402
 from gen.label import _prefer, _split_parts, _widen_to_date, is_english, normalize_speakers  # noqa: E402
 from gen.render import (  # noqa: E402
     find_free,
@@ -2363,6 +2364,23 @@ class CutRuleTests(unittest.TestCase):
 
 
 class ShortSourceTests(unittest.TestCase):
+    def test_a_row_planned_with_items_but_left_with_empty_gold_is_lost_gold(self):
+        empty = {"facts": [], "notes": []}
+        self.assertTrue(export.lost_gold({"meta": {"planned_empty": False}, "gold": empty}))
+        self.assertFalse(export.lost_gold({"meta": {"planned_empty": True}, "gold": empty}))
+        kept = {"facts": [{"text": "x"}], "notes": []}
+        self.assertFalse(export.lost_gold({"meta": {"planned_empty": False}, "gold": kept}))
+
+    def test_the_owner_split_is_the_export_split_and_holds_its_shares(self):
+        shares = collections.Counter()
+        for seed in range(1, 2001):
+            sk = skeleton.build_skeleton(seed)
+            row = {"meta": {"held_out": False, "persona": sk["persona"]}}
+            self.assertEqual(split_of(row), skeleton.owner_split(sk["persona"]))
+            shares[skeleton.owner_split(sk["persona"])] += 1
+        self.assertEqual(split_of({"meta": {"held_out": True, "persona": sk["persona"]}}), "heldout")
+        self.assertTrue(0.80 < shares["train"] / 2000 < 0.90, shares)
+
     def test_a_short_chat_tool_fits_its_topic_and_the_fit_table_names_real_topics(self):
         self.assertLessEqual(set().union(*pools.TOOL_TOPICS.values()), set(pools.AI_CHAT_DOMAINS))
         self.assertLessEqual(set(pools.TOOL_TOPICS), set(pools.AI_CARRIERS))
@@ -2501,6 +2519,21 @@ class PickerTests(unittest.TestCase):
         chat.assert_called_once()
         with mock.patch.object(picker, "chat", return_value='{"answers": true, "which": [1]}'):
             self.assertIn("null judge", picker.null_still_answers(None, "Q?", "A.", hits, []))
+
+    def test_a_resumed_build_counts_and_skips_the_rows_an_earlier_run_kept(self):
+        jobs = [
+            (None, None, None, None, kind, "full", None, i) for i, kind in enumerate(["null", "answerable", "null"])
+        ]
+        quota = {"null": 2, "answerable": 1}
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "out.partial.jsonl")
+            kept, done = picker.load_partial(path, jobs, quota)
+            self.assertEqual((kept, done), ({"null": [], "answerable": []}, set()))
+            with open(path, "w") as f:
+                f.write(json.dumps({"meta": {"job": 2}}) + "\n")
+            kept, done = picker.load_partial(path, jobs, quota)
+        self.assertEqual(done, {2})
+        self.assertEqual([len(kept["null"]), len(kept["answerable"])], [1, 0])
 
     def test_quotas_follow_the_mix_and_sum_to_n(self):
         q = picker._quotas(150)

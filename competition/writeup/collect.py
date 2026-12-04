@@ -1186,6 +1186,68 @@ def collect_picker(folder: Path, items: Path, removed: list[str]) -> dict:
     }
 
 
+SHORT_TIERS = ((250, "under 250"), (1500, "250 to 1,500"), (10**9, "1,500 to 4,000"))
+
+
+def collect_short80(items: Path, tiers: Path, pair_glob: str, runs: list[Path]) -> dict:
+    """The frozen short set scored on several models: each model's per-seed score must match its report, every tier
+    figure in halo-eval's tiers file is recounted from the items and the per-row scores (tiers by source length in
+    characters; an empty reply parses and holds no item), and each pair's means must be the two models' scores."""
+    rows = {r["id"]: r for r in _read_jsonl(items)}
+    sha = _sha256(items)
+    tier_of = {k: next(name for top, name in SHORT_TIERS if len(r["content"]) < top) for k, r in rows.items()}
+    gold_n = {k: len(r["gold"].get("facts", [])) + len(r["gold"].get("notes", [])) for k, r in rows.items()}
+    stated = _read_json(tiers)
+    models, reports = {}, {}
+    for run in runs:
+        report = _read_json(run / "report.json")
+        if report["items_sha256"] != sha:
+            raise SystemExit(f"{run}: scored {report['items_sha256'][:12]}, not {items.name}")
+        reports[run.name] = report
+        seeds = {}
+        for seed in map(str, report["sampling"]["seeds"]):
+            scored = _read_jsonl(run / f"scores_seed{seed}.jsonl")
+            if sorted(r["id"] for r in scored) != sorted(rows):
+                raise SystemExit(f"{run} seed {seed}: its rows are not the items file's")
+            by = {}
+            for r in scored:
+                d = by.setdefault(tier_of[r["id"]], {"items": 0, "scores": [], "empty": 0, "wrong_empty": 0})
+                d["items"] += 1
+                if r["score"] is not None and not r.get("sparse"):
+                    d["scores"].append(100 * r["score"])
+                if r.get("lenient_json") and r.get("n_pred", 0) == 0:
+                    d["empty"] += 1
+                    d["wrong_empty"] += gold_n[r["id"]] > 0
+            for name, d in by.items():
+                d["score"] = round(sum(d["scores"]) / len(d["scores"]), 1)
+                del d["scores"]
+                theirs = stated[run.name][seed][name]
+                if any(theirs[k] != d[k] for k in d):
+                    raise SystemExit(f"{tiers}: {run.name} seed {seed} {name} is not its recount {d}")
+            seeds[seed] = {"score": report["per_seed"][seed]["overall"]["score"], "tiers": by}
+        models[run.name.removeprefix("short80-")] = {"model": report["model"], "seeds": seeds}
+    pairs, files = {}, sorted(glob.glob(pair_glob))
+    for path in map(Path, files):
+        for p in _read_json(path):
+            for side, mean in ((p["reference"], p["reference_mean"]), (p["run"], p["run_mean"])):
+                if (
+                    p["items_sha256"] != sha
+                    or abs(reports[side]["per_seed"][str(p["seed"])]["overall"]["score"] - mean) > 1e-6
+                ):
+                    raise SystemExit(f"{path}: the {p['run']} pair is not the two models' scores")
+            key = f"{p['run'].removeprefix('short80-')}|{p['reference'].removeprefix('short80-')}"
+            pairs.setdefault(key, []).append([p["seed"], p["diff"], p["low"], p["high"], p["better"], p["worse"]])
+    return {
+        "sources": [_tail(items, 3), _tail(tiers, 3), *(_tail(Path(f), 3) for f in files)],
+        "sha256": [sha, _sha256(tiers), *(_sha256(Path(f)) for f in files)],
+        "rows": len(rows),
+        "tier_rows": {name: sum(t == name for t in tier_of.values()) for _, name in SHORT_TIERS},
+        "gold_empty": sum(n == 0 for n in gold_n.values()),
+        "models": models,
+        "pairs": {k: sorted(v) for k, v in pairs.items()},
+    }
+
+
 def collect_name_sheet(path: Path) -> dict:
     """halo-data's name-sheet trial: the same seeds built without and with the shared sheet of names. Each side's
     cost a kept row must be its spend over its kept rows."""
@@ -1683,7 +1745,7 @@ def collect_compare(name: str, runs: Path, pair_globs: str) -> dict:
     for path in sorted({Path(f) for pattern in pair_globs.split(",") for f in glob.glob(pattern)}):
         for p in _read_json(path):
             split = p["run"].removeprefix(f"{name}-")
-            if split not in ("heldout", "realtalk"):
+            if split not in ("heldout", "realtalk", "val"):
                 continue  # paired_val.py writes every run it was given; another model's pair is read with that model
             pairs.append(
                 {
@@ -1696,6 +1758,13 @@ def collect_compare(name: str, runs: Path, pair_globs: str) -> dict:
             )
     if not any(p["split"] == "heldout" for p in pairs):
         raise SystemExit(f"--compare {name}: no held-out pair among {pair_globs}")
+    for p in (p for p in pairs if p["split"] == "val"):
+        for side, mean in ((runs / p["reference"], p["reference_mean"]), (runs / f"{name}-val", p["run_mean"])):
+            report = _read_json(side / "report.json")
+            if report["items_sha256"] != p["items_sha256"] or (
+                abs(report["per_seed"][str(p["seed"])]["overall"]["score"] - mean) > 1e-6
+            ):
+                raise SystemExit(f"--compare {name}: validation seed {p['seed']}'s pair is not {side.name}'s score")
     reference = {p["reference"] for p in pairs if p["split"] == "heldout"}
     reference_name = next(iter(reference)).removesuffix("-heldout")
     if len(reference) != 1 or {p["reference"].rsplit("-", 1)[0] for p in pairs} != {reference_name}:
@@ -1811,7 +1880,7 @@ def _check_compare(compare: dict, heldout: list[dict], realchat: list[dict], oth
         raise SystemExit(f"--compare {compare['name']}: no Tuned held-out run on the same items and reading")
     if talk["items_sha256"] != compare["realtalk"]["items_sha256"]:
         raise SystemExit(f"--compare {compare['name']}: its real-chat run scored other items than the Tuned model's")
-    for p in compare["pairs"]:
+    for p in (p for p in compare["pairs"] if p["split"] != "val"):  # validation pairs are checked when read
         seed, ref = str(p["seed"]), tuned if p["split"] == "heldout" else talk
         means = ((ref, p["reference_mean"]), (compare[p["split"]], p["run_mean"]))
         if p["items_sha256"] != ref["items_sha256"] or any(
@@ -2136,6 +2205,12 @@ def main() -> None:
     )
     ap.add_argument("--laptop", type=Path, help="halo-train's laptop-run folder")
     ap.add_argument(
+        "--short80",
+        nargs="+",
+        metavar="ITEMS TIERS PAIR_GLOB RUN_DIR",
+        help="the frozen short set, halo-eval's tiers file, its pair files and the run folders that scored it",
+    )
+    ap.add_argument(
         "--picker",
         nargs="+",
         metavar="FOLDER ITEMS [REMOVED_ID ...]",
@@ -2316,6 +2391,11 @@ def main() -> None:
             if args.picker
             else None,
             "short_gap": collect_short_gap(*args.short_gap) if args.short_gap else None,
+            "short80": collect_short80(
+                Path(args.short80[0]), Path(args.short80[1]), args.short80[2], [Path(x) for x in args.short80[3:]]
+            )
+            if args.short80
+            else None,
             "overlap": collect_overlap(*args.overlap) if args.overlap else None,
             "any_mention": collect_any_mention(*args.any_mention, heldout, compare) if args.any_mention else None,
             "seed_merge": collect_seed_merge(args.seed_merge, _page_names(heldout, compare))

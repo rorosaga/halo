@@ -307,7 +307,9 @@ def general_sglang(models: list[str], run: str, limit: int = 0) -> dict:
         out = f"{GENERAL}/{run}/model{i}"
         Path(out).mkdir(parents=True, exist_ok=True)
         Path(out, "model.txt").write_text(model + "\n")
-        key = secrets.token_urlsafe(24)  # the tunnel is public; only this run's two clients hold the key
+        # the tunnel is public; only this run's two clients hold the key. Hex, since a urlsafe key can start with '-',
+        # which SGLang's argument parser reads as a flag
+        key = secrets.token_hex(24)
         start = time.monotonic()
         with open(f"{out}/server.log", "w") as log:
             server = _serve(model, key, log)

@@ -53,7 +53,7 @@ from .render import (
     repair_planted,
     spans_of,
 )
-from .skeleton import BUCKETS, build_skeleton
+from .skeleton import BUCKETS, build_skeleton, owner_split
 
 logger = logging.getLogger(__name__)
 
@@ -633,6 +633,11 @@ def main():
         help="LO:HI: short sources of LO to HI characters, bucket xs, with the short mix (skeleton.SHORT_MIX)",
     )
     ap.add_argument(
+        "--train-owners-only",
+        action="store_true",
+        help="start only seeds whose owner falls in the train split (export.split_of), for rows meant for train",
+    )
+    ap.add_argument(
         "--avoid-owners-in",
         nargs="*",
         default=[],
@@ -713,7 +718,7 @@ def main():
         | ({"short": tuple(int(x) for x in args.short.split(":"))} if args.short else {})
     )
     owners_taken = owners_in(args.avoid_owners_in)
-    filtered = args.planned_empty or bool(decoy_kinds) or bool(avoid) or bool(owners_taken)
+    filtered = args.planned_empty or bool(decoy_kinds) or bool(avoid) or bool(owners_taken) or args.train_owners_only
     family_quota = (
         {n: int(k) for n, k in (x.rsplit(":", 1) for x in args.families.split("|"))} if args.families else {}
     )
@@ -772,6 +777,7 @@ def main():
                     any(full(k) for k in keys)
                     or (filtered and not wanted(sk, args.planned_empty, decoy_kinds, avoid))
                     or sk.get("persona", {}).get("name") in owners_taken
+                    or (args.train_owners_only and owner_split(sk["persona"]) != "train")
                 ):
                     continue
                 fut = ex.submit(
