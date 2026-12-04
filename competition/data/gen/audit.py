@@ -117,6 +117,20 @@ def glance_score(source):
     )
 
 
+def cut_rows(judged, share, rule):
+    """The ids of the `share` of judged rows (dicts with id, source and tokens) a rule ranks worst. "count" ranks by
+    glance_score; "rate" by glance faults per 10,000 source tokens; "smoothed" by glance faults per (tokens + 10,000),
+    so one fault on a very short row does not outrank many on a long one."""
+    pad = {"count": None, "rate": 0, "smoothed": 10000}[rule]
+
+    def key(v):
+        g = glance_score(v["source"])
+        return g if pad is None else (g[0] / (v["tokens"] + pad), *g[1:])
+
+    ranked = sorted(judged, key=key, reverse=True)
+    return [v["id"] for v in ranked[: round(share * len(judged))]]
+
+
 def _cast_spelling(name, marks, owner):
     """The cast's own spelling of `name`, or None when no message header names it."""
     for _, s in marks:
@@ -312,6 +326,13 @@ def main():
     b.add_argument("--rows", required=True)
     b.add_argument("--fault", required=True, choices=DROPS + ("duplicate",))
     b.add_argument("--out", required=True)
+    c = sub.add_parser("cut", help="the rows to leave out, ranked over several judged sets together")
+    c.add_argument("--verdicts", nargs="+", required=True, help="first-pass verdict files")
+    c.add_argument("--rows", nargs="+", required=True, help="the rows they judged, for each row's token count")
+    c.add_argument("--rule", choices=("count", "rate", "smoothed"), required=True)
+    c.add_argument("--share", type=float, default=0.05)
+    c.add_argument("--leave-out", help="JSON list of row ids kept out of the ranking")
+    c.add_argument("--out", required=True)
     k = sub.add_parser("rank", help="rank judged rows by the source faults a reader sees at a glance")
     k.add_argument("--verdicts", required=True)
     k.add_argument("--top", type=int, default=40)
@@ -324,6 +345,23 @@ def main():
             for r in rows:
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
         logger.info("restored %d items moved for %s", n, args.fault)
+        return
+    if args.cmd == "cut":
+        tokens = {r["id"]: r["n_tokens_est"] for path in args.rows for r in _read_jsonl(path)}
+        skip = set()
+        if args.leave_out:
+            with open(args.leave_out) as f:
+                skip = set(json.load(f))
+        judged = [
+            v | {"tokens": tokens[v["id"]]}
+            for path in args.verdicts
+            for v in _read_jsonl(path)
+            if "source" in v and v["id"] in tokens and v["id"] not in skip
+        ]
+        cut = cut_rows(judged, args.share, args.rule)
+        with open(args.out, "w") as f:
+            json.dump(sorted(cut), f)
+        logger.info("%s rule: %d of %d rows cut", args.rule, len(cut), len(judged))
         return
     if args.cmd == "rank":
         judged = [v for v in _read_jsonl(args.verdicts) if "source" in v]

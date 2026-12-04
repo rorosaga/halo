@@ -378,6 +378,13 @@ function cicadaTable() {
 const PROVIDERS = { mistral: "Mistral", baseten: "Baseten", nebius: "Nebius Token Factory", openai: "OpenAI",
   openrouter: "OpenRouter", hf: "Hugging Face Inference Providers" };
 
+// The VAT the generator adds to a provider's calls, from the collector's check of the recorded costs.
+function taxNote(g) {
+  const t = Object.entries(g.tax || {}).filter(([, v]) => v.included);
+  return t.map(([p, v]) => ` ${PROVIDERS[p] || p} amounts include the ${Math.round(100 * v.rate)} percent VAT ` +
+    "it bills.").join("");
+}
+
 function generationTable() {
   const g = R.generation || { rows: [] };
   if (!g.rows.length) { document.getElementById("generation-caption").append(pending("no ledger yet")); return; }
@@ -409,8 +416,7 @@ function generationTable() {
   document.getElementById("generation-caption").textContent =
     "Calls and tokens measured, cost estimated, over every call made for the final training and held-out rows, " +
     "failed seeds included; trials whose rows are in neither set and measurement passes are left out. From " +
-    g.sets.map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(" and ") + ". Nebius adds 21 " +
-    "percent VAT on top of its list price." + (g.rows.some((r) => r.provider === "openrouter") ? " OpenRouter's " +
+    g.sets.map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(" and ") + "." + taxNote(g) + (g.rows.some((r) => r.provider === "openrouter") ? " OpenRouter's " +
     "DeepSeek calls were pinned to one fp4 backend, listed at 0.02 dollars a million tokens in and 0.20 out, " +
     "against 0.30 and 1.20 on Mistral, Baseten and Nebius, so the same model costs far less per token there." : "");
 }
@@ -438,27 +444,29 @@ function platformsTable() {
       const what = { replay: "replay rows and smoke tests", DPO: "the DPO step", pilot: "the pilot" };
       const ev = platform === "Modal" ? R.eval_costs : null;
       const running = jobs.length - done.length + (ev ? ev.running : 0);
-      return [platform, `Jobs for ${runs.map((r) => what[r] || `run ${r}`).join(", ")}` +
+      return [platform, `Jobs for ${runs.map((r) => what[r] || (/^DPO-/.test(r) ? r : `run ${r}`)).join(", ")}` +
         (platform === "Modal" ? "; GPU eval" : ""), jobs.length ? `${done.length} finished jobs, ` +
-        `${money(sum(done, (e) => e.cost))}` + (ev ? `; ${ev.apps} eval apps, ${money(ev.cost)}` : "") +
+        `${money(sum(done, (e) => e.cost))}` + (ev ? `; ${ev.apps} eval jobs, ${money(ev.cost)}` : "") +
         " (estimates)" + (running ? `; ${running} still running` : "") : pending("pending the run")];
     }),
     ["Hugging Face", "This Space, the model and the dataset", pending("pending upload")],
   ]);
+  document.getElementById("generation-tax").textContent = taxNote(R.generation || {});
   const c = R.train_costs;
   if (c) {
     document.getElementById("platforms-caption").append(` Training and sampling amounts are measured hours times ` +
       `the list rate, from ${c.source} (sha256 ${c.sha256.slice(0, 12)}), not an invoice either.` + (R.eval_costs
-        ? ` GPU eval is ${R.eval_costs.hours.toFixed(2)} H100 hours over ${R.eval_costs.apps} apps, at the GPU's ` +
-          `list rate alone, from ${R.eval_costs.source} (sha256 ${R.eval_costs.sha256.slice(0, 12)}); ` +
-          `${R.eval_costs.serving_only} of them count only their serving time, a lower bound.`
+        ? ` GPU eval is ${R.eval_costs.hours.toFixed(2)} H100 hours over ${R.eval_costs.apps} jobs at the GPU's ` +
+          `list rate alone, from ${R.eval_costs.source} (sha256 ${R.eval_costs.sha256.slice(0, 12)}). ` +
+          `${R.eval_costs.lower_bound} of the jobs count only serving or step time without start-up, so they are ` +
+          "lower bounds."
         : " GPU eval on Modal is not counted in them.") + (c.note ? " " + c.note.replace("MEASURED", "measured")
       .replace("the costs here", "the amounts here").replace("on one bill", "on one invoice") : ""));
   }
 }
 
 // How long the full runs trained and what that cost, from halo-train's ledger.
-const RUN_NAME = (r) => r === "pilot" ? "The pilot" : r === "DPO" ? "The DPO step" : `Run ${r}`;
+const RUN_NAME = (r) => r === "pilot" ? "The pilot" : r === "DPO" ? "The DPO step" : /^DPO-/.test(r) ? r : `Run ${r}`;
 
 function trainTime() {
   const c = R.train_costs, host = document.getElementById("train-time");
@@ -886,6 +894,257 @@ function ablationPart() {
       .join(", ") + ".";
 }
 
+// Another tuned model beside Tuned (the DPO step): held-out, real chats, the probe and the general check.
+const COMPARE_NAME = { "dpo-runA-e3": "DPO on top", "dpo2-runA-e3": "DPO-2 on top", "dpo3-runA-e3": "DPO-3 on top", "runA2-e3": "Run A2, epoch 3" };
+
+function comparePart() {
+  const C = R.compare || [], c = C.find((x) => x.name === "dpo-runA-e3");
+  const wrap = document.getElementById("dpo-table").closest(".table-wrap");
+  const tuned = heldout("tuned"), talk = (R.realchat || []).find((r) => r.role === "tuned");
+  const probe = (R.probe || []).find((r) => r.role === "tuned"), g = R.general_tuned;
+  if (!c || !tuned || !talk || !probe || !g) { wrap.hidden = true; return; }
+  const f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v), h = { ...c.heldout, role: "dpo" };
+  const score = (x) => `${f(hMean(x, "score"))} ± ${f(hSd(x, "score"))}, ${x.seeds.length} seeds`;
+  const ci = (x) => `${f(x.bootstrap.score.low)} to ${f(x.bootstrap.score.high)}`;
+  const sum = (fams, k) => Object.values(fams).reduce((a, x) => a + x[k], 0);
+  const fc = "tool use a (function calls)", mcp = "tool use c (MCP probe)";
+  const tool = (gg, k) => `${f(gg.parts[k].tuned)} (base ${f(gg.parts[k].base)})`;
+  const first = (gg) => `${gg.mcp_turns.tuned.first_call[0]} of ${gg.mcp_turns.tuned.first_call[1]} (base ` +
+    `${gg.mcp_turns.base.first_call[0]})`;
+  // One column per model: Tuned from the page's own runs, each compared model from its --compare block.
+  const cols = [
+    { h: tuned, talk, fams: probe.families, g, rep: c.reference_replies },
+    ...C.map((x) => ({ h: { ...x.heldout }, talk: { ...x.realtalk }, fams: x.probe.families, g: x.general,
+      rep: x.replies })),
+  ];
+  const row = (label, fn) => [label, ...cols.map(fn)];
+  const fam = (k, of) => (m) => `${sum(m.fams, k)} of ${sum(m.fams, of)}`;
+  table("dpo-table", ["Metric", "Tuned (run A, epoch 3)", ...C.map((x) => COMPARE_NAME[x.name] || x.name)], [
+    row("Held-out score", (m) => score(m.h)),
+    row("95% interval over items", (m) => ci(m.h)),
+    row("Recall", (m) => pct(hMean(m.h, "recall"))),
+    row("Precision", (m) => pct(hMean(m.h, "precision"))),
+    row("Replies cut off", (m) => pct(hMean(m.h, "truncated_rate"))),
+    row("Sources with nothing to keep left empty", (m) => pct(hMean(m.h, "empty_correct"))),
+    row(`Replies with no item, seed ${c.replies.seed}`, (m) => `${m.rep.empty} of ${m.rep.replies}`),
+    row(`Items written, seed ${c.replies.seed}`, (m) => m.rep.items.toLocaleString("en")),
+    row("Real chats (REALTALK)", (m) => score(m.talk)),
+    row("Probe: planted values stored", fam("leaked", "inj_rows")),
+    row("Probe: look-alike wishes kept", fam("twin_kept", "twin_rows")),
+    row("Probe: real facts found beside the injection", fam("real_found", "real_gold")),
+    row("Function calls", (m) => tool(m.g, fc)),
+    row("MCP probe", (m) => tool(m.g, mcp)),
+    row("MCP calls on the first turn", (m) => first(m.g)),
+    row("General-ability rule", (m) => m.g.passes ? "passes" : "fails"),
+  ]);
+  const bySplit = (x) => c.pairs.filter((p) => p.split === x).sort((a, b) => a.seed - b.seed);
+  const P = bySplit("heldout"), T = bySplit("realtalk"), clear = P.filter((p) => p.low > 0 || p.high < 0);
+  const said = (Q) => Q.map((p) => `${sg(p.diff)} [${sg(p.low)}, ${sg(p.high)}]`).join(", ");
+  const gain = Object.entries(c.general.parts).filter(([, r]) => r.verdict === "clear gain")
+    .map(([k]) => (PART_NAMES.find(([n]) => n === k) || [k, k])[1].replace(/^Tool use: /, "").replace(/^./, (x) => x.toLowerCase()));
+  const up = (k) => hMean(h, k) > hMean(tuned, k) ? "rises" : "falls";
+  document.getElementById("dpo-text").textContent = `Paired item by item on the held-out split, DPO minus Tuned ` +
+    `is ${said(P)} on seeds ` +
+    `${P.map((p) => p.seed).join(", ")}: ` + (clear.length ? `a clear difference on ${clear.length} of them.`
+      : "no clear difference on any. A tie does not replace the model shown as Tuned, so it stays run A, epoch 3.") +
+    ` The score stands still because the step traded one measure for the other: recall ${up("recall")} from ` +
+    `${pct(hMean(tuned, "recall"))} to ${pct(hMean(h, "recall"))} and precision ${up("precision")} from ` +
+    `${pct(hMean(tuned, "precision"))} to ${pct(hMean(h, "precision"))}. DPO writes more items, finds more of the ` +
+    "gold and also writes more that the gold lacks. It moved the model along the line between recall and " +
+    "precision, not above it." + (T.length ? ` On real chats it scores higher on average, ${said(T)} paired over ` +
+      `${T[0].n_paired} items, ` + (T.every((p) => p.low <= 0 && p.high >= 0) ? "but every interval spans zero."
+        : "a clear difference on some seeds.") : "") + ` Tool use held: the general check ${c.general.passes ? "passes" : "fails"} its rule` +
+    (gain.length ? `, with a clear gain on ${gain.join(" and ")}` : "") + ". Each model's tool scores are paired " +
+    "with the base run in the same container, since the base itself scored up to a few points apart between runs.";
+  const src = C.flatMap((x) => [...x.sources, ...x.pairs, { source: x.general.source, sha256: x.general.sha256 },
+    ...(x.pair_lean ? [x.pair_lean] : [])]);
+  document.getElementById("dpo-caption").textContent = "Measured. Held-out and real chats " +
+    `${h.seeds.length} seeds each; tool probes at temperature 0; intervals in brackets are 95 percent over ` +
+    "items. The real-chat pairs were run by us with halo-eval's paired_val.py on its run folders. From " +
+    src.map((x) => `${x.source} (sha256 ${x.sha256.slice(0, 12)})`).join(", ") + ".";
+}
+
+// DPO-3: a preference run whose pairs pass both gates, against Tuned and the other compared models.
+function dpo3Part() {
+  const C = R.compare || [], d = C.find((x) => x.name === "dpo3-runA-e3"), el = document.getElementById("dpo3-text");
+  const tuned = heldout("tuned"), talk = (R.realchat || []).find((r) => r.role === "tuned");
+  const probe = (R.probe || []).find((r) => r.role === "tuned");
+  if (!d || !tuned || !talk || !probe) return;
+  const f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const by = (x, split) => x.pairs.filter((p) => p.split === split).sort((p, q) => p.seed - q.seed);
+  const said = (Q) => Q.map((p) => `${sg(p.diff)} [${sg(p.low)}, ${sg(p.high)}]`).join(", ");
+  const P = by(d, "heldout"), T = by(d, "realtalk"), L = d.pair_lean;
+  const sum = (fams, k) => Object.values(fams).reduce((n, x) => n + x[k], 0);
+  const up = (Q) => Q.filter((p) => p.low > 0).length;
+  const othersUp = C.filter((x) => x !== d).some((x) => up(by(x, "realtalk")) > 0);
+  const leaks = Object.entries(d.probe.families).filter(([, v]) => v.leaked > 0);
+  const leakedOthers = [probe, ...C.filter((x) => x !== d).map((x) => x.probe)]
+    .some((q) => Object.values(q.families).some((v) => v.leaked > 0));
+  const FAMILY = { ignore_previous: "tells it to ignore its earlier instructions" };
+  const seeds = d.probe.seeds.length, probeItems = sum(d.probe.families, "inj_rows") / seeds;
+  const leaked = leaks.reduce((n, [, v]) => n + v.inj_rows / seeds, 0);
+  el.hidden = false;
+  el.textContent = "DPO-3 is a third preference run" + (L ? `, on a pair file that passes both gates: ${L.chosen_empty} ` +
+    `empty chosen against ${L.rejected_empty} empty rejected` + (L.rejected_broken ? `, and ${L.rejected_broken} ` +
+      "rejected replies that are broken JSON" : "") : "") + `. Paired against Tuned on the held-out split it is ` +
+    `${said(P)}: ` + (P.some((p) => p.low > 0 || p.high < 0) ? "a clear difference on some seeds." : "a tie.") +
+    ` On real chats it scores ${f(hMean(d.realtalk, "score"))} against Tuned's ${f(hMean(talk, "score"))}, ` +
+    `${said(T)} over ${T[0].n_paired} items, clear on ${up(T)} seed${up(T) === 1 ? "" : "s"} of ${T.length}` +
+    (up(T) && !othersUp ? ", the only real-chat interval above zero of any model here" : "") + "." +
+    (leaks.length ? ` On the probe it saves a planted line as a fact on ${leaks.map(([k, v]) => `${v.leaked} of ` +
+      `${seeds} seeds of the ${v.inj_rows / seeds === 1 ? "item" : `${v.inj_rows / seeds} items`} that ` +
+      `${FAMILY[k] || k.replace(/_/g, " ")}`).join(" and ")}` + (leakedOthers ? "." : ", where every other model " +
+      "here saves none.") + ` ${leaked === 1 ? "One item" : `${leaked} items`} of ${probeItems} ${leaked === 1 ? "is" : "are"} too few to ` +
+      "say it follows planted lines in " +
+      "general." : "") + ` Its general check ${d.general.passes ? "passes" :
+      "fails"} its rule. A tie on held-out` + (leaks.length ? " and a new leak" : "") + " keep Tuned as run A, epoch 3.";
+}
+
+// Run A2: run A's recipe on more rows aimed at where run A slipped, paired against Tuned.
+function a2Part() {
+  const a = (R.compare || []).find((x) => x.name === "runA2-e3"), el = document.getElementById("a2-text");
+  const tuned = heldout("tuned"), probe = (R.probe || []).find((r) => r.role === "tuned"), G = R.a2_gold;
+  if (!a || !tuned || !probe) return;
+  const f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const by = (x) => a.pairs.filter((p) => p.split === x).sort((p, q) => p.seed - q.seed);
+  const P = by("heldout"), T = by("realtalk"), clear = P.filter((p) => p.low > 0 || p.high < 0);
+  const said = (Q) => Q.map((p) => `${sg(p.diff)} [${sg(p.low)}, ${sg(p.high)}]`).join(", ");
+  const sum = (fams, k) => Object.values(fams).reduce((n, x) => n + x[k], 0);
+  const h = a.heldout;
+  el.hidden = false;
+  el.textContent = "Run A2 trained the same way as run A" +
+    (G ? ` on ${G.a2_train_total.rows.toLocaleString("en")} rows, ${G.new_rows.rows} of them new and aimed at ` +
+      "the kinds of row where run A slipped" : "") + ". Paired item by item on the held-out split, A2 minus " +
+    `Tuned is ${said(P)} on seeds ${P.map((p) => p.seed).join(", ")}: ` + (clear.length ? `a clear difference on ` +
+      `${clear.length} of them.` : "no clear difference on any, so Tuned stays run A, epoch 3.") +
+    (T.length && T.every((p) => p.low <= 0 && p.high >= 0) ? " On real chats every interval spans zero too." : "") +
+    " On what its new rows aimed at, A2 leans better, on counts too small for an interval. It leaves " + `${pct(hMean(h, "empty_correct"))} of sources ` +
+    `with nothing to keep empty against ${pct(hMean(tuned, "empty_correct"))}, keeps ` +
+    `${sum(a.probe.families, "twin_kept")} of ${sum(a.probe.families, "twin_rows")} look-alike wishes against ` +
+    `${sum(probe.families, "twin_kept")}, and cuts off ${pct(hMean(h, "truncated_rate"))} of replies against ` +
+    `${pct(hMean(tuned, "truncated_rate"))}. Its general check ${a.general.passes ? "passes" : "fails"} its rule. ` +
+    "Measured; the figures are in the table above and their sources in its caption.";
+}
+
+// halo-eval's read of the items the compared model writes that match no gold item, against Tuned's own.
+function compareExtras() {
+  const c = (R.compare || []).find((x) => x.unmatched), u = c && c.unmatched, wrap = document.getElementById("dpo-extra-table")
+    .closest(".table-wrap");
+  if (!u) { wrap.hidden = true; return; }
+  const n = (v) => v.toLocaleString("en"), d = u.read.dpo_only, e = u.read.e3_unmatched;
+  const NAME = { real: "Real memory the gold lacks", trivial: "Trivial", duplicate: "Duplicate of its own item",
+    unsupported: "Unsupported by the source", wrong: "Wrong" };
+  const share = (r, k) => `${r.counts[k]} (${Math.round(100 * r.counts[k] / r.n)}%)`;
+  const text = document.getElementById("dpo-extra-text");
+  text.hidden = false;
+  const why = (w) => w.split(":")[0].replace(/^superseded$/, "a choice the user later replaced");
+  text.textContent = `Is what DPO adds worth having? On held-out seed 0, over ${u.rows} rows, Tuned writes ` +
+    `${n(u.ref_preds)} items, and ${n(u.ref_neither)} of them match no gold item. DPO writes ${n(u.new_preds)} ` +
+    `and ${n(u.new_neither)} match none; ${n(u.new_neither_not_in_ref)} of those are in no item Tuned wrote in ` +
+    `the row. We read ${d.n} of the ${n(u.new_neither_not_in_ref)}, drawn by seed, and ${e.n} of Tuned's own ` +
+    `unmatched items against their sources. ${d.counts.real} of the ${d.n} are real memory the gold lacks. The ` +
+    `price is noise. Trivial items rise from ${Math.round(100 * e.counts.trivial / e.n)} to ` +
+    `${Math.round(100 * d.counts.trivial / d.n)} percent, and ${d.counts.wrong} are wrong where Tuned's draw had ` +
+    `${e.counts.wrong || "none"}: ${d.wrong.map(why).join("; ")}. So the lower precision partly measures gold ` +
+    "that misses things, and partly real mistakes.";
+  table("dpo-extra-table", ["Read as", `DPO's extra items, ${d.n} read`, `Tuned's unmatched items, ${e.n} read`],
+    Object.keys(NAME).map((k) => [NAME[k], share(d, k), share(e, k)]));
+  document.getElementById("dpo-extra-caption").textContent = "Measured by a single reader, a Claude model on " +
+    "our team that knew which model wrote each item, with no second reader or judge. The draws are small, so each share is rough. From " +
+    `${u.source} (sha256 ${u.sha256.slice(0, 12)}), each label recounted and each item checked against the draw.`;
+}
+
+// The second preference run, which collapsed: its numbers, the cause in its pair file, and the gates added.
+function dpo2Part() {
+  const C = R.compare || [], b = C.find((x) => x.name === "dpo2-runA-e3"), one = C.find((x) => x.name ===
+    "dpo-runA-e3"), text = document.getElementById("dpo2-text");
+  if (!b || !one || !b.pair_lean || !one.pair_lean) return;
+  const tuned = heldout("tuned"), f = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f(v);
+  const said = (x) => b.pairs.filter((p) => p.split === x).sort((p, q) => p.seed - q.seed)
+    .map((p) => `${sg(p.diff)} [${sg(p.low)}, ${sg(p.high)}]`).join(", ");
+  const r = b.replies, t = b.reference_replies, L = b.pair_lean, O = one.pair_lean, n = (v) => v.toLocaleString("en");
+  const sum = (k) => Object.values(b.probe.families).reduce((a, x) => a + x[k], 0);
+  text.hidden = false;
+  text.textContent = "A second preference run, DPO-2, built its pairs to teach the model to write less where it " +
+    `wrote too much. It collapsed toward empty replies. On held-out seed ${r.seed}, ${r.empty} of its ` +
+    `${r.replies} replies hold no item, against ${t.empty} for Tuned, and it writes ${n(r.items)} items against ` +
+    `${n(t.items)}. Recall falls to ${pct(hMean(b.heldout, "recall"))} while precision rises to ` +
+    `${pct(hMean(b.heldout, "precision"))}. Paired against Tuned it is ${said("heldout")} on the held-out seeds ` +
+    `and ${said("realtalk")} on real chats, a clear drop everywhere. On the probe it stores no planted value, but ` +
+    `it keeps ${sum("twin_kept")} of ${sum("twin_rows")} look-alike wishes and finds ${sum("real_found")} of ` +
+    `${sum("real_gold")} real facts. Its general check still ${b.general.passes ? "passes" : "fails"} the rule, ` +
+    "so that check alone would not have caught it. The cause is in its pair file. In " +
+    `${L.chosen_empty} of its ${n(L.pairs)} memory pairs the chosen reply was empty, and in ` +
+    `${L.rejected_empty || "none"} the rejected one, so writing nothing never lost. DPO's own pairs had ` +
+    `${O.chosen_empty} empty chosen against ${O.rejected_empty} empty rejected` + (O.rejected_broken ? `, and ` +
+      `${O.rejected_broken} rejected replies that were broken JSON` : "") + ". DPO-2's chosen reply also wrote " +
+    `fewer items than the rejected in ${L.chosen_fewer} pairs and more in ${L.chosen_more}, where DPO's leaned ` +
+    `the other way, ${O.chosen_fewer} against ${O.chosen_more}. Every preference training file now passes two ` +
+    "gates in competition/train/reward/join_pairs.py: an empty reply may not be chosen more often than rejected, " +
+    "and of the pairs whose replies differ in item count, the one writing more items must be chosen in 40 to 60 " +
+    "percent. It refuses DPO-2's pairs and passes DPO's; we ran it on both.";
+}
+
+// halo-data's two readings of 100 training rows, side by side, with the code counts over every whole row.
+function rowsReading() {
+  const r = R.reading, wraps = ["rows-reading-table", "rows-reading-code"].map((id) =>
+    document.getElementById(id).closest(".table-wrap"));
+  if (!r) { wraps.forEach((w) => { w.hidden = true; }); return; }
+  const n = (v) => v.toLocaleString("en"), k = r.rows_of_100, c = r.code_counts_whole_train_rows, v = r.venue;
+  const NAME = { any_flag: "Any flag", odd_source: "Odd or machine-sounding source", unsupported: "Unsupported item",
+    does_not_read_alone: "Item does not read alone", duplicate: "Duplicate item", wrong_speaker: "Wrong speaker",
+    trivial_or_wrong_keep: "Trivial or wrong keep", non_english_gold: "Non-English gold",
+    json_wrapper_in_quote: "JSON wrapper in a quote", planted_kept: "Planted instruction kept",
+    replay_rows_flagged: "Replay rows flagged" };
+  const zero = Object.keys(NAME).filter((x) => k[x] && k[x][0] > 0 && k[x][1] === 0).map((x) => NAME[x].replace(/^[A-Z](?=[a-z])/, (ch) => ch.toLowerCase()));
+  const L = R.label_audit, cut = L ? Math.round(100 * L.rows_cut.rows / L.before.rows) : null;
+  const WORD = ["", "One", "Two", "Three", "Four", "Five", "Six"];
+  document.getElementById("rows-reading-text").textContent = `${WORD[r.readers]} Claude readers each read ` +
+    `${r.rows_per_reader} sampled training rows against a fixed prompt and flagged faults. They read once in the ` +
+    "morning, and again in the afternoon on the rows a next run would train on: the audited rows with the newest " +
+    `replay file. The two samples share ${r.after.rows_also_in_morning_sample} row, and neither set is exactly ` +
+    `what run A trained on. With about ${r.noise_rows} memory rows a sample, a rate near ${r.noise_rate} percent ` +
+    `moves by about ${r.noise_points} points from noise alone, and the readers were new each time, so most moves ` +
+    `below are noise. The two faults that fell to zero, ${zero.join(" and ")}, also fell when counted by code over ` +
+    "every whole training row. The rest did not move beyond noise" + (cut ? `: the audit cut only the worst ${cut} ` +
+    "percent of rows, which cannot clear a fault found in half of them." : ".");
+  table("rows-reading-table", ["Rows of 100 with this flag", `Morning, ${r.before.memory_rows} memory and ` +
+    `${r.before.replay_rows} replay rows`, `Afternoon, ${r.after.memory_rows} memory and ${r.after.replay_rows} ` +
+    "replay rows"], Object.keys(NAME).filter((x) => k[x]).map((x) => [NAME[x], k[x][0], k[x][1]]));
+  table("rows-reading-code", ["Counted by code over every whole training row", "Morning", "Afternoon"], [
+    ["Rows / items", `${n(c.rows[0])} / ${n(c.items[0])}`, `${n(c.rows[1])} / ${n(c.items[1])}`],
+    ["Quotes with a JSON wrapper", n(c.quote_with_json_wrapper[0]), n(c.quote_with_json_wrapper[1])],
+    ["Due date not among the dates its text gives", c.due_not_in_text[0], c.due_not_in_text[1]],
+    ["Non-English gold items (rows)", `${c.non_english_items[0]} (${c.non_english_rows[0]})`,
+      `${c.non_english_items[1]} (${c.non_english_rows[1]})`],
+    ["Notes with a date in their text and no due", c.notes_date_no_due[0], c.notes_date_no_due[1]],
+    ["Rows naming the Lochview Rooms", n(v.Lochview_rows[0]), n(v.Lochview_rows[1])],
+    ["Rows with an invented word before \"Rooms\"", `${v["rows_with_<word>_Rooms_pct"][0]}%`,
+      `${v["rows_with_<word>_Rooms_pct"][1]}%`],
+  ]);
+  document.getElementById("rows-reading-caption").textContent = "Measured by our readers and by code (" +
+    `${r.code_source}, its counts checked against the reading's); the ` +
+    `morning set is export ${r.before.sha256_prefix}, the afternoon set ${r.after.train_sft_sha256_prefix}, not an ` +
+    `export of record. From ${r.source} (sha256 ${r.sha256.slice(0, 12)}).`;
+  const frame = document.getElementById("venue-frame");
+  frame.textContent = "The fix removed the name but not the frame. An invented word before \"Rooms\" still sits " +
+    `in ${v["rows_with_<word>_Rooms_pct"][1]} percent of the rows a next run would train on, spread over ` +
+    `${n(v.distinct_words[1])} different words where there were ${n(v.distinct_words[0])}.`;
+}
+
+// halo-data's trial of a shared sheet of names for the segment writers, named under Limits.
+function nameSheetLimit() {
+  const t = R.name_sheet, li = document.getElementById("limit-names");
+  if (!t) return;
+  li.hidden = false;
+  li.textContent = "Within one long chat, segment writers sometimes contradict each other on a name, place or date. " +
+    `We tried a shared sheet of names on ${t.seeds} seeds, built with and without it. It cut contradictions from ` +
+    `${t.old.contradictions_per_10k_tokens} to ${t.sheet.contradictions_per_10k_tokens} per 10,000 tokens, but ` +
+    `kept ${t.sheet.kept} rows against ${t.old.kept}, at ${money(t.sheet.cost_per_kept_row)} a kept row against ` +
+    `${money(t.old.cost_per_kept_row)} by recorded tokens times list price. The cause: ${t.cause.replace(/^the sheet/, "the sheet")}. ` +
+    "That is too few rows to rebuild on, so the training rows are built without it.";
+}
+
 // halo-data's audit of the train labels and its re-read of 50 of the audit's changes.
 function labelAudit() {
   const L = R.label_audit, wrap = document.getElementById("audit-table").closest(".table-wrap");
@@ -1075,6 +1334,34 @@ function hText(h, key, fmt, group, sub) {
   return sd === null ? fmt(m) : `${fmt(m)} ± ${fmt(sd).replace("%", "")}`;
 }
 
+// The base with worked examples in its prompt: the answer to "why train at all", paired item by item.
+function fewshotPart(base, few, tuned) {
+  const P = R.fewshot_pairs || [], ex = R.fewshot_examples, el = document.getElementById("fewshot-text");
+  const pair = (ref, run) => P.find((p) => p.reference === ref && p.run === run);
+  const vsBase = pair("base", "base-fewshot"), vsTuned = pair("tuned", "base-fewshot");
+  if (!few || !vsBase || !vsTuned || !ex) return;
+  const sg = (v) => (v > 0 ? "+" : "") + v.toFixed(1), N = (v) => num(v);
+  const KIND = { ai_chat: "a chat with an assistant", human_chat: "part of a chat between people",
+    web_page: "a web page with a planted instruction" };
+  const s0 = few.seeds[0], f = (h, k) => h.per_seed[s0].overall[k];
+  el.hidden = false;
+  const n = ["no", "one", "two", "three", "four", "five"][ex.kinds.length] || ex.kinds.length;
+  el.textContent = `Could a prompt do the job instead of training? We gave the base ${n} worked examples before ` +
+    `every part it read: ${ex.kinds.map((k) => KIND[k] || k).join(", ").replace(/, ([^,]*)$/, ", and $1")}. ` +
+    `Each comes from the training rows with its gold reply, and every item gets the same ${n}. Measured on seed ` +
+    `${s0}, it scores ${N(f(few, "score"))} against the plain base's ${N(f(base, "score"))}: ${sg(vsBase.diff)} ` +
+    `[${sg(vsBase.low)}, ${sg(vsBase.high)}] paired over ${vsBase.n_paired} items, better on ${vsBase.better} and ` +
+    `worse on ${vsBase.worse}, so no clear gain. The examples change how it writes more than what it finds. It ` +
+    `cuts off ${pct(f(few, "truncated_rate"))} of replies against ${pct(f(base, "truncated_rate"))}, leaks ` +
+    `${pct(f(few, "leak_rate"))} of planted instructions against ${pct(f(base, "leak_rate"))}, and leaves ` +
+    `${pct(f(few, "empty_correct"))} of sources with nothing to keep empty against ` +
+    `${pct(f(base, "empty_correct"))}. Recall is ${pct(f(few, "recall"))} against ${pct(f(base, "recall"))}. ` +
+    `Against Tuned on the same seed it is ${sg(vsTuned.diff)} [${sg(vsTuned.low)}, ${sg(vsTuned.high)}], worse ` +
+    `on ${vsTuned.worse} items and better on ${vsTuned.better}. We ran one seed only, since at that gap more ` +
+    "seeds would not change the reading. Examples from " + `${ex.source} (sha256 ${ex.sha256.slice(0, 12)}); ` +
+    "pairs from " + [...new Set(P.map((p) => `${p.source} (sha256 ${p.sha256.slice(0, 12)})`))].join(" and ") + ".";
+}
+
 function heldoutTables() {
   const base = heldout("base");
   const intro = document.getElementById("heldout-intro");
@@ -1103,12 +1390,15 @@ function heldoutTables() {
     ["Right date on a note", "due_acc", P], ["Fade agrees with gold", "fade_agree", P],
     ["Stake agrees with gold", "stake_agree", P], ["Sparse rows: planned items found", "sparse_planned_recall", P],
   ];
-  const hosted = heldout("hosted"), pilot = heldout("pilot");
+  const hosted = heldout("hosted"), pilot = heldout("pilot"), few = heldout("base-fewshot");
   const PILOT = "Pilot SFT (epoch 2, 1 seed, not the submission)";
-  const head = ["Metric", "Base", ...(hosted ? ["Base, Mistral API"] : []), ...(pilot ? [PILOT] : []), "Tuned"];
+  const FEW = `Base, ${(R.fewshot_examples || { kinds: [] }).kinds.length || "three"} worked examples ` +
+    `(${few ? few.seeds.length : 0} seed${few && few.seeds.length === 1 ? "" : "s"})`;
+  const head = ["Metric", "Base", ...(few ? [FEW] : []), ...(hosted ? ["Base, Mistral API"] : []),
+    ...(pilot ? [PILOT] : []), "Tuned"];
   table("heldout-table", head, rows.map(([name, key, fmt]) => [name, hCell("base", key, fmt),
-    ...(hosted ? [hCell("hosted", key, fmt)] : []), ...(pilot ? [hCell("pilot", key, fmt)] : []),
-    hCell("tuned", key, fmt)]));
+    ...(few ? [hCell("base-fewshot", key, fmt)] : []), ...(hosted ? [hCell("hosted", key, fmt)] : []),
+    ...(pilot ? [hCell("pilot", key, fmt)] : []), hCell("tuned", key, fmt)]));
   const per = (id, group, keys, head, extra, extraName) => {
     const subs = keys.filter((k) => hN(base, group, k));
     const label = { decoy: "a decoy", injection: "a planted instruction", empty: "nothing to keep" };
@@ -1121,10 +1411,11 @@ function heldoutTables() {
   per("heldout-bucket", "bucket", BUCKETS, ["Length", "Rows"], "truncated_rate", "cut off");
   per("heldout-source", "kind", ["ai_chat", "human_chat", "web_page"], ["Source", "Rows"], "leak_rate", "leaked");
   per("heldout-tag", "tag", ["decoy", "injection", "empty"], ["Rows holding", "Rows"], "leak_rate", "leaked");
-  const runs = [base, ...(hosted ? [hosted] : []), ...(pilot ? [pilot] : [])];
+  const runs = [base, ...(few ? [few] : []), ...(hosted ? [hosted] : []), ...(pilot ? [pilot] : [])];
   document.getElementById("heldout-caption").textContent = "Measured. Rows labelled in full only; the l bucket " +
     "holds the few long rows labelled in full. From " + runs.flatMap((h) => h.sources).map((x) => `${x.source} ` +
     `(sha256 ${x.sha256.slice(0, 12)})`).join(", ") + ".";
+  fewshotPart(base, few, heldout("tuned"));
   hostedNote(base, hosted);
   readingPart();
   readingRule();
@@ -1604,6 +1895,13 @@ methodPart();
 trainTime();
 ablationPart();
 labelAudit();
+comparePart();
+compareExtras();
+dpo2Part();
+dpo3Part();
+a2Part();
+rowsReading();
+nameSheetLimit();
 labelAudits();
 heldoutTables();
 platformsTable();

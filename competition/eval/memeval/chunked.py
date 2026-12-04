@@ -6,7 +6,7 @@ An input that fits one part gets the whole-input prompt; the merge still keeps o
 
 import json
 
-from memeval.prompt import build_messages, chunking
+from memeval.prompt import build_messages, chunking, few_shot_turns
 from memeval.schema import parse_output
 
 
@@ -15,18 +15,30 @@ def part_bounds(item: dict) -> list[tuple[int, int]]:
 
 
 class MemoryReader:
-    """Our model's reading: the training prompt per part, quotes kept so far in ``<already_extracted>``."""
+    """Our model's reading: the training prompt per part, quotes kept so far in ``<already_extracted>``; worked
+    examples, if given, go between the system prompt and every part (the prompted baseline read in parts)."""
 
     name = "memory"
     params: dict = {}
 
+    def __init__(self, examples: list[dict] | None = None):
+        self.shots = few_shot_turns(examples or [])
+
     def messages(self, item: dict, bounds: list[tuple[int, int]], index: int, quotes: list[str]) -> list[dict]:
         if len(bounds) == 1:
-            return build_messages(item)
-        start, end = bounds[index]
-        return chunking.build_chunk_messages(
-            item["kind"], item["date"], item.get("owner", ""), item["input"][start:end], index + 1, len(bounds), quotes
-        )
+            system, *rest = build_messages(item)
+        else:
+            start, end = bounds[index]
+            system, *rest = chunking.build_chunk_messages(
+                item["kind"],
+                item["date"],
+                item.get("owner", ""),
+                item["input"][start:end],
+                index + 1,
+                len(bounds),
+                quotes,
+            )
+        return [system, *self.shots, *rest]
 
     def merge(self, item: dict, bounds: list[tuple[int, int]], parts: list[dict]) -> dict:
         chunks = [item["input"][s:e] for s, e in bounds[: len(parts)]]

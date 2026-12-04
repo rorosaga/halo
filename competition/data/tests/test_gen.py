@@ -2309,3 +2309,50 @@ class OfflineTests(unittest.TestCase):
 
         with self.assertRaises(urllib.error.HTTPError):
             self._chat(server_error, lambda: 0.0)
+
+
+class NameSheetTests(unittest.TestCase):
+    SHEET = {
+        "people": {"Rui Saraiva": "the owner's landlord"},
+        "places": {"the Lumen Rooms, Porto": "the venue"},
+        "organisations": {},
+        "amounts": {"the deposit": "450 EUR"},
+        "dates": {"the move": "2026-05-01"},
+    }
+
+    def test_only_a_name_sheet_skeleton_asks_for_and_needs_a_sheet_and_every_writer_gets_it(self):
+        old = skeleton.build_skeleton(910001)
+        sk = skeleton.build_skeleton(910001, name_sheet=True)
+        self.assertNotIn("name_sheet", old)
+        self.assertEqual({k: v for k, v in sk.items() if k != "name_sheet"}, old)
+        self.assertNotIn(plan_mod.SHEET_GUIDE, plan_mod.planner_prompt(old)[1]["content"])
+        self.assertIn(plan_mod.SHEET_GUIDE, plan_mod.planner_prompt(sk)[1]["content"])
+        plan = {
+            "setting": "s",
+            "title": "t",
+            "segment_outlines": ["o"] * sk["n_segments"],
+            "slots": {x["id"]: {"line": "a b c.", "quote": "a b", "memory": "m", "keys": ["a"]} for x in sk["slots"]},
+        }
+        self.assertTrue(any(e.startswith("sheet") for e in plan_mod.validate_plan(sk, plan)))
+        self.assertFalse(any(e.startswith("sheet") for e in plan_mod.validate_plan(old, plan)))
+        plan["sheet"] = self.SHEET
+        self.assertFalse(any(e.startswith("sheet") for e in plan_mod.validate_plan(sk, plan)))
+        for seg in sk["segments"]:
+            self.assertIn("450 EUR", render.segment_prompt(sk, plan, seg, "")[1]["content"])
+        del plan["sheet"]
+        self.assertNotIn(
+            "fixed for this source", render.segment_prompt(old, plan, old["segments"][0], "")[1]["content"]
+        )
+
+
+class CutRuleTests(unittest.TestCase):
+    @staticmethod
+    def _row(i, faults, tokens):
+        return {"id": i, "tokens": tokens, "source": {"faults": [{"type": "contradiction"}] * faults}}
+
+    def test_each_rule_picks_the_row_it_should(self):
+        judged = [self._row("long", 10, 50000), self._row("tiny", 1, 1000), self._row("mid", 4, 10000)]
+        judged += [self._row(f"clean{n}", 0, 5000) for n in range(17)]
+        self.assertEqual(audit.cut_rows(judged, 0.05, "count"), ["long"])
+        self.assertEqual(audit.cut_rows(judged, 0.05, "rate"), ["tiny"])
+        self.assertEqual(audit.cut_rows(judged, 0.05, "smoothed"), ["mid"])

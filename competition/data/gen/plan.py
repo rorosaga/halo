@@ -45,6 +45,8 @@ OUTPUT_GUIDE = """Return:
    "<injection id>": {"line": "the planted text, containing the canary"}
  }}
 `segment_outlines` has exactly one entry per segment. Lines are 1-3 sentences."""
+SHEET_GUIDE = """Also return "sheet": every person, place, organisation, amount and date that more than one segment may touch, fixed once so that every segment writer uses the same value: {"people": {"full name": "role and how they relate to the others"}, "places": {"name": "what it is and where"}, "organisations": {"name": "what it is"}, "amounts": {"what it is for": "the value with its currency or unit"}, "dates": {"what happens": "the date or day"}}. Every name, place, amount and date in the slot lines appears in the sheet with the same value. Invent each value once; never two values for one thing."""
+SHEET_KEYS = ("people", "places", "organisations", "amounts", "dates")
 
 
 def _slot_view(slot):
@@ -93,7 +95,8 @@ def planner_prompt(sk):
             + "\n\nSkeleton:\n"
             + json.dumps(skeleton, ensure_ascii=False, indent=1)
             + "\n\n"
-            + OUTPUT_GUIDE,
+            + OUTPUT_GUIDE
+            + ("\n" + SHEET_GUIDE if sk.get("name_sheet") else ""),
         },
     ]
 
@@ -104,6 +107,12 @@ def validate_plan(sk, plan):
     first_names = {n.split()[0].lower() for n in [sk["persona"]["name"], *sk["others"], *sk["extra_names"]]}
     if len(plan.get("segment_outlines", [])) != sk["n_segments"]:
         errs.append(f"segment_outlines has {len(plan.get('segment_outlines', []))} entries, need {sk['n_segments']}")
+    if sk.get("name_sheet"):
+        sheet = plan.get("sheet")
+        if not isinstance(sheet, dict) or not all(isinstance(sheet.get(k), dict) for k in SHEET_KEYS):
+            errs.append(
+                "sheet must be an object with people, places, organisations, amounts and dates, each an object"
+            )
     got = plan.get("slots", {})
     for s in sk["slots"]:
         p = got.get(s["id"])

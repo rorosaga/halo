@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from memeval.chunked import ask_chunked, part_bounds
+from memeval.chunked import MemoryReader, ask_chunked, part_bounds
 from memeval.client import ChatClient
 from memeval.items import load_items
 from memeval.judge import JUDGE_PROMPT_SHA, answer_texts, judge_match, judge_supported, with_due
@@ -155,11 +155,7 @@ def generate_replies(
         done[key] = row
 
     if chunked:
-        if few_shot:
-            raise ValueError(
-                "chunked mode takes no few-shot examples: pass --mode whole (MEMEVAL_MODE=whole for run.sh)"
-            )
-        for key, reply in ask_chunked(todo, ask, reader).items():
+        for key, reply in ask_chunked(todo, ask, reader or MemoryReader(few_shot)).items():
             record(key, reply)
     else:
         for key, reply in ask([(it["id"], messages(it)) for it in todo]):
@@ -288,29 +284,35 @@ def run(args) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     budget = Budget(args.price_in, args.price_out, args.max_usd)
     extra = json.loads(args.extra_body) if args.extra_body else None
-    few_shot = load_items(args.few_shot) if args.few_shot else None
+    few_shot = load_items(args.few_shot, chunks=True) if args.few_shot else None
     if few_shot and {e["id"] for e in few_shot} & {it["id"] for it in items}:
         raise SystemExit("--few-shot examples overlap the scored items")
 
-    per_seed, usage, rows_by_seed = {}, {}, []
+    per_seed, usage, rows_by_seed, unanswered = {}, {}, [], {}
     for seed in args.seeds:
-        replies = generate_replies(
-            items,
-            client,
-            seed,
-            out_dir / f"replies_seed{seed}.jsonl",
-            temperature=args.temperature,
-            top_p=args.top_p,
-            max_tokens=args.max_tokens,
-            json_mode=args.json_mode,
-            concurrency=args.concurrency,
-            budget=budget,
-            extra_body=extra,
-            few_shot=few_shot,
-            chunked=args.mode == "chunked",
-            reader=reader,
-            stored=args.mode == "stored",
-        )
+        # a reply that failed (a refused connection, a server error) is asked once more; one still failed scores 0
+        # and is counted in the report, and the run then exits non-zero
+        for _ in range(2):
+            replies = generate_replies(
+                items,
+                client,
+                seed,
+                out_dir / f"replies_seed{seed}.jsonl",
+                temperature=args.temperature,
+                top_p=args.top_p,
+                max_tokens=args.max_tokens,
+                json_mode=args.json_mode,
+                concurrency=args.concurrency,
+                budget=budget,
+                extra_body=extra,
+                few_shot=few_shot,
+                chunked=args.mode == "chunked",
+                reader=reader,
+                stored=args.mode == "stored",
+            )
+            unanswered[seed] = sum(1 for r in replies if r.get("error"))
+            if not unanswered[seed]:
+                break
         rows = score_replies(items, replies, exact_quotes=args.exact_quotes, judge=judge, concurrency=args.concurrency)
         (out_dir / f"scores_seed{seed}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
         rows_by_seed.append(rows)
@@ -348,7 +350,13 @@ def run(args) -> dict:
         "bootstrap": bootstrap_intervals(rows_by_seed),
         "per_seed": per_seed,
         "usage": usage,
+        "unanswered": unanswered,
         "budget_exhausted": budget.exhausted,
     }
     (out_dir / "report.json").write_text(json.dumps(report, indent=2))
+    if failed := {seed: n for seed, n in unanswered.items() if n}:
+        raise SystemExit(
+            f"replies that failed twice, per seed {failed}, score 0 in this report: run the same command again to "
+            "ask only those"
+        )
     return report

@@ -252,7 +252,7 @@
     The invented venue "the Lochview Rooms, Glasgow" came from an example in the generator's instructions and was
     copied into many rows; a reading of 100 sampled training rows found it on 4 December, so training rows carry
     other invented names in its place, and the owner's own city where Glasgow came only with it, while the frozen
-    held-out split keeps it and stays the split every model here was scored on.
+    held-out split keeps it and stays the split every model here was scored on. <span id="venue-frame"></span>
   </p>
   <h3>How good are the labels</h3>
   <ul>
@@ -310,6 +310,11 @@
   <p id="audit-reread"></p>
   <div class="table-wrap"><table id="audit-table"></table></div>
   <p class="caption" id="audit-caption"></p>
+  <h3>Reading 100 training rows, twice</h3>
+  <p id="rows-reading-text"><span class="pending">Pending: the second reading.</span></p>
+  <div class="table-wrap"><table id="rows-reading-table"></table></div>
+  <div class="table-wrap"><table id="rows-reading-code"></table></div>
+  <p class="caption" id="rows-reading-caption"></p>
 </section>
 
 <section id="eval">
@@ -405,6 +410,7 @@
   <div class="table-wrap"><table id="heldout-source"></table></div>
   <div class="table-wrap"><table id="heldout-tag"></table></div>
   <p class="caption" id="heldout-caption"></p>
+  <p id="fewshot-text" hidden></p>
   <p id="hosted-note"></p>
   <p id="pilot-note"></p>
   <p id="why-base"></p>
@@ -550,6 +556,21 @@
   <p id="ablation-text"><span class="pending">Pending: run B's held-out and tool runs.</span></p>
   <div class="table-wrap"><table id="ablation-table"></table></div>
   <p class="caption" id="ablation-caption"></p>
+
+  <h3>Two more tries beside Tuned: DPO and run A2</h3>
+  <p>
+    Starting from the model shown as Tuned, one epoch of DPO trained on pairs of its own sampled replies, a better
+    one chosen over a worse one by the eval's score, with tool-call pairs from the replay rows beside them.
+  </p>
+  <p id="dpo-text"><span class="pending">Pending: the DPO model's eval.</span></p>
+  <div class="table-wrap"><table id="dpo-table"></table></div>
+  <p class="caption" id="dpo-caption"></p>
+  <p id="dpo-extra-text" hidden></p>
+  <div class="table-wrap"><table id="dpo-extra-table"></table></div>
+  <p class="caption" id="dpo-extra-caption"></p>
+  <p id="dpo2-text" hidden></p>
+  <p id="dpo3-text" hidden></p>
+  <p id="a2-text" hidden></p>
 </section>
 
 <section id="try">
@@ -702,6 +723,7 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
     <li>Hosted models are not deterministic at temperature 0, so hosted numbers vary between runs; base and tuned are
       compared on the same server.</li>
     <li id="limit-undated" hidden></li>
+    <li id="limit-names" hidden></li>
     <li>English only so far.</li>
   </ul>
 </section>
@@ -709,8 +731,8 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
 <section id="platforms">
   <h2>Platforms used</h2>
   <div class="table-wrap"><table id="platforms-table"></table></div>
-  <p class="caption" id="platforms-caption">OpenRouter amounts for the eval are the cost OpenRouter recorded on each reply; data generation
-    amounts are recorded tokens times list price, before the 21 percent VAT Nebius adds. Neither is read from an
+  <p class="caption" id="platforms-caption">OpenRouter amounts for the eval are the cost OpenRouter recorded on each reply. Data generation
+    amounts are recorded tokens times list price.<span id="generation-tax"></span> Neither is read from an
     invoice.</p>
 </section>
 

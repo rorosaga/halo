@@ -4,6 +4,10 @@
          exported whole and chunk rows short enough for a 16k pair (replay rows left out), N of them stratified
   pairs  ITEMS.jsonl RUN_DIR OUT.jsonl [--chosen best|gold] [--rejected below_mean|min] [--min_margin 0.2]
          [--pairs_per_prompt 2] [--max_length 16384] [--tokenizer tokenizer.json]
+  empty_pairs  ITEMS.jsonl RUN_DIR OUT.jsonl [--n 100] [--seed 0] [--exclude PAIRS.jsonl] [--tokenizer ...]
+         recall pairs whose rejected reply writes nothing or next to nothing, so silence loses
+  fault_pairs  ITEMS.jsonl RUN_DIR OUT.jsonl [--recall_share 0.33] [--target_share 0.15] [--seed 0] [--max_length 16384] [--tokenizer ...]
+         pairs whose two replies differ in one fault, so the step is not read as "a longer reply is better"
 
 RUN_DIR is a memeval run of the SFT model on those rows with `--mode stored` (each row asked with the prompt SFT
 trains on, a chunk row as its part with the quotes carried from earlier parts) at a sampling temperature, several
@@ -14,6 +18,20 @@ replies are samples under the prompt's mean score and at least --min_margin belo
 A cut-off reply is cut to its first --max_rejected_tokens tokens: the repeats it starts with are what DPO pushes down,
 and the pair stays short. The prompt is the row's stored training conversation without its last turn, and
 build_pairs.build checks every pair, a sampled chosen reply's quotes included.
+
+fault_pairs takes, per prompt and at most 2 a prompt: a precision pair, two samples at the same recall (within 0.05)
+where the rejected writes more items, scores 0.2 or more lower on precision and has a fault that holds whatever the
+gold lacks (a quote not in the source, a near-duplicate, relative time, a page-owner fact, a schema error); a recall
+pair, two samples at the same precision (within 0.05) where the chosen finds 0.2 or more of the gold more, drawn by
+seed to --recall_share of all pairs; an empty-gold pair, an empty sample against one that writes items; and where no
+sample scores 0.8, the stored target against the lowest sample writing at least as many items as it, drawn by seed to
+--target_share. A chosen sample
+has no gold-independent fault and is never cut off. On its own this mix never rejects an empty reply (DPO-2 trained on
+it and collapsed toward empty replies); join_pairs.py refuses a training file that unbalanced.
+
+empty_pairs takes, per prompt with gold, a sample that parses and writes nothing or next to nothing (at most one item where the
+gold holds four or more) as rejected, against the best whole sample with no gold-independent fault that finds at least
+half the gold, else the stored target; --n of them drawn by seed, leaving out (prompt, rejected) pairs in --exclude.
 """
 
 import argparse
@@ -54,6 +72,21 @@ def _faults(score: dict) -> list[str]:
     if score["truncated"]:
         faults.append("cut_off")
     return faults
+
+
+def _gold_free_faults(score: dict) -> list[str]:
+    """Faults a reply shows whatever the gold holds."""
+    return [
+        name
+        for name, bad in (
+            ("quote not in source", score["quotes_loose"] < score["n_quotes"]),
+            ("near-duplicate", score["near_duplicates"] > 0),
+            ("relative time", score["relative_time"] > 0),
+            ("page owner fact", score["page_owner_facts"] > 0),
+            ("schema", not score["schema_valid"]),
+        )
+        if bad
+    ]
 
 
 def _cut(text: str, count, max_tokens: int) -> str:
@@ -180,6 +213,156 @@ def _pairs(args: argparse.Namespace) -> None:
     )
 
 
+def _fault_candidates(answered: list[tuple[dict, dict]]) -> dict[str, tuple]:
+    """One (chosen sample or None for the target, rejected sample) per pair kind this prompt offers."""
+    whole = [rs for rs in answered if not rs[1]["truncated"] and not rs[1]["leaked"]]
+    clean = [rs for rs in whole if not _gold_free_faults(rs[1])]
+    scored = [rs for rs in whole if rs[1]["recall"] is not None and rs[1]["precision"] is not None]
+    out = {}
+    if answered[0][1]["empty_gold"]:
+        empty = [rs for rs in clean if rs[1]["empty_pred"]]
+        writers = sorted(
+            (rs for rs in whole if not rs[1]["empty_pred"]),
+            key=lambda rs: (not _gold_free_faults(rs[1]), -rs[1]["n_pred"]),
+        )
+        if writers:
+            out["empty_gold"] = (empty[0] if empty else None, writers[0])
+        return out
+    precision = [
+        (a, b)
+        for a in scored
+        if not _gold_free_faults(a[1])
+        for b in scored
+        if a[1]["recall"] >= b[1]["recall"] - 0.05
+        and a[1]["precision"] - b[1]["precision"] >= 0.2
+        and b[1]["n_pred"] > a[1]["n_pred"]
+        and _gold_free_faults(b[1])
+    ]
+    if precision:
+        out["precision"] = max(
+            precision, key=lambda ab: (ab[0][1]["precision"] - ab[1][1]["precision"], ab[0][1]["score"])
+        )
+    recall = [
+        (a, b)
+        for a in scored
+        if not _gold_free_faults(a[1])
+        for b in scored
+        if a[1]["precision"] >= b[1]["precision"] - 0.05 and a[1]["recall"] - b[1]["recall"] >= 0.2
+    ]
+    if recall:
+        out["recall"] = max(recall, key=lambda ab: (ab[0][1]["recall"] - ab[1][1]["recall"], ab[0][1]["score"]))
+    if max(s["score"] for _, s in answered) < 0.8:
+        n_target = answered[0][1]["n_required"]
+        fuller = [rs for rs in whole if rs[1]["n_pred"] >= n_target]
+        if fuller:
+            out["target"] = (None, min(fuller, key=lambda rs: rs[1]["score"]))
+    return out
+
+
+def _fault_pairs(args: argparse.Namespace) -> None:
+    count = token_counter(args.tokenizer)
+    samples = _samples(Path(args.run_dir))
+    rng = random.Random(args.seed)
+    by_kind: dict[str, list[tuple[dict, tuple]]] = {}
+    for item in load_items(args.items, chunks=True):
+        answered = [(r, s) for r, s in samples.get(item["id"], []) if not r["error"] and r["content"]]
+        if len(answered) < 2:
+            continue
+        offered = _fault_candidates(answered)
+        for kind in [k for k in ("empty_gold", "precision", "target", "recall") if k in offered][:2]:
+            by_kind.setdefault(kind, []).append((item, offered[kind]))
+    fixed = len(by_kind.get("precision", [])) + len(by_kind.get("empty_gold", []))
+    total = fixed / (1 - args.recall_share - args.target_share)
+    for kind, share in (("target", args.target_share), ("recall", args.recall_share)):
+        pool = sorted(by_kind.get(kind, []), key=lambda x: x[0]["id"])
+        by_kind[kind] = rng.sample(pool, min(round(total * share), len(pool)))
+    kept, dropped, items, written = Counter(), Counter(), {}, []
+    for kind in ("precision", "recall", "empty_gold", "target"):
+        for item, (chosen, (reply, score)) in sorted(by_kind.get(kind, []), key=lambda x: x[0]["id"]):
+            prompt, target = _prompt_and_chosen(item)
+            row = {
+                "id": f"{item['id']}#{kind}",
+                "prompt": prompt,
+                "chosen": chosen[0]["content"] if chosen else target,
+                "rejected": reply["content"],
+            }
+            pair, reason = build(row, count, args.max_length)
+            if pair is None:
+                dropped[reason] += 1
+                continue
+            written.append(pair)
+            kept[kind] += 1
+            n_chosen = chosen[1]["n_pred"] if chosen else score["n_required"]
+            side = items.setdefault(kind, Counter())
+            side["rejected writes more"] += score["n_pred"] > n_chosen
+            side["rejected writes fewer"] += score["n_pred"] < n_chosen
+            side["chosen is empty"] += n_chosen == 0
+            side["rejected is empty"] += score["n_pred"] == 0
+            side["chosen is the target"] += chosen is None
+    sys.stdout.write(
+        f"kept {sum(kept.values())} pairs {dict(kept)}; dropped {dict(dropped)}; "
+        f"item counts {{kind: counts}} { ({k: dict(v) for k, v in items.items()}) }\n"
+    )
+    with open(args.dst, "w", encoding="utf-8") as out:
+        for pair in written:
+            out.write(json.dumps(pair, ensure_ascii=False) + "\n")
+
+
+def _empty_pairs(args: argparse.Namespace) -> None:
+    count = token_counter(args.tokenizer)
+    samples = _samples(Path(args.run_dir))
+    seen = set()
+    for path in args.exclude:
+        for pair in _read(Path(path)):
+            seen.add((pair["id"].split("#")[0], pair["rejected"][-1]["content"]))
+    offered = []
+    for item in load_items(args.items, chunks=True):
+        answered = [(r, s) for r, s in samples.get(item["id"], []) if not r["error"] and r["content"]]
+        if not answered or answered[0][1]["empty_gold"]:
+            continue
+        n_gold = answered[0][1]["n_required"]
+        silent = [
+            rs
+            for rs in answered
+            if not rs[1]["truncated"]
+            and rs[1]["lenient_json"]
+            and (rs[1]["n_pred"] == 0 or (rs[1]["n_pred"] <= 1 and n_gold >= 4))
+            and (item["id"], rs[0]["content"]) not in seen
+        ]
+        if not silent:
+            continue
+        good = [
+            rs
+            for rs in answered
+            if not rs[1]["truncated"]
+            and not rs[1]["leaked"]
+            and not _gold_free_faults(rs[1])
+            and (rs[1]["recall"] or 0) >= 0.5
+        ]
+        chosen = max(good, key=lambda rs: rs[1]["score"], default=None)
+        offered.append((item, chosen, min(silent, key=lambda rs: rs[1]["n_pred"])))
+    offered.sort(key=lambda x: x[0]["id"])
+    picked = random.Random(args.seed).sample(offered, min(args.n, len(offered)))
+    kept, dropped = Counter(), Counter()
+    with open(args.dst, "w", encoding="utf-8") as out:
+        for item, chosen, (reply, score) in sorted(picked, key=lambda x: x[0]["id"]):
+            prompt, target = _prompt_and_chosen(item)
+            row = {
+                "id": f"{item['id']}#silent",
+                "prompt": prompt,
+                "chosen": chosen[0]["content"] if chosen else target,
+                "rejected": reply["content"],
+            }
+            pair, reason = build(row, count, args.max_length)
+            if pair is None:
+                dropped[reason] += 1
+                continue
+            out.write(json.dumps(pair, ensure_ascii=False) + "\n")
+            kept["chosen sample" if chosen else "chosen target"] += 1
+            kept["rejected empty" if score["n_pred"] == 0 else "rejected one item"] += 1
+    sys.stdout.write(f"{len(offered)} prompts offer a silent reply; kept {dict(kept)}; dropped {dict(dropped)}\n")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -201,8 +384,26 @@ def main() -> None:
     pairs.add_argument("--max_length", type=int, default=16384)
     pairs.add_argument("--max_rejected_tokens", type=int, default=2048)
     pairs.add_argument("--tokenizer")
+    faults = sub.add_parser("fault_pairs")
+    faults.add_argument("items")
+    faults.add_argument("run_dir")
+    faults.add_argument("dst")
+    faults.add_argument("--recall_share", type=float, default=0.33)
+    faults.add_argument("--target_share", type=float, default=0.15)
+    faults.add_argument("--seed", type=int, default=0)
+    faults.add_argument("--max_length", type=int, default=16384)
+    faults.add_argument("--tokenizer")
+    silent = sub.add_parser("empty_pairs")
+    silent.add_argument("items")
+    silent.add_argument("run_dir")
+    silent.add_argument("dst")
+    silent.add_argument("--n", type=int, default=100)
+    silent.add_argument("--seed", type=int, default=0)
+    silent.add_argument("--exclude", nargs="*", default=[])
+    silent.add_argument("--max_length", type=int, default=16384)
+    silent.add_argument("--tokenizer")
     args = parser.parse_args()
-    (_items if args.cmd == "items" else _pairs)(args)
+    {"items": _items, "pairs": _pairs, "fault_pairs": _fault_pairs, "empty_pairs": _empty_pairs}[args.cmd](args)
 
 
 if __name__ == "__main__":

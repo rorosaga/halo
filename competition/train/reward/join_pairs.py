@@ -6,11 +6,18 @@ Every pair gets a tools field (null where it has none) and every reply message t
 (content "" beside a call, tool_calls null without one): with mixed keys the loader types the reply columns as Json,
 and the template step's strings are then split into characters. The rows are shuffled by seed, so the loader's
 first block holds every shape; the chat template renders each reply as before.
+
+The file is refused, unwritten, when over the memory pairs (those with no tools) an empty reply is chosen more often
+than rejected, or the rejected reply writes more items than the chosen in over 60 percent of the pairs that differ in
+item count or under 40: DPO-2 on run A epoch 3 trained on a file with empty chosen 67 times and rejected 0, and it
+collapsed toward empty replies.
 """
 
 import argparse
 import json
 import random
+import sys
+from collections import Counter
 
 
 def uniform(pair: dict) -> dict:
@@ -22,6 +29,48 @@ def uniform(pair: dict) -> dict:
             for m in pair[side]
         ]
     return out
+
+
+def _n_items(reply: list[dict]) -> int | None:
+    """Facts plus notes in a memory reply, None when its content is not a JSON object."""
+    try:
+        memory = json.loads(reply[0]["content"])
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(memory, dict):
+        return None
+    return len(memory.get("facts") or []) + len(memory.get("notes") or [])
+
+
+def balance(pairs: list[dict]) -> Counter:
+    """Empty replies by side and the item-count lean over the memory pairs."""
+    out = Counter()
+    for pair in pairs:
+        if pair.get("tools"):
+            continue
+        chosen, rejected = _n_items(pair["chosen"]), _n_items(pair["rejected"])
+        out["memory pairs"] += 1
+        out["chosen empty"] += chosen == 0
+        out["rejected empty"] += rejected == 0
+        if chosen is not None and rejected is not None:
+            out["rejected writes more"] += rejected > chosen
+            out["rejected writes fewer"] += rejected < chosen
+    return out
+
+
+def verify_balance(counts: Counter) -> None:
+    """Raise when writing nothing never loses, or the pairs teach a length rather than a fault."""
+    if counts["chosen empty"] > counts["rejected empty"]:
+        raise SystemExit(
+            f"refused: an empty reply is chosen {counts['chosen empty']} times and rejected {counts['rejected empty']}, "
+            "so writing nothing never loses: add pairs whose rejected reply is empty on a prompt with gold"
+        )
+    more, fewer = counts["rejected writes more"], counts["rejected writes fewer"]
+    if more + fewer and not 0.4 <= more / (more + fewer) <= 0.6:
+        raise SystemExit(
+            f"refused: the rejected reply writes more items in {more} pairs and fewer in {fewer}, outside 60 to 40, "
+            "so the step learns a length rather than a fault: rebalance the pair kinds"
+        )
 
 
 def main() -> None:
@@ -37,6 +86,9 @@ def main() -> None:
     ids = [p["id"] for p in pairs]
     if len(set(ids)) != len(ids):
         raise SystemExit("two pairs share an id: join each pair file once")
+    counts = balance(pairs)
+    sys.stdout.write(f"{len(pairs)} pairs; memory pairs {dict(counts)}\n")
+    verify_balance(counts)
     pairs.sort(key=lambda p: p["id"])
     random.Random(args.seed).shuffle(pairs)
     with open(args.dst, "w", encoding="utf-8") as out:

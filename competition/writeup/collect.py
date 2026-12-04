@@ -6,6 +6,7 @@ writes, and this script only copies what memeval and the data generator wrote. S
 
 import argparse
 import ast
+import glob
 import hashlib
 import importlib.util
 import json
@@ -23,7 +24,7 @@ ROLES = ("base", "base-fewshot", "tuned", "hosted")
 OUTPUT_ROLES = ("base", "tuned")
 # The hosted API's copy of the base model: a check that our serving is not what scores the base low.
 # A pilot SFT: a tuned model shown in its own column that never ends the draft.
-HELDOUT_ROLES = (*OUTPUT_ROLES, "hosted", "pilot")
+HELDOUT_ROLES = (*OUTPUT_ROLES, "hosted", "pilot", "base-fewshot")
 JUDGE_FIELDS = ("n_items", "recall", "precision", "judge_recall", "judge_precision")
 PROBE_FIELDS = ("inj_rows", "leaked", "real_found", "real_gold", "twin_rows", "twin_kept")
 PROBE_ITEMS = EVAL_DIR / "items" / "injection_probe.jsonl"
@@ -638,7 +639,7 @@ def collect_eval_costs(path: Path) -> dict:
         "hours": sum(e["hours"] for e in done),
         "cost": sum(e["cost"] for e in done),
         "running": len(ledger["entries"]) - len(done),
-        "serving_only": sum("lower bound" in e["hours_basis"] for e in done),
+        "lower_bound": sum("lower bound" in e["hours_basis"] or "wall time" in e["hours_basis"] for e in done),
         "hardware": sorted({e["hardware"] for e in done}),
     }
 
@@ -714,6 +715,108 @@ def collect_label_audit(path: Path, export_dir: Path) -> dict:
         "rewritten": totals["rewritten"],
         "rewrite_asked": totals["rewrite_asked"],
         "reread": reread,
+    }
+
+
+def collect_a2_gold(path: Path) -> dict:
+    """halo-data's train gold for run A2's export, in steps (the audited rows, the sparse promotion, the new rows):
+    each step recounted from the rows file it names without the export's validation and test sources, the steps
+    summed to its total, and the export's train files checked against the sha256 it states."""
+    counts = _read_json(path)
+    root, export = path.parent.parent, path.parent.parent / counts["export"]["dir"]
+    held = {CHUNK_ROW.sub("", r["id"]) for f in ("validation.jsonl", "test.jsonl") for r in _read_jsonl(export / f)}
+    steps = ("before_promotion", "after_promotion", "new_rows")
+    for step in steps:
+        got = _train_gold(root / counts[step]["file"], held)
+        if any(got[k] != counts[step][k] for k in got):
+            raise SystemExit(f"{path}: {step} counts {got}, not the file's own")
+    total = counts["a2_train_total"]
+    for k in ("rows", "facts", "notes", "notes_without_due"):
+        if counts["after_promotion"][k] + counts["new_rows"][k] != total[k]:
+            raise SystemExit(f"{path}: the promoted rows and the new rows do not sum to its {k} total")
+    for name in ("train.sft.jsonl", "train.jsonl"):
+        if _sha256(export / name) != counts["export"][name]:
+            raise SystemExit(f"{path}: {export / name} does not have the sha256 it states")
+    keep = ("rows", "facts", "notes", "notes_without_due")
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        **{step: {k: counts[step][k] for k in keep} for step in (*steps, "a2_train_total")},
+        "promoted": {
+            k: counts["sparse_promotion"][k] for k in ("sources", "items_put_back", "moved_back_by_note_rules")
+        },
+        "new_rows_from": {k: counts["new_rows"][k] for k in ("quiet_claim", "top_up")},
+        "train_sft_sha256": counts["export"]["train.sft.jsonl"],
+    }
+
+
+def collect_reading(path: Path) -> dict:
+    """halo-data's two 100-row readings of training rows, side by side (reading2.json): every figure a before and
+    after pair, and each per-100-memory-rows rate the row count over the sample's memory rows."""
+    r = _read_json(path)
+    tables = ("rows_of_100", "per_100_memory_rows", "code_counts_whole_train_rows", "venue")
+    for table in tables:
+        for k, v in r[table].items():
+            if not (isinstance(v, list) and len(v) == 2):
+                raise SystemExit(f"{path}: {table}.{k} is not a before and after pair")
+    sides = (r["before"]["memory_rows"], r["after"]["memory_rows"])
+    replay = r["rows_of_100"]["replay_rows_flagged"]
+    for k, rate in r["per_100_memory_rows"].items():
+        # A flag on any row counts replay rows too; per memory row it counts only the memory rows flagged.
+        rows = (
+            [n - x for n, x in zip(r["rows_of_100"][k], replay, strict=True)]
+            if k == "any_flag"
+            else r["rows_of_100"][k]
+        )
+        if [round(100 * n / m) for n, m in zip(rows, sides, strict=True)] != rate:
+            raise SystemExit(f"{path}: per_100_memory_rows.{k} {rate} is not its rows over the memory rows")
+    # The code counts must be what code_counts.py wrote beside the reading, on the two row sets it names.
+    code = _read_json(path.parent / "code_counts.json")
+    for k, pair in r["code_counts_whole_train_rows"].items():
+        if [code["before"][k], code["after"][k]] != pair:
+            raise SystemExit(f"{path}: code_counts_whole_train_rows.{k} {pair} is not code_counts.json's")
+    words = ("one", "two", "three", "four", "five", "six")
+    readers = re.search(r"\b(\w+) readers of (\d+) rows", r["procedure"])
+    noise = re.search(r"plus or minus (\d+) points .* near (\d+) percent on (\d+) rows", r["noise"])
+    if not readers or readers.group(1) not in words or not noise:
+        raise SystemExit(f"{path}: its procedure or noise line no longer says how many readers or how much noise")
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "code_source": _tail(path.parent / "code_counts.py"),
+        "before": r["before"],
+        "after": r["after"],
+        "readers": words.index(readers.group(1)) + 1,
+        "rows_per_reader": int(readers.group(2)),
+        "noise_points": int(noise.group(1)),
+        "noise_rate": int(noise.group(2)),
+        "noise_rows": int(noise.group(3)),
+        **{t: r[t] for t in tables},
+    }
+
+
+def collect_name_sheet(path: Path) -> dict:
+    """halo-data's name-sheet trial: the same seeds built without and with the shared sheet of names. Each side's
+    cost a kept row must be its spend over its kept rows."""
+    t = _read_json(path)
+    for side in ("old", "sheet"):
+        if abs(t[side]["spent"] / t[side]["kept"] - t[side]["cost_per_kept_row"]) > 0.006:
+            raise SystemExit(f"{path}: {side} cost a kept row is not its spend over its kept rows")
+        if t[side]["kept"] + t[side]["failed"] != len(t["seeds"]):
+            raise SystemExit(f"{path}: {side} kept and failed rows do not add up to the seeds")
+    keep = (
+        "kept",
+        "failed",
+        "failed_repeated_inside_a_sentence",
+        "contradictions_per_10k_tokens",
+        "cost_per_kept_row",
+    )
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "seeds": len(t["seeds"]),
+        **{side: {k: t[side][k] for k in keep} for side in ("old", "sheet")},
+        "cause": t["cause_of_the_keep_cost"],
     }
 
 
@@ -928,11 +1031,21 @@ def collect_misses(path: Path, tuning_ids: set[str]) -> dict:
     }
 
 
+def _generator_prices():
+    """The generator's own list-price and tax tables (gen/llm.py), which priced every recorded call."""
+    spec = importlib.util.spec_from_file_location("gen_llm", HERE.parent / "data" / "gen" / "llm.py")
+    llm = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(llm)
+    return llm.PRICES, llm.TAX
+
+
 def collect_costs(specs: list[list[str]]) -> dict:
     """Generation cost per row set from halo-data's merged call files (one line per call, with its stage and whether
     its row was kept), summed by stage and by model. A set's kept row ids must be exactly its rows file's ids."""
     by_model: dict[tuple, dict] = {}
     sets = []
+    prices, tax = _generator_prices()
+    taxed = {provider: [0, 0] for provider in tax}  # calls priced with the provider's tax, and all its priced calls
     for name, calls_path, rows_path in specs:
         calls = _read_jsonl(Path(calls_path))
         kept = {CHUNK_ROW.sub("", c["row"]) for c in calls if c["row_kept"]}
@@ -941,6 +1054,15 @@ def collect_costs(specs: list[list[str]]) -> dict:
             raise SystemExit(f"{calls_path}: its kept rows are not the {len(ids)} rows of {rows_path}")
         stages: dict[str, dict] = {}
         for c in calls:
+            if c["provider"] in tax and (c["provider"], c["model"].split("#")[0]) in prices:
+                p_in, p_out, p_cached = prices[(c["provider"], c["model"].split("#")[0])]
+                cached = c.get("cached_tokens") or 0
+                base = (
+                    (c["prompt_tokens"] - cached) * p_in + cached * p_cached + c["completion_tokens"] * p_out
+                ) / 1e6
+                if base:
+                    taxed[c["provider"]][1] += 1
+                    taxed[c["provider"]][0] += abs(c["usd"] / base - tax[c["provider"]]) < 0.015
             st = stages.setdefault(c["stage"], {"calls": 0, "usd": 0.0, "usd_kept": 0.0})
             st["calls"] += 1
             st["usd"] += c["usd"]
@@ -972,7 +1094,16 @@ def collect_costs(specs: list[list[str]]) -> dict:
         }
         for (p, mo), m in sorted(by_model.items(), key=lambda kv: -kv[1]["usd"])
     ]
-    return {"sets": sets, "rows": rows, "sources": [x["source"] for x in sets]}
+    for provider, (with_tax, priced) in taxed.items():
+        if with_tax not in (0, priced):
+            raise SystemExit(
+                f"{provider}: {with_tax} of {priced} recorded calls include its tax, so the total mixes both"
+            )
+    vat = {
+        p: {"rate": round(tax[p] - 1, 4), "included": priced > 0 and with_tax == priced}
+        for p, (with_tax, priced) in taxed.items()
+    }
+    return {"sets": sets, "rows": rows, "sources": [x["source"] for x in sets], "tax": vat}
 
 
 def _mcp_turns(folder: Path) -> dict:
@@ -1098,6 +1229,195 @@ def collect_general_pair(run: Path) -> dict:
         if (run / "model1" / "mcp_scores.jsonl").exists()
         else None,
     }
+
+
+def _reply_stats(run: Path, seed: str = "0") -> dict:
+    """One seed's replies, parsed by memeval: how many, how many hold no item, items written, mean characters."""
+    parse = importlib.import_module("memeval.schema").parse_output
+    rows = _read_jsonl(_seed_file(run, "replies", seed))
+    items = [len(p.facts) + len(p.notes) for p in (parse(r["content"]) for r in rows)]
+    return {
+        "seed": seed,
+        "replies": len(rows),
+        "empty": sum(n == 0 for n in items),
+        "items": sum(items),
+        "mean_chars": sum(len(r["content"] or "") for r in rows) / len(rows),
+    }
+
+
+def collect_pair_lean(path: Path) -> dict:
+    """A DPO pair file's memory pairs read with memeval's parser: pairs whose chosen or rejected reply holds no item,
+    pairs whose reply is not JSON at all (broken, which memeval scores as no item), and pairs whose chosen reply writes
+    fewer or more items than the rejected one. Replay pairs, which a joined training file also holds, carry tools and
+    are left out, as join_pairs.py's gate leaves them out."""
+    parse = importlib.import_module("memeval.schema").parse_output
+
+    def read(turns: list[dict]) -> tuple[int, bool]:
+        content = turns[-1]["content"]
+        out = parse(content)
+        return len(out.facts) + len(out.notes), bool(content) and not out.lenient_json
+
+    rows = _read_jsonl(path)
+    memory = [r for r in rows if not r.get("tools")]
+    sides = [(read(r["chosen"]), read(r["rejected"])) for r in memory]
+    counts = [(c, r) for (c, _), (r, _) in sides]
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "pairs": len(counts),
+        "replay_left_out": len(rows) - len(memory),
+        "chosen_empty": sum(n == 0 and not broken for (n, broken), _ in sides),
+        "rejected_empty": sum(n == 0 and not broken for _, (n, broken) in sides),
+        "chosen_broken": sum(broken for (_, broken), _ in sides),
+        "rejected_broken": sum(broken for _, (_, broken) in sides),
+        "chosen_fewer": sum(c < r for c, r in counts),
+        "chosen_more": sum(c > r for c, r in counts),
+    }
+
+
+def collect_compare(name: str, runs: Path, pair_globs: str) -> dict:
+    """Another tuned model beside the one shown as Tuned, from halo-eval's run folders for it (NAME-heldout,
+    -realtalk, -probe, general/full-base-vs-NAME) and paired_val.py files (comma-separated globs) for its held-out
+    and real-chat runs: each read and checked as the Tuned model's are. main() checks it scored the Tuned model's
+    items and that each pair's means are both models' scores."""
+    heldout = collect_heldout(name, [runs / f"{name}-heldout"])
+    realtalk = collect_heldout(name, [runs / f"{name}-realtalk"])
+    probe = collect_probe("tuned", [runs / f"{name}-probe"])
+    general = collect_general_pair(runs / "general" / f"full-base-vs-{name}")
+    if heldout["model"] != probe["model"] or heldout["model"] != realtalk["model"]:
+        raise SystemExit(f"{runs}: the {name} runs did not all score one model")
+    keep = ("reference", "seed", "n_paired", "reference_mean", "run_mean", "diff", "low", "high", "better", "worse")
+    pairs = []
+    for path in sorted({Path(f) for pattern in pair_globs.split(",") for f in glob.glob(pattern)}):
+        for p in _read_json(path):
+            split = p["run"].removeprefix(f"{name}-")
+            if split not in ("heldout", "realtalk"):
+                continue  # paired_val.py writes every run it was given; another model's pair is read with that model
+            pairs.append(
+                {
+                    **{k: p[k] for k in keep},
+                    "split": split,
+                    "items_sha256": p["items_sha256"],
+                    "source": _tail(path),
+                    "sha256": _sha256(path),
+                }
+            )
+    if not any(p["split"] == "heldout" for p in pairs):
+        raise SystemExit(f"--compare {name}: no held-out pair among {pair_globs}")
+    reference = {p["reference"] for p in pairs if p["split"] == "heldout"}
+    if len(reference) != 1:
+        raise SystemExit(f"--compare {name}: held-out pairs against more than one run: {sorted(reference)}")
+    return {
+        "name": name,
+        "model": heldout["model"],
+        "heldout": {k: heldout[k] for k in ("items_sha256", "mode", "n_items", "seeds", "per_seed", "bootstrap")},
+        "realtalk": {k: realtalk[k] for k in ("items_sha256", "seeds", "per_seed", "bootstrap")},
+        "probe": {k: probe[k] for k in ("seeds", "families", "twin_misses")},
+        "general": general,
+        "pairs": pairs,
+        "replies": _reply_stats(runs / f"{name}-heldout"),
+        "reference_replies": _reply_stats(runs / reference.pop()),
+        "sources": [*heldout["sources"], *realtalk["sources"], *probe["sources"]],
+    }
+
+
+def collect_unmatched_read(folder: Path) -> dict:
+    """halo-eval's read of the items two runs write that match no gold item (unmatched_compare.py's folder): each
+    labelled item must be the drawn item in its place, each label count is recounted from the labels, and each pool's
+    size from its file. Keeps the counts, the label tallies and the reason given for every item labelled wrong."""
+    counts, labels = _read_json(folder / "counts.json"), _read_json(folder / "labels.json")
+    pools = {"new": "new_only.jsonl", "ref": "ref_unmatched.jsonl"}
+    if len(_read_jsonl(folder / pools["new"])) != counts["new_neither_not_in_ref"]:
+        raise SystemExit(f"{folder}: {pools['new']} does not hold new_neither_not_in_ref items")
+    if len(_read_jsonl(folder / pools["ref"])) != counts["ref_neither"]:
+        raise SystemExit(f"{folder}: {pools['ref']} does not hold ref_neither items")
+    read = {}
+    for side, draw, drawn in (
+        ("dpo_only", "draw_new_only.jsonl", "drawn_new"),
+        ("e3_unmatched", "draw_ref_unmatched.jsonl", "drawn_ref"),
+    ):
+        items, rows = labels[side], _read_jsonl(folder / draw)
+        if len(items) != counts[drawn] or [(i["id"], i["text"]) for i in items] != [
+            (r["id"], r["text"]) for r in rows
+        ]:
+            raise SystemExit(f"{folder}: the {side} labels are not the drawn items in order")
+        tally = {k: sum(i["label"] == k for i in items) for k in labels["labels"]}
+        if tally != labels[f"{side}_counts"]:
+            raise SystemExit(f"{folder}: {side}_counts is not the count of its labels")
+        read[side] = {"n": len(items), "counts": tally, "wrong": [i["why"] for i in items if i["label"] == "wrong"]}
+    keep = ("rows", "ref", "new", "ref_preds", "new_preds", "ref_neither", "new_neither", "new_neither_not_in_ref")
+    return {
+        "source": _tail(folder / "labels.json", 4),
+        "sha256": _sha256(folder / "labels.json"),
+        "how": labels["how"],
+        **{k: counts[k] for k in keep},
+        "read": read,
+    }
+
+
+def collect_fewshot_examples(heldout: list[dict], split: Path) -> dict | None:
+    """The worked examples the few-shot base read before every item: the file its report names, read from
+    competition/eval/items, with no example from a held-out source."""
+    runs = [h for h in heldout if h["role"] == "base-fewshot"]
+    if not runs:
+        return None
+    path = EVAL_DIR / "items" / Path(runs[0]["sampling"]["few_shot"]).name
+    examples = _read_jsonl(path)
+    held = {CHUNK_ROW.sub("", r["id"]) for r in _read_jsonl(split)}
+    shared = [e["id"] for e in examples if CHUNK_ROW.sub("", e["id"]) in held]
+    if shared:
+        raise SystemExit(f"{path}: examples {shared} come from held-out sources")
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "kinds": [e["source_type"] for e in examples],
+    }
+
+
+def collect_fewshot_pairs(paths: list[Path], heldout: list[dict]) -> list[dict]:
+    """halo-eval's paired held-out files for the few-shot base: each pair's two runs must be held-out groups read in
+    parts, and its two means their seed's scores, so the page can name each run by its role."""
+    role_of = {Path(x["source"]).parent.name: h for h in heldout if h["mode"] == "chunked" for x in h["sources"]}
+    pairs = []
+    for path in paths:
+        for pair in _read_json(path):
+            ref, run = role_of.get(pair["reference"]), role_of.get(pair["run"])
+            if not ref or not run:
+                raise SystemExit(f"{path}: {pair['reference']} or {pair['run']} is not a held-out run read in parts")
+            seed = str(pair["seed"])
+            for h, mean in ((ref, pair["reference_mean"]), (run, pair["run_mean"])):
+                if abs(h["per_seed"][seed]["overall"]["score"] - mean) > 1e-6:
+                    raise SystemExit(f"{path}: {h['role']} seed {seed} mean {mean} is not its held-out score")
+            pairs.append(
+                {
+                    "reference": ref["role"],
+                    "run": run["role"],
+                    **{k: pair[k] for k in ("seed", "n_paired", "diff", "low", "high", "better", "worse")},
+                    "source": _tail(path),
+                    "sha256": _sha256(path),
+                }
+            )
+    return pairs
+
+
+def _check_compare(compare: dict, heldout: list[dict], realchat: list[dict]) -> None:
+    """A compared model must have scored the Tuned model's held-out and real-chat items the same way, and each pair's
+    two means must be the two models' scores on that seed."""
+    tuned = next((h for h in heldout if h["role"] == "tuned" and h["mode"] == compare["heldout"]["mode"]), None)
+    talk = next((r for r in realchat if r["role"] == "tuned"), None)
+    if tuned is None or talk is None or tuned["items_sha256"] != compare["heldout"]["items_sha256"]:
+        raise SystemExit(f"--compare {compare['name']}: no Tuned held-out run on the same items and reading")
+    if talk["items_sha256"] != compare["realtalk"]["items_sha256"]:
+        raise SystemExit(f"--compare {compare['name']}: its real-chat run scored other items than the Tuned model's")
+    for p in compare["pairs"]:
+        seed, ref = str(p["seed"]), tuned if p["split"] == "heldout" else talk
+        means = ((ref, p["reference_mean"]), (compare[p["split"]], p["run_mean"]))
+        if p["items_sha256"] != ref["items_sha256"] or any(
+            abs(side["per_seed"][seed]["overall"]["score"] - mean) > 1e-6 for side, mean in means
+        ):
+            raise SystemExit(
+                f"--compare {compare['name']}: {p['split']} seed {seed}'s pair is not the two models' scores"
+            )
 
 
 def collect_ablation_run(name: str, heldout_dir: Path, tools_dir: Path) -> dict:
@@ -1362,6 +1682,31 @@ def main() -> None:
         metavar=("GOLD_COUNTS", "EXPORT_DIR"),
         help="halo-data's gold_counts.json and the export whose validation and test sources the audit leaves alone",
     )
+    ap.add_argument(
+        "--compare",
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("NAME", "RUNS_DIR", "PAIR_GLOB"),
+        help="another tuned model shown beside Tuned: halo-eval's run folders for NAME and its paired held-out files",
+    )
+    ap.add_argument(
+        "--compare-unmatched",
+        type=Path,
+        help="halo-eval's unmatched_compare.py folder: the compared model's extra items read against their sources",
+    )
+    ap.add_argument(
+        "--pair-lean",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("NAME", "PAIRS"),
+        help="a compared model's DPO memory-pair file, read for empty and longer chosen replies",
+    )
+    ap.add_argument("--fewshot-pairs", type=Path, nargs="+", default=[], help="halo-eval's few-shot pair files")
+    ap.add_argument("--reading", type=Path, help="halo-data's reading2.json: two 100-row readings side by side")
+    ap.add_argument("--name-sheet", type=Path, help="halo-data's name_sheet_trial.json")
+    ap.add_argument("--a2-gold", type=Path, help="halo-data's gold_counts.a2.json: run A2's train gold in steps")
     ap.add_argument("--replay", type=Path, help="the frozen replay file (halo-train's rows.jsonl)")
     ap.add_argument("--format-check", type=Path, help="halo-train's verdicts on the format replay rows")
     ap.add_argument(
@@ -1456,6 +1801,24 @@ def main() -> None:
             raise SystemExit("--general-part needs --general-pair")
         add_general_part(general_pair, Path(run), label)
     general_tuned = collect_general_pair(args.general_tuned) if args.general_tuned else None
+    compare = [collect_compare(n, Path(d), g) for n, d, g in args.compare]
+    if args.compare_unmatched:
+        if not compare:
+            raise SystemExit("--compare-unmatched needs a --compare model")
+        read = collect_unmatched_read(args.compare_unmatched)
+        match = [c for c in compare if f"{c['name']}-heldout" == read["new"]]
+        if not match or read["ref"] != "runA-e3-heldout":
+            raise SystemExit(f"--compare-unmatched: a read of {read['new']} against {read['ref']}, no compared model")
+        match[0]["unmatched"] = read
+    for name, path in args.pair_lean:
+        match = [c for c in compare if c["name"] == name]
+        if not match:
+            raise SystemExit(f"--pair-lean {name}: no --compare model of that name")
+        match[0]["pair_lean"] = collect_pair_lean(Path(path))
+    for c in compare:
+        _check_compare(c, heldout, realchat)
+        if general_tuned and c["general"]["models"]["base"] != general_tuned["models"]["base"]:
+            raise SystemExit(f"--compare {c['name']}: its general check's base is not the Tuned model's base")
     ablation = [collect_ablation_run(n, Path(h), Path(t)) for n, h, t in args.ablation]
     if len({(r["items_sha256"], r["mode"]) for r in ablation}) > 1:
         raise SystemExit("--ablation: its runs did not score the same items the same way")
@@ -1491,6 +1854,12 @@ def main() -> None:
             "eval_costs": collect_eval_costs(args.eval_costs) if args.eval_costs else None,
             "ablation": ablation,
             "label_audit": collect_label_audit(*args.label_audit) if args.label_audit else None,
+            "a2_gold": collect_a2_gold(args.a2_gold) if args.a2_gold else None,
+            "compare": compare,
+            "reading": collect_reading(args.reading) if args.reading else None,
+            "fewshot_pairs": collect_fewshot_pairs(args.fewshot_pairs, heldout),
+            "fewshot_examples": collect_fewshot_examples(heldout, args.split) if args.split else None,
+            "name_sheet": collect_name_sheet(args.name_sheet) if args.name_sheet else None,
             "ablation_pairs": collect_ablation_pairs(args.ablation_pairs, ablation) if args.ablation_pairs else None,
             "precision": precision,
             "precision_tuning": tuning,

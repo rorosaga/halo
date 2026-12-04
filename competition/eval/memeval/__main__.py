@@ -61,7 +61,11 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument(
         "--exact-quotes", action="store_true", help="score only predictions quoted verbatim (chunked: always)"
     )
-    r.add_argument("--few-shot", default=None, help="rows whose input and gold reply go in as earlier turns")
+    r.add_argument(
+        "--few-shot",
+        default=None,
+        help="rows (whole or training chunk rows) whose input and gold reply go in as earlier turns, before every part when chunked",
+    )
     r.add_argument("--label", default=None, help="short display name in reports (default: the model's last path part)")
     r.add_argument("--role", default=None, choices=("base", "base-fewshot", "tuned", "hosted"))
     r.add_argument("--served", default=None, help="how the model ran, e.g. 'own GPU, SGLang 0.5.22, H100'")

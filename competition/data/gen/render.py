@@ -254,6 +254,13 @@ def segment_prompt(sk, plan, seg, prev_tail, free=False, fix=""):
         )
     facts = " | ".join(plan["slots"][s["id"]]["memory"] for s in sk["slots"] if s["role"] == "gold_fact") or "(none)"
     loops = " | ".join(plan["slots"][s["id"]]["memory"] for s in sk["slots"] if s["role"] == "gold_note") or "(none)"
+    sheet = (
+        "\nNames, places, organisations, amounts and dates fixed for this source (use each exactly as given whenever it"
+        " comes up; never give one a second value, and invent nothing that would compete with them): "
+        + json.dumps(plan["sheet"], ensure_ascii=False)
+        if plan.get("sheet")
+        else ""
+    )
     speaker_note = (
         ""
         if st == "web_page"
@@ -277,7 +284,7 @@ Segment {i + 1} of {n}, dated {seg["date"]}. What happens: {plan["segment_outlin
 Required lines. Work each into a natural message: it may sit inside a longer turn, as an answer to a question, an aside or a correction, but its words stay exactly as given (same punctuation, casing and spelling). Give each one a reason to be said where it is: the turn before it leads there (someone asks, or the talk reaches that subject), so it never arrives from nowhere; on a page or in a document it sits in a passage on the same subject. Use each exactly once, and never echo or paraphrase it elsewhere:{speaker_note}
 {must}{said_rule}
 {("A reader of the first version found these problems; this time avoid them:" + chr(10) + fix) if fix else ""}
-Facts that hold throughout the source (never contradict, restate or "correct" them; they may simply not come up): {facts}
+Facts that hold throughout the source (never contradict, restate or "correct" them; they may simply not come up): {facts}{sheet}
 Open items that stay open to the very end (nobody answers, fulfils, completes, cancels or reschedules them later in the source; they may simply not come up again): {loops}
 {FILLER_RULE.format(filler_kind=FILLER_KIND[st], extra_names=", ".join(sk["extra_names"]))}
 {ADDED_RULE}

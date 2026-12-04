@@ -11,6 +11,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import chain_gate  # noqa: E402
 from memeval import audit, checks, locomo, native, pools  # noqa: E402
 from memeval import prompt as prompt_module  # noqa: E402
 from memeval.__main__ import _parser as memeval_parser  # noqa: E402
@@ -32,6 +33,7 @@ from memeval.match import (  # noqa: E402
 )
 from memeval.prompt import build_messages  # noqa: E402
 from memeval.runner import Budget, generate_replies, resolve_reply_mode, score_replies  # noqa: E402
+from memeval.runner import run as run_memeval  # noqa: E402
 from memeval.schema import parse_output  # noqa: E402
 from memeval.score import across_seeds, aggregate, bootstrap_intervals, breakdown, score_item  # noqa: E402
 
@@ -532,6 +534,45 @@ class RunnerTests(unittest.TestCase):
             self.assertEqual(len(out.read_text().splitlines()), len(items))
 
 
+class _RefusingFake:
+    """Refuses the first ``refusals`` requests as a server that is not up yet would, then answers empty."""
+
+    model = "fake"
+
+    def __init__(self, refusals):
+        self.refusals, self.calls = refusals, 0
+
+    def complete(self, messages, **params):
+        self.calls += 1
+        if self.calls <= self.refusals:
+            return {"content": None, "usage": {}, "error": "URLError: <urlopen error [Errno 111] Connection refused>"}
+        return {"content": EMPTY_REPLY, "usage": {"prompt_tokens": 1, "completion_tokens": 1}, "error": None}
+
+
+class FailedReplyTests(unittest.TestCase):
+    def _run(self, fake, tmp):
+        argv = ["run", "--items", str(ROOT / "items" / "smoke.jsonl"), "--model", "m", "--out", tmp]
+        args = memeval_parser().parse_args([*argv, "--seeds", "0", "--mode", "whole", "--concurrency", "1"])
+        with mock.patch("memeval.runner.build_client", return_value=fake), mock.patch("sys.stdout"):
+            return run_memeval(args)
+
+    def test_a_refused_reply_is_asked_again_and_the_report_counts_none(self):
+        fake = _RefusingFake(refusals=3)
+        with tempfile.TemporaryDirectory() as tmp:
+            report = self._run(fake, tmp)
+            self.assertEqual(report["unanswered"], {0: 0})
+            self.assertEqual(fake.calls, len(ITEMS) + 3)  # only the three refused items are asked again
+            scores = [json.loads(x) for x in Path(tmp, "scores_seed0.jsonl").read_text().splitlines()]
+            self.assertEqual(len(scores), len(ITEMS))
+
+    def test_replies_that_fail_twice_are_counted_and_the_run_exits_non_zero(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(SystemExit, "failed twice"):
+                self._run(_RefusingFake(refusals=10**6), tmp)
+            report = json.loads(Path(tmp, "report.json").read_text())
+            self.assertEqual(report["unanswered"], {"0": len(ITEMS)})
+
+
 class _ChunkFake:
     """Answers each part with one fact quoting the part's first line, one repeat of it, and one invented quote."""
 
@@ -539,10 +580,12 @@ class _ChunkFake:
 
     def __init__(self):
         self.prompts = []
+        self.calls = []
 
     def complete(self, messages, **params):
         user = messages[-1]["content"]
         self.prompts.append(user)
+        self.calls.append(messages)
         body = user.split(">\n", 1)[1].split("\n</source>", 1)[0]
         line = next(ln for ln in body.splitlines() if ln.strip())[:60]
         facts = [F("Petra Haldane said this.", line), F("Petra Haldane said it again.", line)]
@@ -557,7 +600,7 @@ class ChunkedTests(unittest.TestCase):
         item["input"] = "\n\n".join(paragraphs)
         return item
 
-    def _run(self, items, client):
+    def _run(self, items, client, few_shot=None):
         with tempfile.TemporaryDirectory() as tmp:
             return generate_replies(
                 items,
@@ -571,7 +614,46 @@ class ChunkedTests(unittest.TestCase):
                 concurrency=2,
                 budget=Budget(None, None, None),
                 chunked=True,
+                few_shot=few_shot,
             )
+
+    def test_worked_examples_precede_every_part_and_a_part_example_keeps_its_stored_turns(self):
+        item = self._long_item()
+        whole = ITEMS["smoke-02"]
+        stored_user = '<source type="human_chat" date="2026-01-02" owner="Ana Ruiz" part="2/3">\nhi\n</source>'
+        part = {
+            **ITEMS["smoke-03"],
+            "id": "ex-part",
+            "prompt": [
+                {"role": "system", "content": "s"},
+                {"role": "user", "content": stored_user},
+                {"role": "assistant", "content": '{"facts": [], "notes": []}'},
+            ],
+        }
+        shots = [
+            build_messages(whole)[1],
+            {"role": "assistant", "content": prompt_module.gold_reply(whole)},
+            {"role": "user", "content": stored_user},
+            {"role": "assistant", "content": '{"facts": [], "notes": []}'},
+        ]
+        fake = _ChunkFake()
+        self._run([item], fake, few_shot=[whole, part])
+        self.assertEqual(len(fake.calls), len(part_bounds(item)))
+        for index, messages in enumerate(fake.calls):
+            self.assertEqual(messages[0], build_messages(item)[0])
+            self.assertEqual(messages[1:-1], shots)
+            self.assertIn(f'part="{index + 1}/{len(fake.calls)}"', messages[-1]["content"])
+
+    def test_whole_worked_examples_keep_the_whole_mode_prompt(self):
+        item, ex = ITEMS["smoke-01"], ITEMS["smoke-02"]
+        system, user = build_messages(item)
+        expected = [
+            system,
+            build_messages(ex)[1],
+            {"role": "assistant", "content": prompt_module.gold_reply(ex)},
+            user,
+        ]
+        self.assertEqual(prompt_module.build_few_shot_messages(item, [ex]), expected)
 
     def test_parts_carry_earlier_quotes_and_the_merge_keeps_verbatim_unique_quotes(self):
         item = self._long_item()
@@ -1189,6 +1271,50 @@ class NativeReaderTests(unittest.TestCase):
         self.assertTrue(user["content"].startswith("(none)|["))
         self.assertTrue(user["content"].endswith(f"|{item['date']}|{item['date']}"))
         self.assertIn(json.dumps(item["input"][:20], ensure_ascii=False), user["content"])
+
+
+class ChainGateTests(unittest.TestCase):
+    def _run_dir(self, root, name, scores, sha="abc", sparse=()):
+        run = Path(root, name)
+        run.mkdir()
+        (run / "report.json").write_text(json.dumps({"items_sha256": sha}))
+        rows = [{"id": k, "score": v, "sparse": k in sparse} for k, v in scores.items()]
+        (run / "scores_seed0.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return str(run)
+
+    def test_stops_only_when_the_whole_interval_is_below_zero(self):
+        ref_scores = {f"i{k}": 0.6 + 0.01 * (k % 7) for k in range(60)}
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = self._run_dir(tmp, "ref", ref_scores)
+            worse = self._run_dir(tmp, "worse", {k: v - 0.3 for k, v in ref_scores.items()})
+            # slightly lower on average (31 items down, 29 up) but the interval spans zero: no stop
+            level = self._run_dir(
+                tmp, "level", {k: v + (0.05 if int(k[1:]) % 2 and k != "i1" else -0.05) for k, v in ref_scores.items()}
+            )
+            down = chain_gate.verdict(ref, worse)
+            self.assertTrue(down["stop"])
+            self.assertEqual(down["diff"], -30.0)
+            slight = chain_gate.verdict(ref, level)
+            self.assertLess(slight["diff"], 0)
+            self.assertFalse(slight["stop"])
+
+    def test_a_seed_with_failed_replies_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = self._run_dir(tmp, "ref", {"a": 0.5, "b": 0.5})
+            new = self._run_dir(tmp, "new", {"a": 0.5, "b": 0.0})
+            report = Path(new, "report.json")
+            report.write_text(json.dumps({**json.loads(report.read_text()), "unanswered": {"0": 1}}))
+            with self.assertRaisesRegex(ValueError, "failed replies"):
+                chain_gate.verdict(ref, new)
+
+    def test_sparse_items_are_left_out_and_other_items_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ref = self._run_dir(tmp, "ref", {"a": 0.5, "b": 0.5, "s": 0.0}, sparse={"s"})
+            new = self._run_dir(tmp, "new", {"a": 0.5, "b": 0.5, "s": 1.0}, sparse={"s"})
+            self.assertEqual(chain_gate.verdict(ref, new)["n"], 2)
+            other = self._run_dir(tmp, "other", {"a": 0.5}, sha="def")
+            with self.assertRaises(ValueError):
+                chain_gate.verdict(ref, other)
 
 
 class PromptTests(unittest.TestCase):

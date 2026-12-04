@@ -525,6 +525,7 @@ def build_item(
             "title": plan.get("title"),
             "source_author": source_author(sk, plan.get("title") or ""),
             "setting": plan.get("setting"),
+            **({"sheet": plan["sheet"]} if plan.get("sheet") else {}),
             "empty": not (gold["facts"] or gold["notes"]),
             "planned_empty": sk["empty"],
             **({"bucket_forced": bucket} if bucket else {}),
@@ -613,6 +614,9 @@ def main():
         action="store_true",
         help="spread gold slots evenly over the segments instead of pinning the ends",
     )
+    ap.add_argument(
+        "--name-sheet", action="store_true", help="the planner fixes shared names, places, amounts and dates"
+    )
     ap.add_argument("--note-share", type=float, help="share of gold slots that are notes (default: the skeleton's)")
     ap.add_argument(
         "--avoid-names-in",
@@ -682,7 +686,7 @@ def main():
     if set(decoy_kinds) - set(pools.DECOY_TYPES):
         raise ValueError(f"--decoy-kinds names {sorted(set(decoy_kinds) - set(pools.DECOY_TYPES))}")
     avoid = names_in(args.avoid_names_in) if args.avoid_names_in else frozenset()
-    layout = {"spread_gold": args.spread_gold} | (
+    layout = {"spread_gold": args.spread_gold, "name_sheet": args.name_sheet} | (
         {"note_share": args.note_share} if args.note_share is not None else {}
     )
     filtered = args.planned_empty or bool(decoy_kinds) or bool(avoid)

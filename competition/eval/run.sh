@@ -10,7 +10,7 @@
 #
 # Labels written into report.json: MEMEVAL_LABEL (display name), MEMEVAL_ROLE (base | base-fewshot | tuned | hosted).
 # Settings: MEMEVAL_MODE (chunked, the default: a source over 45,000 characters is read in parts of about 10k tokens,
-# the cut the training chunk rows use; whole: every input in one prompt; FEW_SHOT runs read whole), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (8192), CONTEXT (65536; 81920 with FEW_SHOT), PORT (30000),
+# the cut the training chunk rows use; whole: every input in one prompt; FEW_SHOT runs read whole unless MEMEVAL_MODE=chunked, which puts the examples before every part), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (8192), CONTEXT (65536; 81920 with FEW_SHOT), PORT (30000),
 # FEW_SHOT (a JSONL of worked examples shown as earlier turns, such as competition/eval/items/fewshot.jsonl; none by default),
 # MEMEVAL_BACKEND (auto | url | sglang | docker | transformers), BATCH_TOKENS (0 = sized from free GPU memory; transformers only), PREFILL_TOKENS (0 = the measured cap; transformers only),
 # CONCURRENCY (requests in flight to a server: 16 for SGLang, 8 for a url; 1 for a server that answers one at a time).
@@ -46,7 +46,7 @@ TEMPERATURE=${TEMPERATURE:-0.05}
 MAX_TOKENS=${MAX_TOKENS:-8192}
 FEW_SHOT=${FEW_SHOT:-}
 if [[ -n $FEW_SHOT ]]; then CONTEXT=${CONTEXT:-81920}; else CONTEXT=${CONTEXT:-65536}; fi  # room for the examples
-if [[ -n $FEW_SHOT ]]; then MODE=${MEMEVAL_MODE:-whole}; else MODE=${MEMEVAL_MODE:-chunked}; fi  # chunked mode takes no examples
+if [[ -n $FEW_SHOT ]]; then MODE=${MEMEVAL_MODE:-whole}; else MODE=${MEMEVAL_MODE:-chunked}; fi  # examples read whole by default
 PORT=${PORT:-30000}
 SGLANG_IMAGE=${SGLANG_IMAGE:-public.ecr.aws/whitecircle/halo:sglang-0.5.22-1.3.0}
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"

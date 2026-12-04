@@ -1,14 +1,14 @@
 # Runbook: Ministral 3 8B memory extractor on Modal (HC3)
 
-Status: 2026-12-03. SFT smoke, merge test, 64k pilot, DPO smoke and the DPO loss test passed (section 8); the
-base model runs on a Mac (section 6). A pilot SFT on halo-data's first 449 rows passed the
-short-item gate (section 8); the full SFT and DPO follow on the full set (section 2, b).
+Status: 2026-12-04. Run A (replay rows, 3 epochs) is the model of record; run B (no replay) is its ablation; a DPO
+step on run A epoch 3 and run A2 (the audited export plus new rows) ran today, each merged in the cloud by
+`merge_when_ready` (section 2, b2). Earlier: smoke, merge test, 64k pilot, DPO smoke and loss test (section 8).
 Each claim below either comes from a file I read (cited), is marked **measured**, or is marked **estimate** or
 **unverified**. Commands run from the repo root; paths below are relative to `competition/train/`.
 
 | File | What it is |
 |---|---|
-| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora`, `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `dataset_check`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
+| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora` (`--config` picks the config), `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `merge_when_ready` (waits on the volume for each checkpoint, merges it, writes DONE or FAILED in the merged folder; no local watcher), `copy_from_bucket`, `dataset_check`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
 | `sft_dataset.py` | builds the SFT dataset folder: the train split, and whole validation sources as Halo's eval split (`datasets`); `--max_whole_tokens` leaves out longer whole rows and keeps their chunk rows; `--no_replay` builds run B's folder; writes `stats.json` |
 | `hf_jobs.sh` | Hugging Face Jobs on one H200, the second lane: `smoke`, `sft` (run B), `replay` (sampling); bucket at `/mnt/halo`, so the configs run unchanged; merges and checks each checkpoint; `modal_app.py::copy_from_bucket` copies a merged folder to the Modal volume for the evals |
 | `replay/` | self-replay rows: `build_prompts.py` (1,106 general prompts by code: 28 invented tools, a calculator, long answers, and MCP-style requests over `mcp_servers.py`'s 24 tools), `tool_results.py` (what each call returns, by code), `sample_base.py` (the base drives each episode to its answer, served as the general check serves it), `format_check.py` (drops format rows whose answer breaks its own instruction: 35 of 145), `retry_check.py` (keeps a retry episode only where the base corrects its call after an error) |
@@ -19,12 +19,18 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | `configs/sft-smoke-ministral3-8b-lora.yaml` | (a) smoke, 1× H100, 20 steps |
 | `configs/sft-pilot-ministral3-8b-lora.yaml` | (b) pilot, 30 single-row steps at max_length 65536, 1× B200 |
 | `configs/sft-ministral3-8b-lora.yaml` | (b) real SFT, LoRA, rows up to 36,864, 1× B200 (an H200 holds it) |
+| `configs/sft-a2-ministral3-8b-lora.yaml` | run A2: the same config on `/mnt/halo/data/hc-sft-a2` |
+| `configs/dpo2-runA-e3-ministral3-8b-lora.yaml` | DPO-2 on run A epoch 3, a failed run kept for the record: its pairs never rejected an empty reply, and it collapsed toward empty replies (held-out about 28 points under epoch 3, **measured**); `join_pairs.py` now refuses such a file |
+| `configs/dpo3-runA-e3-ministral3-8b-lora.yaml` | DPO-3 on run A epoch 3: DPO-1's pairs plus the precision pairs and `empty_pairs`' pairs |
+| `configs/dpo-runA-e3-ministral3-8b-lora.yaml` | DPO on run A epoch 3: on-policy memory pairs plus replay tool pairs, the SFT's template and `tools_field`, `[sigmoid, sft]`, one epoch |
 | `configs/dpo-ministral3-8b-lora.yaml` | stage 2, plan of record: DPO against planted instructions, pairs ≤ 16k, `[sigmoid, sft]`, one epoch, LoRA on the merged SFT model, 1× B200 |
 | `configs/dpo-long-ministral3-8b-lora.yaml` | stage 2, long-pair variant: pairs ≤ 59,392 per sequence (m and l rows whole, loop pairs), two epochs (`dpo_lora --config`) |
 | `configs/dpo-smoke-ministral3-8b-lora.yaml` | stage 2 smoke: 24 single-pair steps on the pilot pairs |
 | `configs/dpo-losstest-ministral3-8b-lora.yaml` | stage 2 loss test: sigmoid against `[sigmoid, sft]` (`modal_app.py::dpo_losstest --arm sigmoid\|sft`) |
 | `reward/build_pairs.py` | halo-data's DPO pairs → Halo preference rows, quote and length filtered (stdlib) |
-| `reward/build_policy_pairs.py` | DPO pairs whose rejected reply is the SFT model's worst sampled reply, from a memeval run (stdlib + memeval) |
+| `reward/build_policy_pairs.py` | DPO pairs whose rejected reply is the SFT model's worst sampled reply, from a memeval run (stdlib + memeval); `items --sample N` draws train rows stratified by kind, bucket and mode; `empty_pairs` makes recall pairs whose rejected reply writes nothing; `fault_pairs` pairs two samples that differ in one fault (precision only where the fuller reply has a fault the gold does not decide, recall, empty gold, a capped share of stored targets) |
+| `reward/build_replay_pairs.py` | DPO pairs from the replay rows' first turn: the base's call against the same arguments as bare JSON, and the base's plain reply against a made-up call |
+| `reward/join_pairs.py` | joins pair files with uniform message keys, shuffled by seed, so the JSON loader types every block alike; refuses a file where an empty reply is chosen more often than rejected, or the item-count lean passes 60 to 40 |
 | `configs/grpo-offline-ministral3-8b-lora.yaml` | (c) offline GRPO, LoRA on the merged SFT model, 1× B200 |
 | `configs/whitecircle-rewards.yaml`, `configs/whitecircle-policies.json` | White Circle term and draft policies |
 | `reward/build_rows.py` | eval items → SFT rows, RL prompts, White Circle input (stdlib, runs on the Mac) |
@@ -322,6 +328,35 @@ modal run --detach competition/train/modal_app.py::merge_adapter \
   --adapter-dir /mnt/halo/checkpoints/dpo-ministral3-8b-lora/checkpoint-<last> \
   --output-dir /mnt/halo/checkpoints/dpo-ministral3-8b-merged
 ```
+
+**DPO on run A epoch 3 (2026-12-04), as run.** The base's tool format rides along as pairs, since Halo's DPO takes
+no row without a rejected reply, and run B showed what is lost when memory JSON is the only supervised reply.
+
+```bash
+python competition/train/reward/build_policy_pairs.py items <export>/train.jsonl $S/dpo-items.jsonl --sample 600 --seed 1204
+modal run --detach competition/eval/modal_eval.py::sglang --items /mnt/halo/data/hc-dpo-items-runA.jsonl \
+  --run dpo-sample-runA-e3 --model /mnt/halo/checkpoints/sft-a-e3-merged --seeds '0 1 2 3 4 5 6 7' --mode stored \
+  --role tuned --temperature 0.8
+uv run --no-project --with tokenizers python competition/train/reward/build_policy_pairs.py pairs \
+  $S/dpo-items.jsonl $S/dpo-run $S/mem.jsonl --tokenizer <tokenizer.json>
+uv run --no-project --with tokenizers python competition/train/reward/build_replay_pairs.py \
+  <replay rows>.jsonl $S/rep.jsonl --n 250 --n_no_call 40 --seed 1204 --tokenizer <tokenizer.json>
+python competition/train/reward/join_pairs.py $S/hc-dpo-runA-e3.jsonl $S/mem.jsonl $S/rep.jsonl --seed 1204
+modal run --detach competition/train/modal_app.py::dpo_lora --config dpo-runA-e3-ministral3-8b-lora.yaml
+modal run --detach competition/train/modal_app.py::merge_when_ready \
+  --pairs /mnt/halo/checkpoints/dpo-runA-e3-lora/checkpoint-83=/mnt/halo/checkpoints/dpo-runA-e3-merged
+# Run A2: sft_dataset.py into /data/hc-sft-a2, then training and its three merges, none waiting on this machine
+modal run --detach competition/train/modal_app.py::sft_lora --run sft-a2 --save-strategy epoch \
+  --config sft-a2-ministral3-8b-lora.yaml
+modal run --detach competition/train/modal_app.py::merge_when_ready --pairs \
+  "$C/sft-a2/checkpoint-218=$C/sft-a2-e1-merged,$C/sft-a2/checkpoint-436=$C/sft-a2-e2-merged,$C/sft-a2/checkpoint-654=$C/sft-a2-e3-merged"
+```
+
+**Measured** on that run: 600 prompts, 8 samples each at temperature 0.8, mean score 0.562, sd within a prompt 0.176;
+1,065 memory pairs from 550 prompts (chosen the stored target in 769, a sample in 296) and 290 replay pairs; 0.65 h
+of steps on one B200, held-out pair accuracy 0.93, margin 3.14, chosen reward −0.34. Two starts were refused while
+loading data: a file sorted by id (the loader typed its first block without tool fields), then mixed message keys
+(the reply columns typed as Json, the template's strings split into characters); `join_pairs.py` prevents both.
 
 - **Rows.** `{"id", "prompt": [system, user], "chosen": [assistant], "rejected": [assistant]}`
   (`human-docs/training-methods/preference.md`). `build_pairs.py` accepts halo-data's pairs with replies as

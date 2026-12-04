@@ -46,10 +46,27 @@ def gold_reply(item: dict) -> str:
     return json.dumps({"facts": facts, "notes": notes}, ensure_ascii=False)
 
 
+def _is_part(prompt: list[dict]) -> bool:
+    user = next((m for m in prompt if m["role"] == "user"), None)
+    return user is not None and ' part="' in user["content"].split("\n", 1)[0]
+
+
+def few_shot_turns(examples: list[dict]) -> list[dict]:
+    """Each example as a user turn and its gold reply. A part of a longer source (a training chunk row) keeps its
+    stored prompt and target, which carry the part marker and the quotes already extracted, as the model is asked."""
+    turns = []
+    for ex in examples:
+        stored = ex.get("prompt") or []
+        if _is_part(stored):
+            user = next(m for m in stored if m["role"] == "user")
+            reply = next(m for m in stored if m["role"] == "assistant")
+            turns += [{"role": "user", "content": user["content"]}, {"role": "assistant", "content": reply["content"]}]
+        else:
+            turns += [build_messages(ex)[1], {"role": "assistant", "content": gold_reply(ex)}]
+    return turns
+
+
 def build_few_shot_messages(item: dict, examples: list[dict]) -> list[dict]:
     """``build_messages`` with each example's input and gold reply as earlier turns (the prompted baseline)."""
     system, user = build_messages(item)
-    shots = []
-    for ex in examples:
-        shots += [build_messages(ex)[1], {"role": "assistant", "content": gold_reply(ex)}]
-    return [system, *shots, user]
+    return [system, *few_shot_turns(examples), user]

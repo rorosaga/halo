@@ -56,8 +56,10 @@ def _score(
     prefill: int = 0,
     mode: str = "chunked",
     role: str = "",
+    few_shot: str = "",
 ) -> dict:
-    """Run run.sh once; return its headline per seed mean, the wall time and where the report is."""
+    """Run run.sh once; return its headline per seed mean, the wall time and where the report is. ``few_shot`` is
+    run.sh's FEW_SHOT, a path in the eval folder (items/fewshot3.jsonl) or on the Volume."""
     for sub in ("hf", "tmp", "eval"):
         Path("/mnt/halo", sub).mkdir(parents=True, exist_ok=True)
     out = f"/mnt/halo/eval/{run}"
@@ -66,6 +68,8 @@ def _score(
         env["TEMPERATURE"] = str(temperature)
     if prefill:  # else memeval.local.PREFILL_TOKENS
         env["PREFILL_TOKENS"] = str(prefill)
+    if few_shot:
+        env["FEW_SHOT"] = few_shot if few_shot.startswith("/") else f"{EVAL}/{few_shot}"
     start = time.monotonic()
     proc = subprocess.run(["bash", f"{EVAL}/run.sh", model, items, out], env=env, check=False)
     wall = round(time.monotonic() - start)
@@ -342,27 +346,54 @@ def full_sglang(
     mode: str = "chunked",
     role: str = "",
     temperature: float | None = None,
+    few_shot: str = "",
 ) -> dict:
-    return _score(model, items, run, "sglang", seeds, temperature=temperature, mode=mode, role=role)
+    return _score(model, items, run, "sglang", seeds, temperature=temperature, mode=mode, role=role, few_shot=few_shot)
 
 
 CHAIN_STEPS = {"sglang": full_sglang, "general": general_sglang}
+CHAIN_GATE = "gate"  # a plan step that ends the chain when its new run is clearly below its reference (chain_gate.py)
 CHAIN_POLL_S = 60
 CHAIN_WAIT_S = 8 * 3600
 CHAIN_EVAL_S = 3 * 3600 + 15 * 60  # the longest step, full_sglang's cap, after the wait
 CHAINS = "/mnt/halo/eval/chains"
 
 
+def _gate(args: dict) -> dict:
+    volume.reload()
+    cmd = ["python", f"{EVAL}/chain_gate.py", args["ref"], args["new"], str(args.get("seed", "0"))]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode:
+        raise RuntimeError(proc.stderr.strip()[-800:])
+    return json.loads(proc.stdout)
+
+
+def _phases(plan: list[dict]) -> list[tuple[list[dict], dict | None]]:
+    """The plan cut at its gate steps: each phase's eval steps and the gate after it (None after the last)."""
+    phases, steps = [], []
+    for step in plan:
+        if step["fn"] == CHAIN_GATE:
+            phases.append((steps, step))
+            steps = []
+        else:
+            steps.append(step)
+    return [*phases, (steps, None)]
+
+
 @app.function(
-    image=modal.Image.debian_slim(python_version="3.12"),
+    image=modal.Image.debian_slim(python_version="3.12").add_local_dir(
+        COMPETITION / "eval", EVAL, ignore=["**/__pycache__", "**/.ruff_cache"]
+    ),
     volumes={"/mnt/halo": volume},
-    timeout=CHAIN_WAIT_S + CHAIN_EVAL_S,
+    timeout=CHAIN_WAIT_S + 2 * CHAIN_EVAL_S,  # two phases at most: ::chain refuses a second gate
     retries=0,
 )
 def wait_then_eval(marker: str, plan: list[dict], name: str, wait_s: int = CHAIN_WAIT_S) -> dict:
     """CPU only: wait up to ``wait_s`` for ``marker`` on the Volume (a FAILED file beside it ends the wait), then
-    start every step of ``plan`` on its GPU function at once and wait for all. Each step is {"fn": "sglang" | "general", "args": {...}}. The summary, errors
-    included, lands in /mnt/halo/eval/chains/<name>.json."""
+    run ``plan`` phase by phase, each phase's steps at once on their GPU functions. Each step is
+    {"fn": "sglang" | "general", "args": {...}}; a {"fn": "gate", "args": {"ref", "new", "seed"}} step between phases
+    pairs two run folders (chain_gate.py) and runs nothing more when the new one is clearly below. The summary,
+    errors and gate verdicts included, lands in /mnt/halo/eval/chains/<name>.json."""
     start = time.monotonic()
     summary = {
         "name": name,
@@ -383,14 +414,24 @@ def wait_then_eval(marker: str, plan: list[dict], name: str, wait_s: int = CHAIN
         time.sleep(CHAIN_POLL_S)
     if "status" not in summary:
         summary["waited_s"] = round(time.monotonic() - start)
-        calls = [(step, CHAIN_STEPS[step["fn"]].spawn(**step["args"])) for step in plan]
-        steps = []
-        for step, call in calls:
+        steps, gates, status = [], [], "ran"
+        for phase, gate in _phases(plan):
+            calls = [(step, CHAIN_STEPS[step["fn"]].spawn(**step["args"])) for step in phase]
+            for step, call in calls:
+                try:
+                    steps.append({**step, "call": call.object_id, "result": call.get()})
+                except Exception as e:  # noqa: BLE001  one failed step is reported; the others still finish
+                    steps.append({**step, "call": call.object_id, "error": f"{type(e).__name__}: {e}"})
+            if gate is None:
+                break
             try:
-                steps.append({**step, "call": call.object_id, "result": call.get()})
-            except Exception as e:  # noqa: BLE001  one failed step is reported; the others still finish
-                steps.append({**step, "call": call.object_id, "error": f"{type(e).__name__}: {e}"})
-        summary |= {"status": "ran", "steps": steps, "failed": sum("error" in s for s in steps)}
+                gates.append(_gate(gate["args"]))
+            except Exception as e:  # noqa: BLE001  a gate that cannot pair stops the chain, loudly
+                gates.append({**gate["args"], "error": f"{type(e).__name__}: {e}", "stop": True})
+            if gates[-1]["stop"]:
+                status = "stopped at a gate"
+                break
+        summary |= {"status": status, "steps": steps, "gates": gates, "failed": sum("error" in s for s in steps)}
     summary["ended_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     Path(CHAINS).mkdir(parents=True, exist_ok=True)
     Path(CHAINS, f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
@@ -446,13 +487,15 @@ def sglang(
     mode: str = "chunked",
     role: str = "",
     temperature: float = -1.0,
+    few_shot: str = "",
 ) -> None:
     """The held-out numbers we report: SGLang 0.5.22 in its public image, run.sh's default sampling, the seeds in turn
     in one container (continuous batching, so a reply that loops to max_tokens holds only itself). ``mode`` and
     ``role`` are run.sh's MEMEVAL_MODE (chunked, the default | whole | stored) and MEMEVAL_ROLE (base | base-fewshot |
-    tuned | hosted); ``temperature`` overrides run.sh's TEMPERATURE when 0 or above (sampling for preference pairs)."""
+    tuned | hosted); ``temperature`` overrides run.sh's TEMPERATURE when 0 or above (sampling for preference pairs);
+    ``few_shot`` is run.sh's FEW_SHOT, a path in the eval folder such as items/fewshot3.jsonl."""
     # spawn, not remote: under `modal run --detach` a spawned call outlives a client that disconnects or sleeps.
-    call = full_sglang.spawn(items, run, model, seeds, mode, role, temperature if temperature >= 0 else None)
+    call = full_sglang.spawn(items, run, model, seeds, mode, role, temperature if temperature >= 0 else None, few_shot)
     print(f"function call {call.object_id}; results land in /mnt/halo/eval/{run}/", flush=True)
     print(json.dumps(call.get(), indent=2))
 
@@ -469,12 +512,15 @@ def general(models: str = BASE_MODEL, run: str = "general", limit: int = 0) -> N
 @app.local_entrypoint()
 def chain(marker: str, plan: str, name: str, wait_s: int = CHAIN_WAIT_S) -> None:
     """Evals that start when a checkpoint is done, with no local step: ``plan`` is a JSON list of
-    {"fn": "sglang" | "general", "args": {...}} (the keyword arguments of full_sglang or general_sglang). A CPU
-    container polls for ``marker`` every minute for up to ``wait_s``, then runs the steps on their GPUs.
+    {"fn": "sglang" | "general", "args": {...}} (the keyword arguments of full_sglang or general_sglang), with
+    {"fn": "gate", "args": {"ref": RUN_DIR, "new": RUN_DIR, "seed": "0"}} steps between phases. A CPU container polls
+    for ``marker`` every minute for up to ``wait_s``, then runs the phases on their GPUs.
     Run with --detach; the summary lands in /mnt/halo/eval/chains/<name>.json."""
     steps = json.loads(plan)
-    if unknown := {s["fn"] for s in steps} - CHAIN_STEPS.keys():
-        raise SystemExit(f"unknown step functions {sorted(unknown)}; use one of {sorted(CHAIN_STEPS)}")
+    if unknown := {s["fn"] for s in steps} - CHAIN_STEPS.keys() - {CHAIN_GATE}:
+        raise SystemExit(f"unknown step functions {sorted(unknown)}; use one of {sorted([*CHAIN_STEPS, CHAIN_GATE])}")
+    if sum(s["fn"] == CHAIN_GATE for s in steps) > 1:
+        raise SystemExit("a plan takes one gate: the waiter's time cap covers two phases")
     call = wait_then_eval.spawn(marker, steps, name, wait_s)
     print(f"function call {call.object_id}; waits for {marker}; summary in {CHAINS}/{name}.json", flush=True)
     print(json.dumps(call.get(), indent=2))

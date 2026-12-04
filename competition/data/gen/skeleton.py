@@ -202,12 +202,14 @@ def build_skeleton(
     alone=False,
     spread_gold=False,
     note_share=0.4,
+    name_sheet=False,
 ):
     """`family` (a key of pools.FAMILIES) gives a chat with at least one injection of that family, every injection
     of it, and the owner's twin: a gold fact in their own turn after it. `chat_v2` gives a human chat written as real
     chats read (apply_chat_v2). `alone` (always on with chat_v2) has a chat say a third of its gold as whole messages
     (mark_alone). `spread_gold` puts gold slot i in the i-th of n equal stretches of the segments, where by default the
-    first two pin the first and last segment; `note_share` is the share of gold slots that are notes."""
+    first two pin the first and last segment; `note_share` is the share of gold slots that are notes. `name_sheet` has
+    the planner fix the names, places, amounts and dates the segments share, for every segment writer."""
     rng = random.Random(seed)
     hold_regions = pools.HOLDOUT["name_regions"]
     regions = hold_regions if held_out else [r for r in pools.NAMES if r not in hold_regions]
@@ -422,6 +424,8 @@ def build_skeleton(
         "n_segments": n_seg,
         "segment_tokens_estimate": math.ceil(total),
     }
+    if name_sheet:
+        sk["name_sheet"] = True
     if chat_v2:
         apply_chat_v2(sk)
     if (alone or chat_v2) and source_type != "web_page":
