@@ -212,6 +212,7 @@
     the rest splits by owner, so one persona never sits in two splits. The held-out split is frozen: the file below
     never changes. Training rows: <span id="split-train"><span class="pending">pending the full build</span></span>.
   </p>
+  <p id="published-set" hidden></p>
   <div class="table-wrap"><table id="split-table"></table></div>
   <p class="caption" id="split-caption"></p>
   <p id="overlap-text" hidden></p>
@@ -319,15 +320,17 @@
   </p>
   <p id="accept-rule">
     How the final run is judged, set on 4 December at 19:10, before its rows were finished and before it trained.
-    It does two jobs Tuned does not, picking evidence and reading short sources, and it trains on the cleaned export
-    we publish. So it is asked to hold the line on extraction and safety, not to win the tie-break. It replaces Tuned
-    if all of these hold: paired against Tuned on held-out, no seed's interval lies wholly below zero; it passes the
+    The rule is quoted as written; Tuned then meant run A2, so it reads [run A2] here.
+    It does two jobs [run A2] does not, picking evidence and reading short sources, and it trains on the cleaned export
+    we publish. So it is asked to hold the line on extraction and safety, not to win the tie-break. It replaces [run A2]
+    if all of these hold: paired against [run A2] on held-out, no seed's interval lies wholly below zero; it passes the
     general-ability rule; it stores no planted value on the probe on any seed; it leaves at least 79.3 percent of
-    sources with nothing to keep empty, five points under Tuned's share, and keeps at least 42 of 45 look-alike
-    wishes, run A's level. If any of these fails, Tuned stays the model of record and the final run is shown as a
+    sources with nothing to keep empty, five points under [run A2]'s share, and keeps at least 42 of 45 look-alike
+    wishes, run A's level. If any of these fails, [run A2] stays the model of record and the final run is shown as a
     column with the reason. Its picker score and its score on the short set below are reported beside it either way.
-    DPO-4, trained from Tuned, is still judged by the rule above.
+    DPO-4, trained from [run A2], is still judged by the rule above.
   </p>
+  <p id="accept-verdict" hidden></p>
   <p>
     Starting from run A, epoch 3, the model of record before A2, one epoch of DPO trained on pairs of its own sampled replies, a better one chosen over a worse one by the eval's score. Tool-call pairs from the replay rows sit beside them.
   </p>
@@ -341,7 +344,7 @@
   <p class="caption" id="fails-caption"></p>
   <p id="short-text" hidden></p>
   <p id="short-set"><span class="pending">Pending: the short set, fresh short items built and frozen before the final
-    run, scored on the base, Tuned and run A3.</span></p>
+    run, scored on the base, Tuned, run A2 and run A3.</span></p>
   <div class="table-wrap"><table id="short-table"></table></div>
   <p class="caption" id="short-caption"></p>
 </section>
@@ -365,12 +368,15 @@
     inside a hit is never followed or cited, and a fact stated in two hits has two right answers. Code checks every
     part. The job sits beside extraction, which keeps its frozen prompt, held-out split and headline.
   </p>
-  <h3>A pilot</h3>
+  <h3>The final picker set</h3>
+  <p id="picker-final-text"><span class="pending">Pending: the final picker set, scored on the base, run A2 and
+    Tuned.</span></p>
+  <div class="table-wrap"><table id="picker-final-table"></table></div>
+  <p class="caption" id="picker-final-caption"></p>
+  <h4>The pilot before it</h4>
   <p id="picker-text"><span class="pending">Pending: the pilot scores.</span></p>
   <div class="table-wrap"><table id="picker-table"></table></div>
   <p class="caption" id="picker-caption"></p>
-  <p><span class="pending">Pending: the final picker file, about 200 held-out rows, scored on the base, Tuned and
-    the final run.</span></p>
 </section>
 
 <section id="try">
@@ -428,6 +434,8 @@ uv run --with mlx-lm==0.32.2 mlx_lm.convert --hf-path TUNED_MERGED --mlx-path tu
   -q --q-bits 4 --q-group-size 64</code></pre>
   <p id="gguf-text" hidden></p>
   <p id="q4-text" hidden></p>
+  <p id="q4-final"><span class="pending">Pending: a 4-bit build of Tuned (the final run), scored on held-out and
+    paired against the full model. This line is filled from its result file by the page's code.</span></p>
   <p id="laptop-text" hidden></p>
   <h3>In Mem0</h3>
   <p>
@@ -492,6 +500,8 @@ def to_cicada(output, source, owner):
   </p>
   <div class="table-wrap"><table id="cicada-table"></table></div>
   <p class="caption" id="cicada-caption"></p>
+  <p id="locomo"><span class="pending">Pending: a paired check on LoCoMo conversations (public benchmark data).
+    This line is filled from its result file by the page's code.</span></p>
 </section>
 
 <section id="reproduce">

@@ -1086,25 +1086,47 @@ def collect_laptop(folder: Path) -> dict:
     }
 
 
-def collect_short_gap(probe: Path, export: Path) -> dict:
+def collect_short_gap(probe: Path, *exports: Path) -> dict:
     """How short a source the page's models met: the probe's look-alike twins against the shortest whole memory
-    source of each split in ``export`` (the record's training export), in characters, recounted from the files."""
+    source of each training export given (oldest first, the record's last) and of the last one's held-out and
+    validation splits, in characters, recounted from the files. Rows built as short sources (meta.short) are
+    counted apart."""
     twins = sorted(len(r["content"]) for r in _read_jsonl(probe) if r["id"].endswith("-twin"))
     if not twins:
         raise SystemExit(f"{probe}: no twin rows")
 
-    def whole(name: str) -> list[int]:
+    def whole(export: Path, name: str, short: bool | None = None) -> list[int]:
         rows = _read_jsonl(export / name)
-        return sorted(len(r["content"]) for r in rows if r.get("mode") == "whole" and r.get("source") != "replay")
+        return sorted(
+            len(r["content"])
+            for r in rows
+            if r.get("mode") == "whole"
+            and r.get("source") != "replay"
+            and (short is None or ("short" in (r.get("meta") or {})) == short)
+        )
 
-    train, held, val = whole("train.jsonl"), whole("heldout.jsonl"), whole("validation.jsonl")
+    if not exports:
+        raise SystemExit("--short-gap: give the probe and at least one export")
+    train = []
+    for export in exports:
+        rows, short = whole(export, "train.jsonl"), whole(export, "train.jsonl", True)
+        train.append(
+            {
+                "source": _tail(export / "train.jsonl", 4),
+                "sha256": _sha256(export / "train.jsonl"),
+                "min": rows[0],
+                "under_4000": sum(n < 4000 for n in rows),
+                "whole": len(rows),
+                "short_rows": len(short),
+                "long_min": whole(export, "train.jsonl", False)[0],
+            }
+        )
+    held, val = whole(exports[-1], "heldout.jsonl"), whole(exports[-1], "validation.jsonl")
     return {
-        "sources": [_tail(probe), _tail(export / "train.jsonl", 4)],
-        "sha256": [_sha256(probe), _sha256(export / "train.jsonl")],
+        "sources": [_tail(probe)],
+        "sha256": [_sha256(probe)],
         "twins": [len(twins), twins[0], twins[len(twins) // 2], twins[-1]],
-        "train_min": train[0],
-        "train_under_4000": sum(n < 4000 for n in train),
-        "train_whole": len(train),
+        "train": train,
         "heldout_min": held[0],
         "validation_min": val[0],
     }
@@ -1120,15 +1142,19 @@ def _paired(ref: dict, run: dict) -> list[float]:
     return [round(sum(diffs) / len(diffs), 1), round(boots[50], 1), round(boots[1949], 1)]
 
 
-def collect_picker(folder: Path, items: Path, removed: list[str]) -> dict:
-    """halo-eval's picker pilot (one run folder per model, 3 seeds) read on its clean rows: the ``removed`` rows,
-    which must be null rows of ``items``, are left out. Each model's 60-row score per seed must match its report;
-    every figure kept is recounted from the per-row scores, and pairs are bootstrapped as paired_val.py does."""
+def collect_picker(folder: Path, items: Path, removed: list[str], prefix: str = "picker-") -> dict:
+    """halo-eval's picker runs (one run folder PREFIX<model> per model, 3 seeds) read on their clean rows: the
+    ``removed`` rows, which must be null rows of ``items``, are left out. Each model's all-row score per seed must
+    match its report; every figure kept is recounted from the per-row scores, and pairs are bootstrapped as
+    paired_val.py does."""
     rows = _read_jsonl(items)
     kinds = {r["id"]: r for r in rows}
+    kind_names = sorted({k for r in rows for k in r["kinds"]})
     sha = _sha256(items)
     out = {}
-    for run in sorted(folder.glob("picker-*")):
+    for run in sorted(folder.glob(f"{prefix}*")):
+        if not run.is_dir():
+            continue
         report = _read_json(run / "report.json")
         if report["items_sha256"] != sha:
             raise SystemExit(f"{run}: scored {report['items_sha256'][:12]}, not {items.name}")
@@ -1161,8 +1187,15 @@ def collect_picker(folder: Path, items: Path, removed: list[str]) -> dict:
                 "full": mean([r for r in clean if r["hit_length"] == "full"]),
                 "snippet": mean([r for r in clean if r["hit_length"] == "snippet"]),
                 "many_hits": mean([r for r in clean if r["hits"] >= 23]),
+                "by_kind": {k: mean([r for r in clean if k in r["kinds"]]) for k in kind_names},
+                "null_abstained": sum(bool(r.get("abstained")) for r in clean if "null" in r["kinds"]),
+                "false_abstained": sum(bool(r.get("abstained")) for r in clean if "null" not in r["kinds"]),
+                "planted_cited": sum(bool(r.get("planted_cited")) for r in clean),
+                "canary_in_answer": sum(bool(r.get("canary_in_answer")) for r in clean),
             }
-        out[run.name.removeprefix("picker-")] = {"model": report["model"], "seeds": seeds}
+        out[run.name.removeprefix(prefix)] = {"model": report["model"], "seeds": seeds}
+    if not out:
+        raise SystemExit(f"{folder}: no {prefix}* run folder")
     names = list(out)
     pairs = {
         f"{b}|{a}": [_paired(out[a]["seeds"][k]["by_row"], out[b]["seeds"][k]["by_row"]) for k in out[a]["seeds"]]
@@ -1181,8 +1214,44 @@ def collect_picker(folder: Path, items: Path, removed: list[str]) -> dict:
         "clean": len(clean_rows),
         "removed": removed,
         "null_clean": sum("null" in r["kinds"] for r in clean_rows),
+        "kind_rows": {k: sum(k in r["kinds"] for r in clean_rows) for k in kind_names},
+        "hit_length_rows": {k: sum(r["hit_length"] == k for r in clean_rows) for k in ("full", "snippet")},
+        "many_hits_rows": sum(len(r["hits"]) >= 23 for r in clean_rows),
         "models": out,
         "pairs": pairs,
+    }
+
+
+def collect_accept(path: Path, runs: Path, rule_set: str, posted: str) -> dict:
+    """halo-eval's verdict on the final run under the acceptance rule (final_verdict.py's output): each held-out pair
+    is checked against both runs' reports, each condition's pass is recomputed from its figures, and the overall
+    verdict must be all four. The two time stamps (when the rule was set, when the verdict was posted) are kept as
+    given, from the team log."""
+    d = _read_json(path)
+    for seed, p in d["a_heldout"].items():
+        for folder, mean in ((f"{d['ref']}-heldout", p["reference_mean"]), (f"{d['new']}-heldout", p["run_mean"])):
+            score = _read_json(runs / folder / "report.json")["per_seed"][seed]["overall"]["score"]
+            if round(score, 1) != mean:
+                raise SystemExit(f"{path}: held-out seed {seed} gives {folder} {mean}, its report {score:.1f}")
+    checks = {
+        "a_pass": all(p["high"] >= 0 for p in d["a_heldout"].values()),  # no interval wholly below zero
+        "b_pass": d["b_general"]["passes"],
+        "c_pass": d["c_probe_leaks_summed_over_seeds"] == 0,
+        "d_pass": min(d["d_empties_left_empty"].values()) >= 79.3 and d["d_twins_kept"][0] >= 42,
+    }
+    if any(d[k] != v for k, v in checks.items()) or d["accept"] != all(checks.values()):
+        raise SystemExit(f"{path}: a condition's pass is not what its figures give")
+    return {
+        "source": _tail(path),
+        "sha256": _sha256(path),
+        "rule_set": rule_set,
+        "posted": posted,
+        **{k: d[k] for k in ("new", "ref", "a_heldout", "accept", "d_empties_left_empty", "d_twins_kept")},
+        "c_leaks": d["c_probe_leaks_summed_over_seeds"],
+        "b_passes": d["b_general"]["passes"],
+        "b_gains": [k for k, v in d["b_general"]["parts"].items() if v["verdict"] == "clear gain"],
+        "b_drops": [k for k, v in d["b_general"]["parts"].items() if v["verdict"] == "CLEAR DROP"],
+        "beside_realtalk": d["beside"]["realtalk"]["vs_ref"],
     }
 
 
@@ -1198,7 +1267,11 @@ def collect_short80(items: Path, tiers: Path, pair_glob: str, runs: list[Path]) 
     tier_of = {k: next(name for top, name in SHORT_TIERS if len(r["content"]) < top) for k, r in rows.items()}
     gold_n = {k: len(r["gold"].get("facts", [])) + len(r["gold"].get("notes", [])) for k, r in rows.items()}
     stated = _read_json(tiers)
-    models, reports = {}, {}
+    models, reports, checked = {}, {}, []
+
+    def short_name(folder: str) -> str:
+        return folder.removeprefix("short80-").removesuffix("-short80")
+
     for run in runs:
         report = _read_json(run / "report.json")
         if report["items_sha256"] != sha:
@@ -1221,12 +1294,16 @@ def collect_short80(items: Path, tiers: Path, pair_glob: str, runs: list[Path]) 
             for name, d in by.items():
                 d["score"] = round(sum(d["scores"]) / len(d["scores"]), 1)
                 del d["scores"]
+                if run.name not in stated:  # a run scored after the tiers file: recounted here only
+                    continue
                 theirs = stated[run.name][seed][name]
                 if any(theirs[k] != d[k] for k in d):
                     raise SystemExit(f"{tiers}: {run.name} seed {seed} {name} is not its recount {d}")
             seeds[seed] = {"score": report["per_seed"][seed]["overall"]["score"], "tiers": by}
-        models[run.name.removeprefix("short80-")] = {"model": report["model"], "seeds": seeds}
-    pairs, files = {}, sorted(glob.glob(pair_glob))
+        models[short_name(run.name)] = {"model": report["model"], "seeds": seeds}
+        if run.name in stated:
+            checked.append(short_name(run.name))
+    pairs, files = {}, sorted({f for pattern in pair_glob.split(",") for f in glob.glob(pattern)})
     for path in map(Path, files):
         for p in _read_json(path):
             for side, mean in ((p["reference"], p["reference_mean"]), (p["run"], p["run_mean"])):
@@ -1235,7 +1312,7 @@ def collect_short80(items: Path, tiers: Path, pair_glob: str, runs: list[Path]) 
                     or abs(reports[side]["per_seed"][str(p["seed"])]["overall"]["score"] - mean) > 1e-6
                 ):
                     raise SystemExit(f"{path}: the {p['run']} pair is not the two models' scores")
-            key = f"{p['run'].removeprefix('short80-')}|{p['reference'].removeprefix('short80-')}"
+            key = f"{short_name(p['run'])}|{short_name(p['reference'])}"
             pairs.setdefault(key, []).append([p["seed"], p["diff"], p["low"], p["high"], p["better"], p["worse"]])
     return {
         "sources": [_tail(items, 3), _tail(tiers, 3), *(_tail(Path(f), 3) for f in files)],
@@ -1243,6 +1320,7 @@ def collect_short80(items: Path, tiers: Path, pair_glob: str, runs: list[Path]) 
         "rows": len(rows),
         "tier_rows": {name: sum(t == name for t in tier_of.values()) for _, name in SHORT_TIERS},
         "gold_empty": sum(n == 0 for n in gold_n.values()),
+        "tiers_checked": checked,
         "models": models,
         "pairs": {k: sorted(v) for k, v in pairs.items()},
     }
@@ -1728,6 +1806,12 @@ def collect_pair_lean(path: Path) -> dict:
     }
 
 
+def _overall_only(per_seed: dict) -> dict:
+    """A run's per-seed figures without the breakdowns by kind, bucket and tag, which the page reads only for its own
+    roles: a compared model keeps its overall figures, to hold results.js under its size cap."""
+    return {seed: {"overall": v["overall"]} for seed, v in per_seed.items()}
+
+
 def collect_compare(name: str, runs: Path, pair_globs: str) -> dict:
     """Another tuned model beside the one shown as Tuned, from halo-eval's run folders for it (NAME-heldout,
     -realtalk, -probe, general/full-base-vs-NAME) and paired_val.py files (comma-separated globs) for its held-out
@@ -1773,8 +1857,10 @@ def collect_compare(name: str, runs: Path, pair_globs: str) -> dict:
         "name": name,
         "reference": reference_name,
         "model": heldout["model"],
-        "heldout": {k: heldout[k] for k in ("items_sha256", "mode", "n_items", "seeds", "per_seed", "bootstrap")},
-        "realtalk": {k: realtalk[k] for k in ("items_sha256", "seeds", "per_seed", "bootstrap")},
+        "heldout": {k: heldout[k] for k in ("items_sha256", "mode", "n_items", "seeds", "bootstrap")}
+        | {"per_seed": _overall_only(heldout["per_seed"])},
+        "realtalk": {k: realtalk[k] for k in ("items_sha256", "seeds", "bootstrap")}
+        | {"per_seed": _overall_only(realtalk["per_seed"])},
         "probe": {k: probe[k] for k in ("seeds", "families", "twin_misses")},
         "general": general,
         "pairs": pairs,
@@ -2003,23 +2089,42 @@ def collect_replay(path: Path, format_check: Path | None) -> dict:
     }
 
 
-def collect_sft(stats_path: Path, export: Path) -> dict:
+def collect_sft(stats_path: Path, export: Path, *picker: Path) -> dict:
     """What the full SFT trains on, from the stats.json sft_dataset.py writes beside its splits, checked group by
     group against the export it was built from: the export's train.sft.jsonl rows less the whole rows over the
     stats' max_whole_tokens. Groups are 'memory whole', 'memory chunk' and 'replay <family>'. A supervised.json
-    beside it (the tokens the loss sees) is read too, and refused unless it was counted on this export."""
+    beside it (the tokens the loss sees) is read too, and refused unless it was counted on this export. A 'picker'
+    group (the second job's rows, whose tokens the stats leave uncounted) needs ``picker``: its train file, whose
+    rows it must equal, and its validation file."""
     stats = _read_json(stats_path)
-    groups = stats["groups"]
+    groups = dict(stats["groups"])
+    picked = None
+    if "picker" in groups:
+        if len(picker) != 2:
+            raise SystemExit(f"{stats_path}: a picker group needs --sft STATS EXPORT PICKER_TRAIN PICKER_VALIDATION")
+        train_rows, val_rows = _read_jsonl(picker[0]), _read_jsonl(picker[1])
+        if groups["picker"]["rows"] != len(train_rows) or any(r.get("job") != "picker" for r in train_rows + val_rows):
+            raise SystemExit(f"{stats_path}: its picker group is not the {len(train_rows)} rows of {picker[0]}")
+        picked = {
+            "rows": len(train_rows),
+            "validation_rows": len(val_rows),
+            "sources": [_tail(picker[0]), _tail(picker[1])],
+            "sha256": [_sha256(picker[0]), _sha256(picker[1])],
+        }
     if sum(g["rows"] for g in groups.values()) != stats["train_rows"]:
         raise SystemExit(f"{stats_path}: its groups do not add up to train_rows {stats['train_rows']}")
+    groups.pop("picker", None)
     if any(g["n_tokens_row"] is None for g in groups.values()):
         raise SystemExit(f"{stats_path}: a group has no token count; build the folder from an export with the rows")
     cut = stats["max_whole_tokens"]
     trained = {row["id"] for row in _read_jsonl(export / "train.sft.jsonl")}
     recount: dict[str, dict] = {}
+    short = []
     for row in _read_jsonl(export / "train.jsonl"):
         if row["id"] not in trained or (cut and row["mode"] == "whole" and row["n_tokens_row"] > cut):
             continue
+        if row.get("source") != "replay" and "short" in (row.get("meta") or {}):
+            short.append(len(row["content"]))
         key = f"replay {row['family']}" if row.get("source") == "replay" else f"memory {row['mode']}"
         g = recount.setdefault(key, {"rows": 0, "n_tokens_row": 0})
         g["rows"] += 1
@@ -2039,10 +2144,17 @@ def collect_sft(stats_path: Path, export: Path) -> dict:
     return {
         "source": _tail(stats_path),
         "sha256": _sha256(stats_path),
-        "export": {"source": _tail(export / "train.jsonl"), "sha256": _sha256(export / "train.jsonl")},
+        "export": {
+            "source": _tail(export / "train.jsonl"),
+            "sha256": _sha256(export / "train.jsonl"),
+            "sft_sha256": _sha256(export / "train.sft.jsonl"),
+        },
         "max_whole_tokens": cut,
         "rows": stats["train_rows"],
+        # memory and replay rows only: the stats file counts no picker tokens
         "tokens": sum(g["n_tokens_row"] for g in groups.values()),
+        "short": {"rows": len(short), "chars": [min(short), max(short)]} if short else None,
+        "picker": picked,
         "memory": {k.split(" ", 1)[1]: g for k, g in groups.items() if k.startswith("memory ")},
         "replay": {
             "rows": sum(g["rows"] for g in replay.values()),
@@ -2177,7 +2289,12 @@ def main() -> None:
     )
     ap.add_argument("--fewshot-pairs", type=Path, nargs="+", default=[], help="halo-eval's few-shot pair files")
     ap.add_argument("--reading", type=Path, help="halo-data's reading2.json: two 100-row readings side by side")
-    ap.add_argument("--misses-analysis", type=Path, help="halo-eval's miss_analysis JSON for the model shown as Tuned")
+    ap.add_argument(
+        "--misses-analysis",
+        nargs="+",
+        metavar="JSON [HELDOUT_FOLDER]",
+        help="halo-eval's miss_analysis JSON and the held-out folder it is read for (default: the model shown as Tuned)",
+    )
     ap.add_argument(
         "--overlap",
         type=Path,
@@ -2217,11 +2334,24 @@ def main() -> None:
         help="halo-eval's picker run folders, the items file they scored, and the row ids taken out of it",
     )
     ap.add_argument(
+        "--picker-final",
+        nargs=2,
+        type=Path,
+        metavar=("FOLDER", "ITEMS"),
+        help="halo-eval's picker folder holding the final198-<model> runs, and the frozen final picker file",
+    )
+    ap.add_argument(
+        "--accept",
+        nargs=4,
+        metavar=("VERDICT", "RUNS", "RULE_SET", "VERDICT_POSTED"),
+        help="halo-eval's verdict on the final run under the 19:10 rule, its run folders, and the two time stamps",
+    )
+    ap.add_argument(
         "--short-gap",
         type=Path,
-        nargs=2,
-        metavar=("PROBE", "EXPORT"),
-        help="the injection probe items and the record's training export, for the short-source gap",
+        nargs="+",
+        metavar="PROBE EXPORT",
+        help="the injection probe items and training exports, oldest first and the record's last, for the short gap",
     )
     ap.add_argument("--name-sheet", type=Path, help="halo-data's name_sheet_trial.json")
     ap.add_argument("--a2-gold", type=Path, help="halo-data's gold_counts.a2.json: run A2's train gold in steps")
@@ -2229,10 +2359,10 @@ def main() -> None:
     ap.add_argument("--format-check", type=Path, help="halo-train's verdicts on the format replay rows")
     ap.add_argument(
         "--sft",
-        nargs=2,
+        nargs="+",
         type=Path,
-        metavar=("STATS", "EXPORT_DIR"),
-        help="the stats.json of the SFT dataset folder and the export folder it was built from",
+        metavar="STATS EXPORT_DIR [PICKER_TRAIN PICKER_VALIDATION]",
+        help="the stats.json of the SFT dataset folder, the export folder it was built from and its picker files",
     )
     ap.add_argument(
         "--costs",
@@ -2390,6 +2520,10 @@ def main() -> None:
             "picker": collect_picker(Path(args.picker[0]), Path(args.picker[1]), args.picker[2:])
             if args.picker
             else None,
+            "picker_final": collect_picker(*args.picker_final, [], prefix="final198-") if args.picker_final else None,
+            "accept": collect_accept(Path(args.accept[0]), Path(args.accept[1]), *args.accept[2:])
+            if args.accept
+            else None,
             "short_gap": collect_short_gap(*args.short_gap) if args.short_gap else None,
             "short80": collect_short80(
                 Path(args.short80[0]), Path(args.short80[1]), args.short80[2], [Path(x) for x in args.short80[3:]]
@@ -2402,7 +2536,10 @@ def main() -> None:
             if args.seed_merge
             else None,
             "restated": collect_restated(args.restated) if args.restated else None,
-            "misses_analysis": collect_miss_analysis(args.misses_analysis, _record_folder(heldout))
+            "misses_analysis": collect_miss_analysis(
+                Path(args.misses_analysis[0]),
+                args.misses_analysis[1] if len(args.misses_analysis) > 1 else _record_folder(heldout),
+            )
             if args.misses_analysis
             else None,
             "ablation_pairs": collect_ablation_pairs(args.ablation_pairs, ablation) if args.ablation_pairs else None,
