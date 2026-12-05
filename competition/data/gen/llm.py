@@ -42,6 +42,22 @@ OFFLINE_PATIENCE = 15 * 60
 STOPPED_HOSTS_VAR = "HC_STOPPED_HOSTS"
 # The row a thread is building, recorded on each ledger line so cost can be split by row.
 call_context = threading.local()
+# Requests a minute a provider is held to, across threads (opt-in: empty unless a caller sets it).
+RATE_LIMITS = {}
+_rate_lock = threading.Lock()
+_next_start = {}
+
+
+def _wait_turn(provider):
+    """Sleep until `provider` may take another request under RATE_LIMITS."""
+    per_minute = RATE_LIMITS.get(provider)
+    if not per_minute:
+        return
+    with _rate_lock:
+        start = max(time.monotonic(), _next_start.get(provider, 0.0))
+        _next_start[provider] = start + 60.0 / per_minute
+    time.sleep(max(0.0, start - time.monotonic()))
+
 
 # USD per million tokens (prompt, completion, cached prompt), read from each provider's price list on 2026-12-03.
 PRICES = {
@@ -62,6 +78,8 @@ PRICES = {
     ("baseten", "openai/gpt-oss-120b"): (0.10, 0.50, 0.10),
     ("hf", "deepseek-ai/DeepSeek-V4.1-Flash-1017:deepinfra"): (0.098, 0.294, 0.00294),
     ("hf", "MiniMaxAI/MiniMax-M3.1-Flash:nebius"): (0.15, 0.60, 0.015),
+    # Baseten's price list of 2026-12-05 (the run-2 teacher pilot's check model).
+    ("baseten", "deepseek-ai/DeepSeek-V4-Pro-0813"): (1.32, 3.96, 0.132),
 }
 # Tax a provider takes from the balance on top of usage: Nebius charges 21 percent VAT.
 TAX = {"nebius": 1.21}
@@ -81,6 +99,13 @@ EXTRA = {
     # The router ignores chat_template_kwargs; its own reasoning switch turns DeepSeek's thinking off.
     "deepseek-ai/DeepSeek-V4.1-Flash-1017:deepinfra": {"reasoning": {"enabled": False}},
     "MiniMaxAI/MiniMax-M3.1-Flash:nebius": {},
+    # gen.picker_teacher: the teacher (thinking on, its default) on either host, and the bank writer (thinking off).
+    # Their own names keep them out of OVERFLOW_ORDER (no move to another host) and out of REASONING_HEADROOM (the
+    # teacher's max_tokens is the whole cap, thinking included).
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017:deepinfra#teacher": {},
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017#teacher": {},
+    "deepseek-ai/DeepSeek-V4.1-Flash-1017#writer": {"chat_template_kwargs": {"thinking": False}},
+    "deepseek-ai/DeepSeek-V4-Pro-0813": {},
     "deepseek/deepseek-v4.1-flash-1017": {
         "reasoning": {"enabled": False},
         "provider": {"order": ["sail-research"], "quantizations": ["fp4"], "allow_fallbacks": False},
@@ -183,6 +208,7 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
     tried = {(provider, model)}
     while True:
         ledger.check()
+        _wait_turn(provider)
         t0 = time.time()
         body = {
             "model": model.split("#")[0],

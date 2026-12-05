@@ -158,8 +158,8 @@ def sft_lora_smoke(
     return _sft_named(max_steps, run, save_strategy, config)
 
 
-# The LoCoMo-fix run's cap held in the cloud: 2.1 hours at 7.49 is 15.7 dollars (the plan's cap is 16).
-@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=int(2.1 * 3600))
+# The LoCoMo-fix run's cap held in the cloud: 2.5 hours at 7.49 is 18.7 dollars, so epoch 2 lands at a slower rate.
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=int(2.5 * 3600))
 def sft_lora_locomo(
     max_steps: int = -1, run: str = "", save_strategy: str = "", config: str = "sft-locomo-ministral3-8b-lora.yaml"
 ) -> int:

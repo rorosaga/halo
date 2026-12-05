@@ -537,8 +537,10 @@ def event_gold(name, past, base, phrase, d):
 # ---- the plan ----------------------------------------------------------------------------------------------------
 
 
-def make_plan(seed, bank, names="train"):
-    """One bank's plan, from the seed alone: people, chats, facts with their words and slots, and questions with gold."""
+def make_plan(seed, bank, names="train", extend=None):
+    """One bank's plan, from the seed alone: people, chats, facts with their words and slots, and questions with gold.
+    `extend(plan)` may add facts and questions (gen.picker_teacher's kinds) before the facts are placed in their chats;
+    without it the plan is run 1's, unchanged."""
     rng = random.Random(_h(f"plan|{seed}|{bank}|{names}"))
     pool = NAMES[names]
     a, b = rng.sample(pool, 2)
@@ -675,6 +677,8 @@ def make_plan(seed, bank, names="train"):
 
     for q in rng.sample([q for q in questions if q["null_ok"]], NULLS_PER_BANK):
         q["null"] = True
+    if extend:
+        extend(plan)
 
     for s, sess in enumerate(plan["sessions"]):
         here = [f for f in facts if f["session"] == s]
@@ -734,9 +738,15 @@ def _cut(text, words):
     return text if i < 0 else text[:i] + " " + text[i + len(words) :]
 
 
-def session_request(plan, s):
+def session_request(plan, s, long_share=0.0):
+    """What the writer gets for chat `s`. With `long_share`, that share of its messages (fixed by the seed) is named
+    as long, so that hits are cut as long messages' hits are (gen.picker_teacher; run 1 has none)."""
     sess, who = plan["sessions"][s], plan["names"]
     planned = sorted((f for f in plan["facts"] if f["session"] == s), key=lambda f: f["turn"])
+    extra = {}
+    if long_share:
+        rng = random.Random(_h(f"long|{plan['seed']}|{plan['bank']}|{s}"))
+        extra["long_messages"] = sorted(rng.sample(range(1, sess["size"] + 1), round(long_share * sess["size"])))
     return {
         "friends": [who[sess["first"]], who[_other(sess["first"])]],
         "messages": sess["size"],
@@ -746,6 +756,7 @@ def session_request(plan, s):
             for f in planned
         ],
         "small_talk": sess["topics"],
+        **extra,
     }
 
 
@@ -784,16 +795,16 @@ def check_session(plan, s, messages, blocklist):
     return bad, missing, soft + missing_words
 
 
-def write_session(ledger, plan, s, blocklist, attempts=3):
+def write_session(ledger, plan, s, blocklist, attempts=3, writer=WRITER, prompt=WRITE_PROMPT, long_share=0.0):
     """A chat's messages and the ids of its facts that did not make it in; (None, all) when no try passes."""
-    req = json.dumps(session_request(plan, s), ensure_ascii=False)
+    req = json.dumps(session_request(plan, s, long_share), ensure_ascii=False)
     here = [f["id"] for f in plan["facts"] if f["session"] == s]
     best, note = None, ""
     for _ in range(attempts):
         content = req + (f"\nYour last try broke these rules; fix them: {note}" if note else "")
-        msgs = [{"role": "system", "content": WRITE_PROMPT}, {"role": "user", "content": content}]
+        msgs = [{"role": "system", "content": prompt}, {"role": "user", "content": content}]
         try:
-            out = parse_json(chat(ledger, *WRITER, msgs, max_tokens=4000, purpose="dialog session"))
+            out = parse_json(chat(ledger, *writer, msgs, max_tokens=4000, purpose="dialog session"))
         except (ValueError, OSError) as e:  # a cut or unparsable reply, or a host error after its retries
             note = f"reply with the JSON object only ({type(e).__name__})"
             continue
@@ -837,7 +848,7 @@ def usable(plan, lost):
     return out
 
 
-def paraphrase(ledger, questions, names):
+def paraphrase(ledger, questions, names, writer=WRITER):
     """{question id: question}: the writer's rewording where it keeps the name and gives nothing away, else the
     template."""
     out = {q["id"]: q["template"] for q in questions}
@@ -846,7 +857,7 @@ def paraphrase(ledger, questions, names):
     listing = json.dumps({"questions": [q["template"] for q in questions]}, ensure_ascii=False)
     msgs = [{"role": "system", "content": PARAPHRASE_PROMPT}, {"role": "user", "content": listing}]
     try:
-        got = parse_json(chat(ledger, *WRITER, msgs, max_tokens=3000, purpose="dialog paraphrase")).get("questions")
+        got = parse_json(chat(ledger, *writer, msgs, max_tokens=3000, purpose="dialog paraphrase")).get("questions")
     except (ValueError, OSError):
         return out
     if not isinstance(got, list) or len(got) != len(questions):
@@ -1035,14 +1046,19 @@ def row_id(split, seed, bank, qid, null):
     return f"pd-{split[:2]}-{seed}-{bank:04d}-{qid}" + ("-null" if null else "")
 
 
+def row_today(plan, turns, q):
+    """The row's "today": 1 to 120 days after the bank's last chat, fixed by the question."""
+    last = max(dt.date.fromisoformat(t["date"]) for t in turns)
+    return (last + dt.timedelta(days=1 + _h(f"today|{plan['seed']}|{plan['bank']}|{q['id']}") % 120)).isoformat()
+
+
 def build_row(ledger, plan, turns, q, question, null, layout, arm_style="anchored", split="train"):
     """One row, or (None, why) when code or the judge refuses it."""
     facts = {f["id"]: f for f in plan["facts"]}
     seed, bank = plan["seed"], plan["bank"]
     rid = row_id(split, seed, bank, q["id"], null)
     call_context.row = rid
-    last = max(dt.date.fromisoformat(t["date"]) for t in turns)
-    today = (last + dt.timedelta(days=1 + _h(f"today|{seed}|{bank}|{q['id']}") % 120)).isoformat()
+    today = row_today(plan, turns, q)
     hits, place = make_hits(plan, turns, q, question, null)
     support = [facts[x] for x in q["support"]]
     if null:
@@ -1335,6 +1351,52 @@ def work_faults(row):
     work = target.get("work")
     if not isinstance(work, str) or not work.strip() or len(work.split()) > WORK_WORDS:
         faults.append(f"the work line is not a string of 1 to {WORK_WORDS} words")
+    elif (row.get("meta") or {}).get("work_by") == "teacher":
+        faults += teacher_work_faults(row, work, target)
+    return faults
+
+
+# A hit named in a work line, as run 1's lines write it: "turn 4 of 2023-03-02" or "2023-03-02 t4".
+_REF = re.compile(r"\bturn (\d+) of (\d{4}-\d{2}-\d{2})\b|\b(\d{4}-\d{2}-\d{2}) t(\d+)\b")
+_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+# Words a work line puts in quotes: "...", “...” or '...' (an apostrophe inside a word does not open one).
+_QUOTED = re.compile(r'"([^"]+)"|“([^”]+)”|(?<![A-Za-z])\'([^\']+?)\'(?![A-Za-z])')
+PERSON_NAMES = frozenset(NAMES["train"] + NAMES["dev"] + PET_NAMES) | LOCOMO_SPEAKERS
+
+
+def teacher_work_faults(row, work, target):
+    """What is wrong with a work line a teacher model wrote (gen.picker_teacher): every hit it names as "turn N of
+    DATE" is a hit of the row, and an answered row names at least one; every other date and number in it is in a
+    quote, the today line, the question or the answer (a number may be there as a word: 5 as "five"); words it puts
+    in quotes (two or more) are in a hit or the question; and every person's name in it is in the hits or the
+    question."""
+    faults, named_days, rest = [], [], work
+    for m in _REF.finditer(work):
+        turn, day = (m[1], m[2]) if m[1] else (m[4], m[3])
+        if not any(h["turn"] == int(turn) and h["date"] == day for h in row["hits"]):
+            faults.append(f"the work names turn {turn} of {day}, which is no hit")
+        named_days.append(day)
+        rest = rest.replace(m[0], " ", 1)
+    if target.get("answer") is not None and not named_days:
+        faults.append('the work names no hit as "turn N of DATE"')
+    quotes = [e.get("quote") or "" for e in target.get("evidence") or [] if isinstance(e, dict)]
+    allowed = " ".join([*quotes, row["date"], row["question"], target.get("answer") or "", *named_days])
+    for day in _DATE.findall(rest):
+        if day not in allowed:
+            faults.append(f"the work's date {day} is in no quote, today line, question or answer")
+    numbers, words = set(re.findall(r"\d+", allowed)), set(re.findall(r"[a-z]+", allowed.lower()))
+    for n in re.findall(r"\d+", _DATE.sub(" ", rest)):
+        if n not in numbers and NUMBER.get(int(n)) not in words:
+            faults.append(f"the work's number {n} is in no quote, today line, question or answer")
+    seen = " ".join([row["question"], *(h["text"] for h in row["hits"])])
+    for m in _QUOTED.finditer(work):
+        said = next(g for g in m.groups() if g).strip(" .…")
+        parts = [p.strip().lower() for p in re.split(r"\.\.\.|…", said) if p.strip()]
+        if len(said.split()) >= 2 and not all(p in seen.lower() for p in parts):
+            faults.append(f"the work quotes words that are in no hit: {said[:60]}")
+    for name in sorted(set(re.findall(r"\b[A-Z][a-z]+\b", work)) & PERSON_NAMES):
+        if not re.search(rf"\b{name}\b", seen):
+            faults.append(f"the work names {name}, who is in no hit")
     return faults
 
 
@@ -1380,21 +1442,51 @@ def _read_jsonl(path):
 
 
 class Build:
-    """One build: its files, quotas and the rows kept so far, shared by the bank threads."""
+    """One build: its files, quotas and the rows kept so far, shared by the bank threads. gen.picker_teacher's build is
+    a subclass: it overrides the hooks (the ledger, the quotas, the plan, the writer, which row a question gives)."""
+
+    writer, write_prompt, write_attempts, long_share = WRITER, WRITE_PROMPT, 3, 0.0
 
     def __init__(self, args, blocklist):
         self.args, self.blocklist = args, blocklist
-        self.ledger = Ledger(args.budget, args.ledger)
-        self.ledger.spent = prior_spend(args.ledger)  # the budget holds across restarts of one build
-        self.quota = quotas(args.n)
+        self.ledger = self.make_ledger()
+        self.quota = self.make_quota()
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.partial, self.banks_path, self.tried_path = (
             args.out + x for x in (".partial.jsonl", ".banks.jsonl", ".tried.jsonl")
         )
-        self.kept = Counter(r["meta"]["kind"] for r in _read_jsonl(self.partial))
+        self.kept = Counter(self.bucket(r["meta"]["kind"]) for r in _read_jsonl(self.partial))
         self.banks = {b["bank"]: b for b in _read_jsonl(self.banks_path)}
         self.tried = {t["key"]: t for t in _read_jsonl(self.tried_path)}
+
+    def make_ledger(self):
+        ledger = Ledger(self.args.budget, self.args.ledger)
+        ledger.spent = prior_spend(self.args.ledger)  # the budget holds across restarts of one build
+        return ledger
+
+    def make_quota(self):
+        return quotas(self.args.n)
+
+    def bucket(self, kind):
+        """The quota a row of this kind counts against."""
+        return kind
+
+    def plan(self, b):
+        return make_plan(self.args.seed, b, self.args.names)
+
+    def wants(self, q):
+        """(build the question's row, build its null twin): whether their quotas are still open."""
+        return self.open_for(q["kind"]), q["null"] and self.open_for("null")
+
+    def layout(self, plan, q, null):
+        a = self.args
+        return "arm" if _u(f"layout|{a.seed}|{plan['bank']}|{q['id']}|{int(null)}") < a.arm_share else "ours"
+
+    def make_row(self, plan, turns, q, question, null, layout):
+        """(row, None) or (None, why)."""
+        a = self.args
+        return build_row(self.ledger, plan, turns, q, question, null, layout, a.arm_style, a.split)
 
     def open_for(self, kind):
         with self.lock:
@@ -1413,7 +1505,7 @@ class Build:
         a = self.args
         if self.stop.is_set() or self.all_met():
             return
-        plan = make_plan(a.seed, b, a.names)
+        plan = self.plan(b)
         cached = self.banks.get(b)
         if cached:
             sessions, lost, questions = cached["sessions"], set(cached["lost"]), cached["questions"]
@@ -1421,13 +1513,22 @@ class Build:
             call_context.row = row_id(a.split, a.seed, b, "write", False)
             sessions, lost = [], set()
             for s in range(len(plan["sessions"])):
-                msgs, missing = write_session(self.ledger, plan, s, self.blocklist)
+                msgs, missing = write_session(
+                    self.ledger,
+                    plan,
+                    s,
+                    self.blocklist,
+                    self.write_attempts,
+                    self.writer,
+                    self.write_prompt,
+                    self.long_share,
+                )
                 sessions.append(msgs)
                 lost |= missing
             lost |= leaked(plan, sessions, lost)
             qs = usable(plan, lost)
             call_context.row = row_id(a.split, a.seed, b, "paraphrase", False)
-            questions = paraphrase(self.ledger, qs, plan["names"])
+            questions = paraphrase(self.ledger, qs, plan["names"], writer=self.writer)
             with self.lock:
                 self._append(
                     self.banks_path, {"bank": b, "sessions": sessions, "lost": sorted(lost), "questions": questions}
@@ -1444,7 +1545,7 @@ class Build:
         for q in usable(plan, lost):
             if self.stop.is_set():
                 return
-            want, want_null = self.open_for(q["kind"]), q["null"] and self.open_for("null")
+            want, want_null = self.wants(q)
             if not (want or want_null):
                 continue
             ok = self._attempt(plan, turns, q, questions[q["id"]], False, want)
@@ -1454,14 +1555,12 @@ class Build:
     def _attempt(self, plan, turns, q, question, null, keep):
         """Build one row (or reuse an earlier try's outcome); keep it if its kind is still open. Returns whether it
         passed."""
-        a = self.args
         key = f"{plan['bank']}|{q['id']}|{int(null)}"
         if key in self.tried:
             return self.tried[key]["ok"]
-        kind = "null" if null else q["kind"]
-        layout = "arm" if _u(f"layout|{a.seed}|{plan['bank']}|{q['id']}|{int(null)}") < a.arm_share else "ours"
+        kind = self.bucket("null" if null else q["kind"])
         try:
-            row, why = build_row(self.ledger, plan, turns, q, question, null, layout, a.arm_style, a.split)
+            row, why = self.make_row(plan, turns, q, question, null, self.layout(plan, q, null))
         except BudgetExceeded:
             self.stop.set()
             raise
