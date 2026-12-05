@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from sft_preflight import PICKER_PROMPT, picker_errors  # noqa: E402
+from sft_preflight import PICKER_PROMPT, PICKER_SYSTEM, picker_errors  # noqa: E402
 
 HITS = [
     {"id": "ep_a", "turn": 3, "date": "2026-09-01", "source": "claude", "speaker": "person",
@@ -36,8 +36,13 @@ class PickerRowTests(unittest.TestCase):
     def test_a_row_under_the_frozen_prompt_whose_target_scores_one_passes(self):
         self.assertEqual(picker_errors(row()), [])
 
+    def test_a_row_under_the_locomo_arms_prompt_passes(self):
+        self.assertEqual(picker_errors(row(system=PICKER_SYSTEM)), [])
+
     def test_another_system_prompt_is_refused(self):
-        self.assertEqual(picker_errors(row(system="s")), ["pk-1: the system prompt is not the frozen PICKER_PROMPT"])
+        refused = ["pk-1: the system prompt is neither the frozen PICKER_PROMPT nor the arm's PICKER_SYSTEM"]
+        for system in ("s", PICKER_PROMPT + " ", PICKER_SYSTEM.replace("null", "None"), ""):
+            self.assertEqual(picker_errors(row(system=system)), refused, system[:30])
 
     def test_a_target_citing_a_hit_outside_the_gold_is_refused(self):
         errors = picker_errors(row(cite=("ep_c", 1, "The reunion will be in Madrid")))

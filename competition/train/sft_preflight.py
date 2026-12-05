@@ -7,7 +7,8 @@ Checks: every row is [system, user, assistant]; its system prompt is the one mem
 prompt is exactly memeval's for that row; every target is schema 3 in the frozen key order; every row fits the SFT
 config's max_length. A replay row (source 'replay') is checked as the base's reply instead: a user turn, then text or
 calls of its declared tools whose arguments parse, each answered by a tool turn before the next reply. --picker adds
-evidence-picker rows: [system, user, assistant] with gen.picker's frozen PICKER_PROMPT, each passing the picker
+evidence-picker rows: [system, user, assistant] with gen.picker's frozen PICKER_PROMPT or the LoCoMo arm's
+PICKER_SYSTEM (gen.picker_dialog), each passing the picker
 scorer's row check (its own target scores 1), counted with --tokenizer. With --chat_template, each row is rendered by transformers' chat-template renderer: the served prompt must be
 a prefix of the trained text, and the template's dated default system prompt must appear in neither. Then prints rows, tokens, optimizer steps, wall time and dollars at three rates. With no
 test_size in the config the eval rows are --eval_rows validation rows (sft_dataset.py), priced at their mean length.
@@ -25,6 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eval"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data"))
 from gen.picker import PICKER_PROMPT  # noqa: E402
+from gen.picker_dialog import PICKER_SYSTEM  # noqa: E402
 from memeval.items import load_items  # noqa: E402
 from memeval.prompt import SYSTEM_PROMPT, build_messages  # noqa: E402
 from picker.rows import validate_row  # noqa: E402
@@ -114,13 +116,15 @@ def _replay_errors(row: dict) -> list[str]:
 
 
 def picker_errors(row: dict) -> list[str]:
-    """An evidence-picker row: [system, user, assistant] under the frozen picker prompt, and a well-formed row whose
-    own target scores 1 against its gold."""
+    """An evidence-picker row: [system, user, assistant] under the frozen picker prompt or the LoCoMo arm's (the
+    dialog-bank rows' target layout), and a well-formed row whose own target scores 1 against its gold."""
     if [m["role"] for m in row.get("prompt", [])] != ["system", "user", "assistant"]:
         return [f"{row.get('id')}: picker roles"]
     errors = [f"{row['id']}: {e}" for e in validate_row(row)]
-    if row["prompt"][0]["content"] != PICKER_PROMPT:
-        errors.append(f"{row['id']}: the system prompt is not the frozen PICKER_PROMPT")
+    if row["prompt"][0]["content"] not in (PICKER_PROMPT, PICKER_SYSTEM):
+        errors.append(
+            f"{row['id']}: the system prompt is neither the frozen PICKER_PROMPT nor the arm's PICKER_SYSTEM"
+        )
     return errors
 
 
