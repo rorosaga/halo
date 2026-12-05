@@ -150,6 +150,22 @@ def sft_lora_capped(
     return _sft_named(max_steps, run, save_strategy, config)
 
 
+# The LoCoMo-fix run's pre-launch smoke: the same job under a 8-minute timeout, which at 7.49 an hour holds it to 1 dollar.
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=8 * 60)
+def sft_lora_smoke(
+    max_steps: int = 20, run: str = "", save_strategy: str = "", config: str = "sft-locomo-ministral3-8b-lora.yaml"
+) -> int:
+    return _sft_named(max_steps, run, save_strategy, config)
+
+
+# The LoCoMo-fix run's cap held in the cloud: 2.1 hours at 7.49 is 15.7 dollars (the plan's cap is 16).
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=int(2.1 * 3600))
+def sft_lora_locomo(
+    max_steps: int = -1, run: str = "", save_strategy: str = "", config: str = "sft-locomo-ministral3-8b-lora.yaml"
+) -> int:
+    return _sft_named(max_steps, run, save_strategy, config)
+
+
 # Stage 2: DPO against planted instructions, LoRA on the merged SFT model, one B200. The default config is the plan
 # of record (pairs up to 16k per sequence, one epoch); dpo-long-ministral3-8b-lora.yaml takes pairs up to 36k.
 @app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=8 * 3600)

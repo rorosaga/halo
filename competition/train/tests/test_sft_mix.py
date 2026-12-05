@@ -1,0 +1,26 @@
+"""sft_mix.py's seeded, stratified draws."""
+
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from sft_mix import allocate, stratified  # noqa: E402
+
+
+class MixTest(unittest.TestCase):
+    def test_allocate_sums_to_total_and_respects_sizes(self):
+        take = allocate({"a": 7, "b": 2, "c": 1}, 5)
+        self.assertEqual(sum(take.values()), 5)
+        self.assertTrue(all(take[k] <= n for k, n in {"a": 7, "b": 2, "c": 1}.items()))
+
+    def test_stratified_is_seeded_and_keeps_shares(self):
+        rows = [{"id": f"r{i}", "k": "x" if i % 4 else "y"} for i in range(100)]
+        a = stratified(rows, lambda r: r["k"], 20, seed=1)
+        self.assertEqual(a, stratified(rows, lambda r: r["k"], 20, seed=1))
+        self.assertNotEqual(a, stratified(rows, lambda r: r["k"], 20, seed=2))
+        self.assertEqual(sum(r["k"] == "y" for r in a), 5)  # y is 25 of 100
+
+
+if __name__ == "__main__":
+    unittest.main()
