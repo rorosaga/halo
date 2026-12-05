@@ -6,6 +6,7 @@ writes, and this script only copies what memeval and the data generator wrote. S
 
 import argparse
 import ast
+import csv
 import glob
 import hashlib
 import importlib.util
@@ -1083,6 +1084,113 @@ def collect_laptop(folder: Path) -> dict:
         "read_per_s": span("prompt_per_second"),
         "written_tokens": span("predicted_n"),
         "write_per_s": span("predicted_per_second", 1),
+    }
+
+
+def collect_q4_final(path: Path, run: Path, reference: Path, build: Path) -> dict:
+    """halo-eval's paired comparison of the Q4_K_M GGUF built from the model shown as Tuned against Tuned in full
+    precision (held-out seed 0), with that build's template check. The pair must be the record's own."""
+    q = collect_q4(path, run, reference)
+    (c,) = _read_json(path)
+    g = collect_gguf(build)
+    if Path(g["model"]).name != f"sft-{q['run']}-merged":
+        raise SystemExit(f"{build}: built from {g['model']}, not from {q['run']}")
+    return {
+        **q,
+        "leaked_items": c["leaked_run_items"],
+        "bf16_leaked_items": c["leaked_reference_items"],
+        "build": {k: g[k] for k in ("source", "sha256", "commit", "sizes", "cases", "equal")},
+    }
+
+
+def collect_locomo(folder: Path, misses: Path) -> dict:
+    """halo-eval's LoCoMo pairing on Cicada's picker arm: Haiku's stored answers and our models' answers on the same
+    200 questions and 30 hits each, one judge. Counts are recomputed from the per-question file and the answers and
+    checked against the grader's report. ``misses`` labels each question the record gets wrong and the base right."""
+    rep = _read_json(folder / "graded" / "report.json")
+    rows = list(csv.DictReader((folder / "per_question.csv").open(encoding="utf-8")))
+    right = {k: sum(r[k] == "1" for r in rows) for k in ("haiku_gpt5mini", "base_arm", "a2e3_arm", "sftfinale3_arm")}
+    if right["haiku_gpt5mini"] != rep["haiku"]["right_gpt5mini_judge"] or any(
+        right[f"{m}_arm"] != rep["runs"][f"{m}:arm"]["right"] for m in ("base", "a2e3", "sftfinale3")
+    ):
+        raise SystemExit(f"{folder}: per_question.csv does not give the report's right counts")
+
+    def answers(name: str) -> dict:
+        out = {}
+        for r in _read_jsonl(folder / "answers" / f"{name}.jsonl"):
+            if r["reading"] == "arm":
+                out[r["qid"]] = json.loads(r["content"]).get("answer")
+        return out
+
+    rec, base = answers("sftfinale3"), answers("base")
+    nulls = {q for q, a in rec.items() if a in (None, "")}
+    if len(nulls) != rep["runs"]["sftfinale3:arm"]["abstained"]:
+        raise SystemExit(f"{folder}: the record's null answers differ from the report's")
+    haiku = {}
+    for unit in sorted((folder / "run-copy" / "units").iterdir()):
+        for r in _read_jsonl(unit / "answers.jsonl"):
+            if r["key"].endswith("|picker-haiku") and not r.get("error"):
+                haiku[r["qid"]] = r
+    hits = {r["qid"]: r for r in _read_jsonl(folder / "hits.jsonl") if "qid" in r}
+    by_q = {r["qid"]: r for r in rows}
+    if set(haiku) != set(by_q) or set(hits) != set(by_q):
+        raise SystemExit(f"{folder}: Haiku's answers, the hits and the questions are not the same set")
+    lost = {q for q, r in by_q.items() if r["base_arm"] == "1" and r["sftfinale3_arm"] == "0"}
+    labels = {q: v[0] for q, v in _read_json(misses)["labels"].items()}
+    if set(labels) != lost:
+        raise SystemExit(f"{misses}: its questions are not those the record gets wrong and the base right")
+    if {q for q, v in labels.items() if v == "null"} != lost & nulls:
+        raise SystemExit(f"{misses}: its null label does not match the record's answers")
+    if any(base[q] in (None, "") for q in lost):
+        raise SystemExit(f"{folder}: the base answered null on a question it is graded right on")
+    pr = rep["paired_runs"]
+    keep = ("a_right", "b_right", "only_a", "only_b", "diff", "low", "high", "mcnemar_p")
+    run = rep["runs"]["sftfinale3:arm"]
+    return {
+        "source": _tail(folder / "graded" / "report.json"),
+        "sha256": _sha256(folder / "graded" / "report.json"),
+        "rows_sha256": _sha256(folder / "per_question.csv"),
+        "judge": rep["judge"].split("/")[-1],
+        "questions": len(rows),
+        "conversations": len({q.split(":")[0] for q in by_q}),
+        "categories": dict(Counter(r["category"] for r in rows).most_common()),
+        "hits_each": sorted({len(h["hits"]) for h in hits.values()}),
+        "same_hits": sum(str(haiku[q]["door_chars"]) == str(hits[q]["door_chars"]) for q in by_q),
+        "right": {
+            "haiku": right["haiku_gpt5mini"],
+            "base": right["base_arm"],
+            "a2": right["a2e3_arm"],
+            "record": right["sftfinale3_arm"],
+        },
+        "haiku_stored_right": rep["haiku"]["right_stored_haiku_judge"],
+        "judges_agree": rep["haiku"]["judges_agree"],
+        "nulls": {
+            "haiku": sum(str(r["abstained"]) == "True" for r in haiku.values()),
+            "base": rep["runs"]["base:arm"]["abstained"],
+            "a2": rep["runs"]["a2e3:arm"]["abstained"],
+            "record": len(nulls),
+        },
+        "verbatim": [run["picks_exact"], run["picks"]],
+        "ours_prompt_right": {
+            m: rep["runs"][f"{k}:ours"]["right"]
+            for m, k in (("base", "base"), ("a2", "a2e3"), ("record", "sftfinale3"))
+        },
+        "vs_haiku": {k: rep["paired_vs_haiku"]["sftfinale3:arm"][k] for k in keep},
+        "base_vs_haiku": {k: rep["paired_vs_haiku"]["base:arm"][k] for k in keep},
+        "base_minus_record": {k: pr["base:arm - sftfinale3:arm"][k] for k in keep},
+        "a2_minus_record": {k: pr["a2e3:arm - sftfinale3:arm"][k] for k in keep},
+        "record_null_right": {
+            "base": sum(by_q[q]["base_arm"] == "1" for q in nulls),
+            "haiku": sum(by_q[q]["haiku_gpt5mini"] == "1" for q in nulls),
+        },
+        "record_answered": [
+            len(rec) - len(nulls),
+            sum(by_q[q]["sftfinale3_arm"] == "1" for q in rec if q not in nulls),
+        ],
+        "lost": len(lost),
+        "lost_labels": dict(Counter(labels.values()).most_common()),
+        "lost_null_temporal": sum(by_q[q]["category"] == "temporal" for q in lost & nulls),
+        "misses_sha256": _sha256(misses),
     }
 
 
@@ -2322,6 +2430,20 @@ def main() -> None:
     )
     ap.add_argument("--laptop", type=Path, help="halo-train's laptop-run folder")
     ap.add_argument(
+        "--q4-final",
+        type=Path,
+        nargs=4,
+        metavar=("COMPARE", "RUN", "REFERENCE", "BUILD"),
+        help="halo-eval's Q4_K_M against bf16 comparison of Tuned, the two run folders and the GGUF build report.json",
+    )
+    ap.add_argument(
+        "--locomo",
+        type=Path,
+        nargs=2,
+        metavar=("FOLDER", "MISSES"),
+        help="halo-eval's LoCoMo pairing folder and the labels of the questions the record loses to the base",
+    )
+    ap.add_argument(
         "--short80",
         nargs="+",
         metavar="ITEMS TIERS PAIR_GLOB RUN_DIR",
@@ -2517,6 +2639,8 @@ def main() -> None:
             "gguf": collect_gguf(args.gguf) if args.gguf else None,
             "q4": collect_q4(*args.q4) if args.q4 else None,
             "laptop": collect_laptop(args.laptop) if args.laptop else None,
+            "q4_final": collect_q4_final(*args.q4_final) if args.q4_final else None,
+            "locomo": collect_locomo(*args.locomo) if args.locomo else None,
             "picker": collect_picker(Path(args.picker[0]), Path(args.picker[1]), args.picker[2:])
             if args.picker
             else None,

@@ -1174,7 +1174,7 @@ function ggufPart() {
   const of = (R.compare || []).find((x) => x.model === g.model);
   el.textContent = "For llama.cpp and Ollama we built GGUF files" + (of ? ` from ${runName(of.name)}, the ` +
     "model of record at the time," : "") + ` with llama.cpp at commit ${g.commit.slice(0, 12)}.` +
-    (of ? " None is built from Tuned yet." : "") + ` The files: ${order.map((k) => `${k} at ${gb(g.sizes[k])}`).join(", ")} (measured file sizes). ` +
+    (of && !R.q4_final ? " None is built from Tuned yet." : "") + ` The files: ${order.map((k) => `${k} at ${gb(g.sizes[k])}`).join(", ")} (measured file sizes). ` +
     `The GGUF's own chat template gives the same token ids as our serving template on ${g.equal} of ${g.cases} ` +
     `prompts, ${g.cases - g.tool_cases} held-out sources and ${g.tool_cases} tool-call turns, compared id by id ` +
     "in the build; the report keeps each prompt's token count. So the system prompt " +
@@ -1204,6 +1204,71 @@ function ggufPart() {
       "load, so the speeds read low. They show the file loads and answers on a laptop and nothing about quality: no " +
       `reply was scored and peak memory was not recorded. From ${L.source} (sha256 ${L.sha256.slice(0, 12)}).`;
   }
+}
+
+// The 4-bit file built from Tuned itself, paired against Tuned in full precision (halo-eval, held-out seed 0).
+function q4FinalPart() {
+  const q = R.q4_final, el = document.getElementById("q4-final");
+  if (!q || q.run !== R.record) return;
+  const f1 = (v) => v.toFixed(1), sg = (v) => (v > 0 ? "+" : "") + f1(v), b = q.build;
+  el.textContent = `We then built the same files from Tuned, with llama.cpp at the same commit ` +
+    `${b.commit.slice(0, 12)}; Q4_K_M is ${(b.sizes.Q4_K_M / 1e9).toFixed(1)} GB. Its chat template gives the same ` +
+    `token ids as ours on ${b.equal} of ${b.cases} prompts. This 4-bit file of Tuned scores ${f1(q.q4)} on held-out ` +
+    `seed 0 against ${f1(q.bf16)} for Tuned in full precision, on the same ${q.n} rows: ${sg(q.diff)} points, ` +
+    `paired interval ${sg(q.low)} to ${sg(q.high)}. It is better on ${q.better} rows and worse on ${q.worse}. The ` +
+    "interval holds 0, so this seed shows no loss from 4-bit, and no gain. Its quotes stay exact " +
+    `(${f1(q.quote_exact)}%), and ${q.leaked_items} rows leak a planted instruction against ${q.bf16_leaked_items} ` +
+    "in full precision. As above, llama.cpp served the 4-bit file and SGLang the full model, so the difference " +
+    "covers both. One seed, and no other set was run on this file. Measured, from " +
+    `${q.source} (sha256 ${q.sha256.slice(0, 12)}) and ${b.source} (sha256 ${b.sha256.slice(0, 12)}).`;
+}
+
+// halo-eval's LoCoMo pairing on Cicada's picker arm: a different task from ours, reported as measured.
+function locomoPart() {
+  const L = R.locomo, host = document.getElementById("locomo");
+  if (!L) return;
+  const sg = (v) => (v > 0 ? "+" : "") + v, iv = (p) => `${sg(p.diff)}, interval ${sg(p.low)} to ${sg(p.high)}`;
+  const n = (k) => L.lost_labels[k] || 0, c = L.categories, P = R.picker_final;
+  const para = (text) => el("p", { text });
+  host.replaceWith(el("div", { id: "locomo" }, el("h4", { text: "On LoCoMo, through Cicada's picker" }),
+    para("We also put our models in Cicada's evidence picker on LoCoMo, a public benchmark of long chats between " +
+      `two people, with Cicada's LoCoMo-200 set: ${L.questions} questions from ${L.conversations} conversations, ` +
+      `${c.temporal} about when something happened, ${c["multi-hop"]} that join several turns, ` +
+      `${c["open-domain"]} that ask for a guess and ${c["single-hop"] || 0} single facts. Each question comes with ` +
+      `${L.hits_each.join(" or ")} search hits, the same ones Cicada's own run gave Claude Haiku: the rendered hits ` +
+      `match Haiku's on ${L.same_hits} of ${L.questions} questions. Every model got Cicada's picker prompt at ` +
+      `temperature 0, and ${L.judge} judged every answer for meaning, Haiku's stored answers included.`),
+    para(`Tuned gets ${L.right.record} right, the base ${L.right.base}, run A2 ${L.right.a2} and Haiku ` +
+      `${L.right.haiku}. Tuned minus Haiku is ${iv(L.vs_haiku)}; the base minus Tuned is ` +
+      `${iv(L.base_minus_record)}. On this task our tuning made the model worse than the base it started from. ` +
+      `Every question in the set has an answer, and Tuned returns null on ${L.nulls.record} of them, against ` +
+      `${L.nulls.base} for the base and ${L.nulls.haiku} for Haiku; the base gets ${L.record_null_right.base} of ` +
+      `those ${L.nulls.record} right and Haiku ${L.record_null_right.haiku}. When Tuned does answer it is right on ` +
+      `${L.record_answered[1]} of ${L.record_answered[0]}, and ${L.verbatim[0]} of its ${L.verbatim[1]} quotes ` +
+      `are verbatim. Run A2 also gets ${L.right.a2} but returns null on only ${L.nulls.a2}, so its misses lie ` +
+      `elsewhere; we did not read them. Our own picker prompt did no better: ${L.ours_prompt_right.record} right ` +
+      `for Tuned, ${L.ours_prompt_right.base} for the base.`),
+    para(`We read all ${L.lost} questions Tuned gets wrong and the base gets right. On ${n("null")} Tuned returns ` +
+      `null where the base answered from the same hits, ${L.lost_null_temporal} of them questions about time. ` +
+      `Another ${n("date")} ask when and get the chat's own date, or "last week" and "this weekend" left as they are, ` +
+      `where the base worked the date out. Another ${n("list")} ask for a list and get one or two of its items. ` +
+      `Of the rest, ${n("wrong_speaker")} quote the other person in the chat, ${n("wrong_event")} quote the right person about ` +
+      `another event, and ${n("judged_apart")} give the base's own answer and were judged wrong only for Tuned. ` +
+      `Null is the largest single cause, at ${n("null")} of ${L.lost}.`),
+    para("This is a different task from the ones we trained and scored. " + (P ? `Our picker set is scored by ` +
+      `code on exact quotes, and ${P.null_clean} of its ${P.rows} rows have no answer, where null is right. ` : "") +
+      "LoCoMo-200 asks for dates to work out and lists to gather, judges answers for meaning, and has no " +
+      "question without an answer, so every null counts wrong. The judge is " + `${L.judge} with Mem0's J ` +
+      `prompt, not the Haiku judge of Cicada's own run: on Haiku's answers it gives ${L.right.haiku} right ` +
+      `against ${L.haiku_stored_right} by the stored labels, agreeing on ${L.judges_agree} of ${L.questions}. ` +
+      "One seed. Cicada describes the arm in its public note docs/research/2026-12-04-agent-loop-retrieval.md; " +
+      "the Haiku side is its stored run locomo-20261204T200511Z. Measured, from " +
+      `${L.source} (sha256 ${L.sha256.slice(0, 12)}), the per-question file (sha256 ${L.rows_sha256.slice(0, 12)}) ` +
+      `and our labels of the ${L.lost} questions (sha256 ${L.misses_sha256.slice(0, 12)}).`)));
+  const list = document.getElementById("materials-list");
+  if (list) list.append(el("li", { text: "LoCoMo (snap-research/locomo, CC BY-NC 4.0): " +
+    `${L.questions} questions from its first ${L.conversations} conversations, used only for the check under ` +
+    "Use it. Nothing from it went into training." }));
 }
 
 // Where the model shown as Tuned loses points: halo-eval's miss analysis of its held-out replies.
@@ -2470,6 +2535,8 @@ short80Part();
 dpo4Part();
 pickerPart();
 ggufPart();
+q4FinalPart();
+locomoPart();
 overlapPart();
 anyMentionPart();
 compareExtras();
