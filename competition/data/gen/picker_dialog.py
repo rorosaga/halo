@@ -17,6 +17,8 @@ in ours (PICKER_PROMPT), and are appended as they are kept, so a killed run resu
 Run from competition/data (keys in the environment):
   python3 -m gen.picker_dialog --banks 2 --n 20 --seed 1 --locomo LOCOMO10.json --out OUT.jsonl \
       --ledger OUT.ledger.jsonl --budget 0.5
+A finished build's arm-layout rows get their "work" line (see work_line) with
+  python3 -m gen.picker_dialog add-work OUT.jsonl OUT.work.jsonl
 """
 
 import argparse
@@ -1126,6 +1128,233 @@ def build_row(ledger, plan, turns, q, question, null, layout, arm_style="anchore
     return row, None
 
 
+# ---- the "work" line of arm-layout rows -----------------------------------------------------------------------------
+# An arm-layout target may open with a short "work" key before "answer" and "evidence": the turn, the day and the
+# phrase that give the answer, worked through, or why no hit answers. The arm reads only "answer" and "evidence", so
+# PICKER_SYSTEM stays as it is. Every line is built by code from the row's meta and hits (the same plan as its gold);
+# ours-layout rows (PICKER_PROMPT) never get one.
+
+WORK_WORDS = 40  # the longest work line, in words: it costs latency on a laptop
+_PHRASE = re.compile(
+    r"\b(yesterday|two days ago|last (?:" + "|".join(WEEKDAYS) + r")|last weekend|two weekends ago|last week|"
+    r"last month|next month|last year|\w+ years ago)$"
+)
+_SETS = {c["name"]: c for c in SET_CATS}
+_ATTRS = {c["name"]: c for c in ATTR_CATS}
+# What a null row of each kind finds no hit for ({name} is the person asked about).
+_NULL_LIST = {
+    "countries": "a country {name} travelled to",
+    "plants": "something {name} planted",
+    "crafts": "something {name} finished making",
+    "sports tried": "a sport {name} tried",
+}
+_NULL_ATTR = {
+    "instrument": "the instrument {name} is learning",
+    "job": "{name}'s new job",
+    "team": "the team {name} joined",
+    "dish": "{name}'s new favourite thing to cook",
+    "language": "the language {name} takes lessons in",
+}
+
+
+def _hit_of(row, ref):
+    return next((h for h in row["hits"] if h["id"] == ref["id"] and h["turn"] == ref["turn"]), None)
+
+
+def _day_of(row, ref):
+    """The chat day of a planned message: its hit's date, or the day in its id when no hit shows it (a null row)."""
+    h = _hit_of(row, ref)
+    return h["date"] if h else ref["id"].split("_")[1]
+
+
+def _at(row, ref):
+    return f"turn {ref['turn']} of {_day_of(row, ref)}"
+
+
+def _slot(words, template):
+    """The value a category's words carry ("I joined a rugby team" -> "rugby"), or None."""
+    pattern = re.escape(template).replace(re.escape("{av}"), "an? (.+)").replace(re.escape("{v}"), "(.+)")
+    m = re.fullmatch(pattern, words)
+    return m[1] if m else None
+
+
+def _decoy_notes(row, values=None):
+    """Why each decoy shown in the hits is not the answer: the other friend's, or only a wish of the same friend."""
+    meta, notes = row["meta"], []
+    for d in meta["decoys"]:
+        h = _hit_of(row, d)
+        if h is None:
+            raise ValueError(f"decoy turn {d['turn']} of {d['id']} is not among the hits")
+        writer = meta["names"]["A" if h["speaker"] == "person" else "B"]
+        value = f" ({values(d['words'])})" if values else ""
+        if writer != meta["about"]:
+            notes.append(f"{_at(row, d)}{value} is {writer}'s")
+        elif "love to" in d["words"] and "someday" in d["words"]:
+            notes.append(f"{_at(row, d)} is only a wish")
+        else:
+            raise ValueError(f"decoy {d['words']!r} by the person asked about is not a wish")
+    return notes
+
+
+def _check(got, want, what):
+    if got != want:
+        raise ValueError(f"{what}: worked out {got!r}, the gold says {want!r}")
+
+
+def _answerable_work(row):
+    meta = row["meta"]
+    kind, sub, name, support, gold = meta["kind"], meta["sub"], meta["about"], meta["support"], meta["answers"]
+    first = support[0]
+    day = dt.date.fromisoformat(_day_of(row, first))
+    if kind == "relative":
+        phrase = _PHRASE.search(first["words"])[1]
+        _check(event_gold(name, "", "", phrase, day)[0]["iso"], gold["iso"], "date")
+        r = resolve(phrase, day)
+        got = {
+            "day": lambda: r["day"].isoformat(),
+            "weekend": lambda: f"{r['day'].isoformat()} to {r['end'].isoformat()}",
+            "week": lambda: f"the week before {day.isoformat()}",
+            "month": lambda: f"{MONTHS[r['month'] - 1]} {r['year']}",
+            "year": lambda: str(r["year"]),
+        }[r["unit"]]()
+        return [f'{_at(row, first)}, {name}: "{phrase}" -> {got}', *_decoy_notes(row)]
+    if sub == "duration":
+        n = re.search(r"for (\w+) years$", first["words"])[1]
+        years = next(k for k, w in NUMBER.items() if w == n)
+        _check(str(day.year - years), gold["iso"], "year")
+        return [f'{_at(row, first)}, {name}: "for {n} years" -> {day.year} - {years} = {day.year - years}']
+    if sub == "count":
+        _check(f"{len(support)} times", gold["iso"], "count")
+        what = re.sub(r"^I | again$", "", first["words"])
+        days = ", ".join(f"{_day_of(row, s)} t{s['turn']}" for s in support)
+        return [f"{name} {what}: {days} -> {len(support)} times"]
+    if sub == "two-hit":
+        lives, visit = support
+        relative, city = re.search(r"(\w+) lives in (.+) now$", lives["words"]).groups()
+        _check(city, gold["iso"], "city")
+        nxt = resolve("next month", dt.date.fromisoformat(_day_of(row, visit)))
+        month = f"{MONTHS[nxt['month'] - 1]} {nxt['year']}"
+        if month not in meta["template"]:
+            raise ValueError(f"{month} is not the month the question asks about")
+        return [
+            f'{_at(row, lives)}, {name}: "{lives["words"]}"',
+            f"{_at(row, visit)}: visiting {relative} next month = {month} -> {city}",
+        ]
+    if kind == "list":
+        cat = _SETS[sub]
+        items = [_slot(s["words"], cat["words"]) for s in support]
+        _check(items, meta["keys"], "items")
+        shown = ", ".join(f"{v} ({_day_of(row, s)} t{s['turn']})" for v, s in zip(items, support, strict=True))
+        notes = _decoy_notes(row, lambda w: _slot(w, cat["words"]))
+        return [f"{name}'s {sub}: {shown} -> {len(items)} items", *notes]
+    if kind == "speaker":
+        cat = _ATTRS[sub]
+        value = _slot(first["words"], cat["words"])
+        _check(value, gold["iso"], "value")
+        return [f"{_at(row, first)}, {name}: {value}", *_decoy_notes(row, lambda w: _slot(w, cat["words"]))]
+    if kind == "plain":
+        if gold["iso"] not in first["words"]:
+            raise ValueError(f"{gold['iso']!r} is not in the planned words")
+        return [f'{_at(row, first)}, {name}: "{first["words"]}" -> {gold["iso"]}']
+    raise ValueError(f"no work line for kind {kind!r}, sub {sub!r}")
+
+
+def _null_work(row):
+    meta = row["meta"]
+    of, sub, name, template = meta["null_of"], meta["sub"], meta["about"], meta["template"]
+    if of == "relative":
+        past, base, _ = max((e for e in EVENTS if f" {e[1]}?" in template), key=lambda e: len(e[1]))
+        said = (
+            f"says when {name} is planning to {base}" if template.startswith("When is") else f"says when {name} {past}"
+        )
+    elif sub == "duration":
+        said = f"says when {name} started " + re.search(r"start (.+)\?$", template)[1]
+    elif sub == "two-hit":
+        said = f"names the city {name} plans to visit in " + re.search(r"in (\w+ \d{4})\?$", template)[1]
+    elif of == "list":
+        said = "names " + _NULL_LIST[sub].format(name=name)
+    elif of == "speaker":
+        said = "names " + _NULL_ATTR[sub].format(name=name)
+    elif sub == "pet":
+        said = f"names {name}'s " + re.search(r"'s (.+)\?$", template)[1]
+    elif sub == "bike":
+        said = f"gives the colour of {name}'s bike"
+    else:
+        raise ValueError(f"no null work line for {of!r}, sub {sub!r}")
+    values = None
+    if of in ("list", "speaker"):
+        cat = (_SETS if of == "list" else _ATTRS)[sub]
+        values = lambda w: _slot(w, cat["words"])  # noqa: E731
+    return [f"no hit {said}", *_decoy_notes(row, values)]
+
+
+def work_line(row):
+    """The work line of an arm-layout row, built from its meta and hits: one or two short clauses."""
+    meta = row["meta"]
+    parts = _null_work(row) if meta["kind"] == "null" else _answerable_work(row)
+    line = "; ".join(parts)
+    if len(line.split()) > WORK_WORDS:
+        raise ValueError(f"work line of {len(line.split())} words, over {WORK_WORDS}: {line}")
+    return line
+
+
+def add_work(row):
+    """The row with "work" first in its gold and in its target, on an arm-layout row; an ours-layout row unchanged."""
+    if row["meta"]["layout"] != "arm":
+        return row
+    work = work_line(row)
+    target = json.loads(row["prompt"][-1]["content"])
+    content = json.dumps({"work": work, **{k: v for k, v in target.items() if k != "work"}}, ensure_ascii=False)
+    out = row | {
+        "gold": {"work": work, **{k: v for k, v in row["gold"].items() if k != "work"}},
+        "prompt": [*row["prompt"][:-1], {"role": "assistant", "content": content}],
+    }
+    faults = work_faults(out) + validate_row(out)
+    if faults:
+        raise ValueError(f"{row['id']}: {faults[0]}")
+    return out
+
+
+def work_faults(row):
+    """What is wrong with a row's work line: one only under PICKER_SYSTEM, first in gold and target, the same in
+    both, a non-empty string of at most WORK_WORDS words. Empty when the row is right (a row without one is)."""
+    try:
+        target = json.loads(row["prompt"][-1]["content"])
+    except (KeyError, IndexError, TypeError, json.JSONDecodeError):
+        return []  # validate_row reports a target that does not parse
+    gold = row.get("gold") or {}
+    if not isinstance(target, dict) or ("work" not in target and "work" not in gold):
+        return []
+    if row["prompt"][0]["content"] != PICKER_SYSTEM:
+        return ["a work line on a row that is not in the arm's layout"]
+    faults = []
+    if list(target)[:1] != ["work"] or list(gold)[:1] != ["work"]:
+        faults.append("work is not the first key of the target and of the gold")
+    if target.get("work") != gold.get("work"):
+        faults.append("the target's work line is not the gold's")
+    work = target.get("work")
+    if not isinstance(work, str) or not work.strip() or len(work.split()) > WORK_WORDS:
+        faults.append(f"the work line is not a string of 1 to {WORK_WORDS} words")
+    return faults
+
+
+def add_work_main(argv):
+    """`add-work IN OUT`: every row of IN, with a work line on its arm-layout rows, to OUT."""
+    ap = argparse.ArgumentParser(prog="gen.picker_dialog add-work", description=add_work_main.__doc__)
+    ap.add_argument("src", help="a finished build's rows (not its .partial file while the build runs)")
+    ap.add_argument("out", help="where to write them, e.g. train.work.jsonl beside the source")
+    args = ap.parse_args(argv)
+    if Path(args.src).resolve() == Path(args.out).resolve():
+        sys.exit("write the rows with work lines to a new file, beside the source")
+    rows = [add_work(r) for r in _read_jsonl(args.src)]
+    tmp = Path(args.out + ".tmp")
+    tmp.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    tmp.replace(args.out)
+    lines = [r["gold"]["work"] for r in rows if "work" in r["gold"]]
+    longest = max((len(w.split()) for w in lines), default=0)
+    sys.stdout.write(f"{len(rows)} rows, {len(lines)} with a work line (longest {longest} words) -> {args.out}\n")
+
+
 # ---- the build ---------------------------------------------------------------------------------------------------
 
 
@@ -1271,6 +1500,9 @@ class Build:
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["add-work"]:
+        return add_work_main(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument(
         "--banks", type=int, required=True, help="banks to plan; the build stops early once every kind is full"

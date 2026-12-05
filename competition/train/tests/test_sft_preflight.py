@@ -48,6 +48,21 @@ class PickerRowTests(unittest.TestCase):
         errors = picker_errors(row(cite=("ep_c", 1, "The reunion will be in Madrid")))
         self.assertIn("pk-1: its own target does not score 1 against its gold", errors)
 
+    def test_a_work_line_first_on_an_arm_row_passes_and_elsewhere_is_refused(self):
+        def with_work(r, target_keys=("work", "answer", "evidence"), work="turn 3 of 2026-09-01: Lisbon, 12 March"):
+            target = json.loads(r["prompt"][-1]["content"]) | {"work": work}
+            r["prompt"][-1]["content"] = json.dumps({k: target[k] for k in target_keys})
+            r["gold"] = {"work": work, **r["gold"]}
+            return r
+
+        self.assertEqual(picker_errors(with_work(row(system=PICKER_SYSTEM))), [])
+        self.assertEqual(
+            picker_errors(with_work(row())), ["pk-1: a work line on a row that is not in the arm's layout"]
+        )
+        late = with_work(row(system=PICKER_SYSTEM), ("answer", "evidence", "work"))
+        self.assertEqual(picker_errors(late), ["pk-1: work is not the first key of the target and of the gold"])
+        self.assertTrue(picker_errors(with_work(row(system=PICKER_SYSTEM), work="word " * 41)))
+
     def test_a_row_without_its_system_turn_is_refused(self):
         self.assertEqual(picker_errors(row(roles=False)), ["pk-1: picker roles"])
 

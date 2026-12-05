@@ -63,6 +63,18 @@ class ScoreTests(unittest.TestCase):
         self.assertEqual(score_row(row(), json.dumps({"answer": ANSWER}))["score"], 0.0)
         self.assertEqual(score_row(row(), "```json\n" + reply(ANSWER, RIGHT) + "\n```")["score"], 1.0)
 
+    def test_a_work_line_before_the_answer_is_ignored(self):
+        def with_work(content, work="hit 0 says Lisbon; ep_c says Madrid"):
+            return json.dumps({"work": work, **json.loads(content)})
+
+        for r, content in ((row(), reply(ANSWER, RIGHT)), (row(("null",), answer=None, keys=[]), reply(None))):
+            self.assertEqual(score_row(r, with_work(content)), score_row(r, content))
+        self.assertEqual(
+            score_row(row(), with_work(reply("Madrid", RIGHT), "Lisbon, 12 March"))["answer_right"], False
+        )
+        gold = {"work": "turn 3 of ep_a: Lisbon, 12 March", **row()["gold"]}
+        self.assertEqual(validate_row(row(**gold)), [])
+
     def test_a_quote_not_verbatim_in_the_hit_it_names_scores_zero(self):
         self.assertEqual(score_row(row(), reply(ANSWER, ("ep_a", 3, "the reunion is in Lisbon")))["score"], 0.0)
         self.assertEqual(score_row(row(), reply(ANSWER, ("ep_a", 7, "moved the reunion to Lisbon")))["score"], 0.0)

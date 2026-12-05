@@ -1,5 +1,6 @@
 """Tests for gen.picker_dialog: the gold worked out from relative phrases, the plan, the chat checks, hits, quotes, both
-layouts, and a whole build against a fake LLM (rows valid, null rows without their support, resume, budget).
+layouts, a whole build against a fake LLM (rows valid, null rows without their support, resume, budget), and the
+"work" line of arm-layout rows.
 
 Run from competition/data: python3 -m pytest -q tests
 """
@@ -338,6 +339,120 @@ class Build(unittest.TestCase):
             calls = fake.calls
             self._run(tmp, 0.01, fake)  # the budget counts the earlier run's spend: no new call
             self.assertEqual(fake.calls, calls)
+
+
+PHRASES = (
+    ["yesterday", "two days ago", "last weekend", "two weekends ago", "last week", "last month", "next month"]
+    + ["last year"]
+    + [f"last {d}" for d in pd.WEEKDAYS]
+    + [f"{pd.NUMBER[n]} years ago" for n in range(2, 11)]
+)
+
+
+def phrase_of(words):
+    return max((p for p in PHRASES if words.endswith(" " + p)), key=len)
+
+
+class WorkLines(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with tempfile.TemporaryDirectory() as tmp:
+            cls.rows = Build._run(None, tmp, 10.0, FakeLLM(support_words(1, 4)), banks=4, n=48)
+        cls.arm = [r for r in cls.rows if r["meta"]["layout"] == "arm"]
+
+    def test_the_build_covers_every_kind_in_the_arm_layout(self):
+        self.assertEqual({r["meta"]["kind"] for r in self.arm}, set(pd.MIX))
+        self.assertTrue(any(r["meta"]["layout"] == "ours" for r in self.rows))
+
+    def test_arm_rows_open_with_a_short_work_line(self):
+        for r in self.arm:
+            out = pd.add_work(r)
+            work = out["gold"]["work"]
+            self.assertEqual(list(out["gold"])[0], "work", r["id"])
+            target = json.loads(out["prompt"][-1]["content"])
+            self.assertEqual(list(target), ["work", "answer", "evidence"], r["id"])
+            self.assertEqual(target["work"], work)
+            self.assertTrue(0 < len(work.split()) <= pd.WORK_WORDS, work)
+            self.assertEqual(validate_row(out), [], r["id"])
+            self.assertEqual(pd.work_faults(out), [], r["id"])
+            old = json.loads(r["prompt"][-1]["content"])
+            self.assertEqual((target["answer"], target["evidence"]), (old["answer"], old["evidence"]))
+            self.assertEqual(pd.add_work(out), out)  # a second pass changes nothing
+
+    def test_ours_rows_are_unchanged(self):
+        for r in self.rows:
+            if r["meta"]["layout"] == "ours":
+                self.assertEqual(pd.add_work(r), r)
+                self.assertNotIn("work", r["gold"])
+
+    def test_answerable_work_holds_the_answer_and_only_dates_from_the_support(self):
+        for r in self.arm:
+            meta, work = r["meta"], pd.work_line(r)
+            refs = meta["support"] + meta["decoys"]
+            days = {x["id"].split("_")[1] for x in refs}
+            allowed = set(days)
+            if meta["kind"] == "relative":
+                s = meta["support"][0]
+                got = pd.resolve(phrase_of(s["words"]), D(s["id"].split("_")[1]))
+                allowed |= {str(got[k]) for k in ("day", "end") if k in got}
+            self.assertLessEqual(set(re.findall(r"\d{4}-\d\d-\d\d", work)), allowed, work)
+            if meta["kind"] == "null":
+                self.assertFalse(any(keys_present(work, [g]) for g in meta["keys"]), work)
+            else:
+                self.assertTrue(keys_present(work, r["gold"]["keys"]), work)
+
+    def test_null_rows_say_why(self):
+        nulls = [r for r in self.arm if r["meta"]["kind"] == "null"]
+        self.assertTrue(nulls)
+        for r in nulls:
+            work = pd.work_line(r)
+            self.assertTrue(work.startswith("no hit "), work)
+            self.assertIn(r["meta"]["about"], work)
+            self.assertEqual(
+                work.count(" is only a wish") + work.count("'s;") + work.endswith("'s"), len(r["meta"]["decoys"])
+            )
+
+    def test_a_gold_not_derivable_from_the_support_is_refused(self):
+        for kind in ("relative", "list", "speaker", "derive"):
+            r = next(x for x in self.arm if x["meta"]["kind"] == kind)
+            bad = r | {"meta": r["meta"] | {"answers": r["meta"]["answers"] | {"iso": "1999-01-01"}, "keys": ["x"]}}
+            with self.assertRaises(ValueError, msg=kind):
+                pd.work_line(bad)
+
+    def test_work_faults(self):
+        r = pd.add_work(self.arm[0])
+        ours = next(x for x in self.rows if x["meta"]["layout"] == "ours")
+        self.assertEqual(pd.work_faults(ours), [])
+        target = json.loads(r["prompt"][-1]["content"])
+
+        def with_target(row, obj, gold=None):
+            content = json.dumps(obj)
+            return (
+                row
+                | {"prompt": [*row["prompt"][:-1], {"role": "assistant", "content": content}]}
+                | ({"gold": gold} if gold else {})
+            )
+
+        moved = {"answer": target["answer"], "work": target["work"], "evidence": target["evidence"]}
+        self.assertIn("work is not the first key of the target and of the gold", pd.work_faults(with_target(r, moved)))
+        other = with_target(r, target | {"work": "turn 1 of 2020-01-01"})
+        self.assertIn("the target's work line is not the gold's", pd.work_faults(other))
+        long = " ".join(["word"] * (pd.WORK_WORDS + 1))
+        self.assertTrue(pd.work_faults(with_target(r, target | {"work": long}, r["gold"] | {"work": long})))
+        on_ours = ours | {"gold": {"work": "x", **ours["gold"]}}
+        self.assertEqual(pd.work_faults(on_ours), ["a work line on a row that is not in the arm's layout"])
+
+    def test_the_pass_over_a_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src, out = Path(tmp) / "rows.jsonl", Path(tmp) / "rows.work.jsonl"
+            src.write_text("".join(json.dumps(r) + "\n" for r in self.rows))
+            with mock.patch("sys.stdout"):
+                pd.main(["add-work", str(src), str(out)])
+            got = [json.loads(x) for x in out.read_text().splitlines()]
+            self.assertEqual([r["id"] for r in got], [r["id"] for r in self.rows])
+            self.assertEqual(sum("work" in r["gold"] for r in got), len(self.arm))
+            with self.assertRaises(SystemExit):
+                pd.main(["add-work", str(src), str(src)])
 
 
 if __name__ == "__main__":

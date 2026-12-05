@@ -26,7 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "eval"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "data"))
 from gen.picker import PICKER_PROMPT  # noqa: E402
-from gen.picker_dialog import PICKER_SYSTEM  # noqa: E402
+from gen.picker_dialog import PICKER_SYSTEM, work_faults  # noqa: E402
 from memeval.items import load_items  # noqa: E402
 from memeval.prompt import SYSTEM_PROMPT, build_messages  # noqa: E402
 from picker.rows import validate_row  # noqa: E402
@@ -117,10 +117,12 @@ def _replay_errors(row: dict) -> list[str]:
 
 def picker_errors(row: dict) -> list[str]:
     """An evidence-picker row: [system, user, assistant] under the frozen picker prompt or the LoCoMo arm's (the
-    dialog-bank rows' target layout), and a well-formed row whose own target scores 1 against its gold."""
+    dialog-bank rows' target layout), and a well-formed row whose own target scores 1 against its gold. An arm-layout
+    target may open with a short "work" line (gen.picker_dialog.work_line), first in target and gold alike; an
+    ours-layout row has none."""
     if [m["role"] for m in row.get("prompt", [])] != ["system", "user", "assistant"]:
         return [f"{row.get('id')}: picker roles"]
-    errors = [f"{row['id']}: {e}" for e in validate_row(row)]
+    errors = [f"{row['id']}: {e}" for e in validate_row(row) + work_faults(row)]
     if row["prompt"][0]["content"] not in (PICKER_PROMPT, PICKER_SYSTEM):
         errors.append(
             f"{row['id']}: the system prompt is neither the frozen PICKER_PROMPT nor the arm's PICKER_SYSTEM"
