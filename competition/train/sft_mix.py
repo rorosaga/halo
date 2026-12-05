@@ -6,7 +6,7 @@ every short row, and --replay_n of its tool/replay rows (stratified by family). 
 run's (sft_dataset.py's seeded memory sources and the picker validation rows) plus --dev_n dev rows.
 
 It writes a small export folder OUT/export (train.sft.jsonl, train.jsonl and the validation pair, the layout
-sft_dataset.py and sft_preflight.py read), OUT/picker_train.jsonl (picker train rows then dialog rows) and
+sft_dataset.py and sft_preflight.py read), OUT/picker_train.jsonl (picker train rows, then dialog rows, then teacher rows) and
 OUT/picker_eval.jsonl (picker validation rows then dev rows), and OUT/mix.json (counts, shas, seeds). The dataset
 folder is then built by the existing script, so no split logic lives here:
   sft_dataset.py OUT/export FOLDER --max_whole_tokens 16000 --picker OUT/picker_train.jsonl --picker_eval OUT/picker_eval.jsonl
@@ -94,6 +94,8 @@ def main() -> None:
     ap.add_argument("--picker", required=True, help="picker train rows, all kept")
     ap.add_argument("--picker_eval", required=True, help="picker validation rows, all kept in the eval split")
     ap.add_argument("--short", required=True, help="the short rows' file; their ids are kept whole")
+    ap.add_argument("--teacher", help="teacher rows (same layout as the dialog rows), all kept, after the dialog rows")
+    ap.add_argument("--dialog_n", type=int, help="sample this many --dialog rows, by kind and layout (default: all)")
     ap.add_argument("--dev", help="dev rows for the eval split (same layout as the dialog rows)")
     ap.add_argument("--dev_n", type=int, default=100)
     ap.add_argument("--memory_n", type=int, default=1200)
@@ -129,7 +131,15 @@ def main() -> None:
         dev = dev[: args.dev_n]
         if len(dev) < args.dev_n:
             sys.exit(f"--dev has {len(dev)} rows, fewer than --dev_n {args.dev_n}")
-    for r in dialog + dev:
+    if args.dialog_n is not None:
+        dialog = stratified(
+            dialog, lambda r: (r["meta"].get("kind"), r["meta"].get("layout")), args.dialog_n, args.seed
+        )
+    teacher = read(Path(args.teacher)) if args.teacher else []
+    ids = [r["id"] for r in dialog + teacher + picker]
+    if len(set(ids)) != len(ids):
+        sys.exit("duplicate ids among the dialog, teacher and picker rows")
+    for r in dialog + teacher + dev:
         if [m["role"] for m in r["prompt"]] != ["system", "user", "assistant"]:
             sys.exit(f"{r['id']}: not [system, user, assistant]")
 
@@ -137,7 +147,7 @@ def main() -> None:
     shas = {
         "train.sft.jsonl": write(out / "export/train.sft.jsonl", train_sft),
         "train.jsonl": write(out / "export/train.jsonl", [meta[r["id"]] for r in train_sft if r["id"] in meta]),
-        "picker_train.jsonl": write(out / "picker_train.jsonl", picker + dialog),
+        "picker_train.jsonl": write(out / "picker_train.jsonl", picker + dialog + teacher),
         "picker_eval.jsonl": write(out / "picker_eval.jsonl", picker_eval + dev),
     }
     for name in (
@@ -155,8 +165,10 @@ def main() -> None:
     replay_tokens = sum(meta[r["id"]]["n_tokens_row"] for r in replay)
     p_tokens, method = token_count(picker, args.tokenizer)
     d_tokens, _ = token_count(dialog, args.tokenizer)
+    t_tokens, _ = token_count(teacher, args.tokenizer)
     counts = {
         "dialog": len(dialog),
+        "teacher": len(teacher),
         "picker": len(picker),
         "memory_sampled": len(memory),
         "short": len(short),
@@ -164,8 +176,14 @@ def main() -> None:
         "eval_picker": len(picker_eval),
         "eval_dev": len(dev),
     }
-    total_rows = sum(counts[k] for k in ("dialog", "picker", "memory_sampled", "short", "replay"))
-    tokens = {"dialog": d_tokens, "picker": p_tokens, "memory_and_short": mem_tokens, "replay": replay_tokens}
+    total_rows = sum(counts[k] for k in ("dialog", "teacher", "picker", "memory_sampled", "short", "replay"))
+    tokens = {
+        "dialog": d_tokens,
+        "teacher": t_tokens,
+        "picker": p_tokens,
+        "memory_and_short": mem_tokens,
+        "replay": replay_tokens,
+    }
     report = {
         "seed": args.seed,
         "counts": counts,

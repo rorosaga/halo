@@ -166,6 +166,15 @@ def sft_lora_locomo(
     return _sft_named(max_steps, run, save_strategy, config)
 
 
+# LoCoMo-fix run 2: 1.6 hours at 7.49 is 11.98 dollars (the brief's 12 dollar cap); the epoch checkpoints saved before a
+# timeout stay on the volume.
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=int(1.6 * 3600))
+def sft_lora_locomo2(
+    max_steps: int = -1, run: str = "", save_strategy: str = "", config: str = "sft-locomo2-ministral3-8b-lora.yaml"
+) -> int:
+    return _sft_named(max_steps, run, save_strategy, config)
+
+
 # Stage 2: DPO against planted instructions, LoRA on the merged SFT model, one B200. The default config is the plan
 # of record (pairs up to 16k per sequence, one epoch); dpo-long-ministral3-8b-lora.yaml takes pairs up to 36k.
 @app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=8 * 3600)

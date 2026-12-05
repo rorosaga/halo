@@ -1,0 +1,64 @@
+# LoCoMo-fix run 2: continue from run 1's epoch 1 (merged sft-locomo-e1-merged; run 1's epochs tie on dev-200, e1 has the
+# lower eval loss). Per epoch: the teacher rows, 1,000 sampled run-1 dialog rows, all picker train rows, 600 memory rows
+# plus the 200 short rows, 200 tool/replay rows (sft_mix.py --teacher/--dialog_n/--memory_n/--replay_n builds the
+# folder's inputs). Same eval split as run 1. Differences from run 1: the start model, the mix, the output folder.
+# Launch: scripts/launch_sft.sh with RUN=locomo2 (folder hc-sft-locomo2, this file's name sft-locomo2-...).
+
+# --- Model ---
+model_name_or_path: /mnt/halo/checkpoints/sft-locomo-e1-merged
+use_liger_kernel: false
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/hc-sft-locomo2
+conversation_field: prompt              # halo-data rows carry the whole conversation here
+tools_field: tools                      # replay rows' tool schemas (JSON text); null on memory rows
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.05
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+num_train_epochs: 2.0                 # each epoch saved; the pick is dev-200 (LOCOMO-PLAN section 4)
+per_device_train_batch_size: 1        # rows are long: one per step, the effective batch comes from accumulation
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 5.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 20
+
+# --- Length. The eval reads a source over 45,000 characters in parts (run.sh's chunked default, 19:05), the cut the
+# training chunk rows use, so long sources train as chunk rows and halo-data's export keeps whole rows up to 36,000
+# tokens (RUNBOOK section 1). MEASURED on one B200: peak = 17.6 GB + 1.74 GB per 1k tokens, so a 36,864-token row
+# needs ~82 GB; one row per micro-batch, so shorter rows are not padded to this cap. An H200 (141 GB) holds it too.
+# Rows above max_length are dropped silently except for a "Filtered out N/M" line: pre-filter the data instead. ---
+max_length: 36864
+packing: false
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/sft-locomo2
+save_strategy: epoch                  # one checkpoint per epoch; the pick is memeval's on the validation split
+save_total_limit: 3
+save_only_model: true
+eval_strategy: steps
+eval_steps: 50                        # 197 rows (the record's 97 plus 100 dev), 33 s a read (smoke): 13 evals over 670 steps
+log_decoded_samples: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+enable_efficiency_metrics: true      # logs tokens/s and peak allocated memory per step
+dataloader_num_workers: 2
+
+# --- Chat template. The base's own with its default system prompt off: replay rows carry no system turn and render
+# as a server reading tekken.json sends them (token for token, checked against mistral_common); memory rows carry
+# our system prompt and render the same under both. The merge puts the base's own files back. ---
+chat_template: /opt/hc/configs/ministral3-train.jinja
+force_chat_template: true
+assistant_message_template: "[/INST]"
