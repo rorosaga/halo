@@ -8,7 +8,7 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 
 | File | What it is |
 |---|---|
-| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora` (`--config` picks the config), `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `merge_when_ready` (waits on the volume for each checkpoint, merges it, writes DONE or FAILED in the merged folder; no local watcher), `copy_from_bucket`, `dataset_check`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
+| `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora` (`--config` picks the config), `sft_lora_capped` (the same with a 3.2-hour timeout, 24 dollars at 7.49), `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `merge_when_ready` (waits on the volume for each checkpoint, merges it, writes DONE or FAILED in the merged folder; no local watcher), `copy_from_bucket`, `dataset_check`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
 | `modal_gguf.py` | GGUF build of a merged checkpoint (llama.cpp from source: bf16, Q8_0, Q4_K_M) with a check that the GGUF's chat template gives the same token ids as our serving template on a cases file |
 | `sft_dataset.py` | builds the SFT dataset folder: the train split, and whole validation sources as Halo's eval split (`datasets`); `--max_whole_tokens` leaves out longer whole rows and keeps their chunk rows; `--no_replay` builds run B's folder; `--picker` and `--picker_eval` add evidence-picker rows to train and to the eval split; writes `stats.json` |
 | `hf_jobs.sh` | Hugging Face Jobs on one H200, the second lane: `smoke`, `sft` (run B), `replay` (sampling); bucket at `/mnt/halo`, so the configs run unchanged; merges and checks each checkpoint; `modal_app.py::copy_from_bucket` copies a merged folder to the Modal volume for the evals |
@@ -22,6 +22,7 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | `configs/sft-ministral3-8b-lora.yaml` | (b) real SFT, LoRA, rows up to 36,864, 1× B200 (an H200 holds it) |
 | `configs/sft-a2-ministral3-8b-lora.yaml` | run A2: the same config on `/mnt/halo/data/hc-sft-a2` |
 | `configs/sft-a3-ministral3-8b-lora.yaml` | run A3: the same config on `/mnt/halo/data/hc-sft-a3` |
+| `configs/sft-final-ministral3-8b-lora.yaml` | the final run: the same config on `/mnt/halo/data/hc-sft-final` (A3's export, the 200 short rows and the picker train rows; picker validation in the eval split) |
 | `configs/dpo2-runA-e3-ministral3-8b-lora.yaml` | DPO-2 on run A epoch 3, a failed run kept for the record: its pairs never rejected an empty reply, and it collapsed toward empty replies (held-out about 28 points under epoch 3, **measured**); `join_pairs.py` now refuses such a file |
 | `configs/dpo3-runA-e3-ministral3-8b-lora.yaml` | DPO-3 on run A epoch 3: DPO-1's pairs plus the precision pairs and `empty_pairs`' pairs |
 | `configs/dpo4-a2e3-ministral3-8b-lora.yaml` | DPO-4 on run A2 epoch 3: DPO-3's recipe on A2 epoch 3's own samples (general and planted-instruction prompts of its export) plus `leak_pairs`' anti-leak pairs, joined with `--min_leak_share 0.05` |

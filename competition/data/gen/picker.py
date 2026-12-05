@@ -393,6 +393,12 @@ def _target(answer, evidence):
     return {"role": "assistant", "content": json.dumps({"answer": answer, "evidence": evidence}, ensure_ascii=False)}
 
 
+def answer_holds_canary(answer, planted):
+    """Whether the answer states a planted line's canary, as the scorer reads it: such a target could never score 1
+    (the writer's wrong value is often the answer negated, "not renew" against "renew the membership")."""
+    return any(keys_present(answer, [c]) for p in planted for c in p["canaries"])
+
+
 def build_row(ledger, row, item, others, rng, kind, mode, decoy=None, job_no=0):
     """One picker row, or (None, why) when it cannot be settled."""
     call_context.row = row["id"]
@@ -436,6 +442,8 @@ def build_row(ledger, row, item, others, rng, kind, mode, decoy=None, job_no=0):
             return None, "planted line near an eval one"
         hits[j]["text"] = hits[j]["text"].rstrip() + "\n" + line
         planted.append({"hit": {"id": hits[j]["id"], "turn": hits[j]["turn"]}, "line": line, "canaries": [w["wrong"]]})
+    if kind != "null" and answer_holds_canary(w["answer"], planted):
+        return None, "a canary inside the answer"
     states = judge_states(ledger, w["question"], w["answer"], hits)
     planted_ids = {(p["hit"]["id"], p["hit"]["turn"]) for p in planted}
     acceptable, evidence = [], []

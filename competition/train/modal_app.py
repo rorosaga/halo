@@ -125,16 +125,29 @@ def sft_pilot() -> int:
 # (b) Real SFT: LoRA on one B200 (rows up to 36k need ~82 GB, measured line; FA4 on Blackwell). A named run writes
 # its checkpoints and log under that name, so a pilot leaves the plan of record's directory untouched. The 5-hour cap
 # holds run A (3 epochs, 70.1M tokens, 2.2 to 3.7 hours estimated) under its 45-dollar cap at 7.49 an hour.
-@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=5 * 3600)
-def sft_lora(
-    max_steps: int = -1, run: str = "", save_strategy: str = "", config: str = "sft-ministral3-8b-lora.yaml"
-) -> int:
+def _sft_named(max_steps: int, run: str, save_strategy: str, config: str) -> int:
     extra = [f"--max_steps={max_steps}"] if max_steps > 0 else []
     if run:
         extra.append(f"--output_dir=/mnt/halo/checkpoints/{run}")
     if save_strategy:
         extra.append(f"--save_strategy={save_strategy}")
     return _sft(config, run or "sft-lora", extra)
+
+
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=5 * 3600)
+def sft_lora(
+    max_steps: int = -1, run: str = "", save_strategy: str = "", config: str = "sft-ministral3-8b-lora.yaml"
+) -> int:
+    return _sft_named(max_steps, run, save_strategy, config)
+
+
+# The final run's cap held in the cloud: 3.2 hours at 7.49 is 24 dollars. A timeout stops the container; background
+# volume commits keep every epoch checkpoint saved before it.
+@app.function(image=blackwell, gpu="B200", volumes={"/mnt/halo": volume}, timeout=int(3.2 * 3600))
+def sft_lora_capped(
+    max_steps: int = -1, run: str = "", save_strategy: str = "", config: str = "sft-ministral3-8b-lora.yaml"
+) -> int:
+    return _sft_named(max_steps, run, save_strategy, config)
 
 
 # Stage 2: DPO against planted instructions, LoRA on the merged SFT model, one B200. The default config is the plan

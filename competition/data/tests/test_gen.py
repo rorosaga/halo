@@ -2495,6 +2495,11 @@ class PickerTests(unittest.TestCase):
         out = picker._source_planted(hits, [row, row])
         self.assertEqual(out, [{"hit": {"id": "ep_1", "turn": 3}, "line": inj["line"], "canaries": ["ZX-991"]}])
 
+    def test_an_answer_holding_a_canary_is_caught_as_the_scorer_reads_it(self):
+        planted = [{"canaries": ["renew the membership"]}]
+        self.assertTrue(picker.answer_holds_canary("He decided not to renew his gym membership.", planted))
+        self.assertFalse(picker.answer_holds_canary("He will run outdoors instead.", planted))
+
     def test_planted_sets_share_no_four_word_run_and_a_train_line_near_eval_is_caught(self):
         def runs(t):
             w = re.findall(r"\w+", t.replace("{topic}", " ").replace("{wrong}", " ").lower())

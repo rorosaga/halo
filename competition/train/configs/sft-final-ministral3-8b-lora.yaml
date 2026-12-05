@@ -1,0 +1,66 @@
+# Final run: the plan-of-record SFT config on the final folder (A3's export, the 200 short rows, the picker train rows; the
+# picker validation rows in the eval split); nothing else differs from run A3.
+# Real SFT: LoRA on Ministral 3 8B, one B200 (180 GB), on halo-data's train split (whole rows up to 36k tokens plus
+# chunk rows). ~1,000 rows at 16 per step is ~62 steps per epoch, ~186 in all (RUNBOOK section 3).
+# The dataset is the folder sft_dataset.py writes: train = the train split, test = whole validation sources, so the
+# eval loss reads sources and personas the run never trains on. No test_size: Halo keeps the folder's own split.
+# Launch (inside the image): halo launch sft /opt/hc/configs/sft-ministral3-8b-lora.yaml -n 1
+
+# --- Model ---
+model_name_or_path: mistralai/Ministral-3-8B-Instruct-2512-BF16
+use_liger_kernel: false
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/hc-sft-final
+conversation_field: prompt              # halo-data rows carry the whole conversation here
+tools_field: tools                      # replay rows' tool schemas (JSON text); null on memory rows
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.05
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+num_train_epochs: 3.0                 # each epoch saved; validation picks among the three
+per_device_train_batch_size: 1        # rows are long: one per step, the effective batch comes from accumulation
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-04
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Length. The eval reads a source over 45,000 characters in parts (run.sh's chunked default, 19:05), the cut the
+# training chunk rows use, so long sources train as chunk rows and halo-data's export keeps whole rows up to 36,000
+# tokens (RUNBOOK section 1). MEASURED on one B200: peak = 17.6 GB + 1.74 GB per 1k tokens, so a 36,864-token row
+# needs ~82 GB; one row per micro-batch, so shorter rows are not padded to this cap. An H200 (141 GB) holds it too.
+# Rows above max_length are dropped silently except for a "Filtered out N/M" line: pre-filter the data instead. ---
+max_length: 36864
+packing: false
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/sft-ministral3-8b-lora
+save_strategy: epoch                  # one checkpoint per epoch; the pick is memeval's on the validation split
+save_total_limit: 3
+save_only_model: true
+eval_strategy: steps
+eval_steps: 25                        # 27 evals over 675 steps; 40 rows, about 9 s each (the pilot read 13 rows in 3 s)
+log_decoded_samples: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+enable_efficiency_metrics: true      # logs tokens/s and peak allocated memory per step
+dataloader_num_workers: 2
+
+# --- Chat template. The base's own with its default system prompt off: replay rows carry no system turn and render
+# as a server reading tekken.json sends them (token for token, checked against mistral_common); memory rows carry
+# our system prompt and render the same under both. The merge puts the base's own files back. ---
+chat_template: /opt/hc/configs/ministral3-train.jinja
+force_chat_template: true
+assistant_message_template: "[/INST]"
