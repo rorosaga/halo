@@ -60,7 +60,11 @@ volume = modal.Volume.from_name("halo-runs", create_if_missing=True, version=2)
 app = modal.App("halo-hc-ministral3")
 # The model and image are public, so training needs no token. The White Circle key rides along only when the
 # launching shell has it, so the SFT jobs never need it.
-WC_SECRETS = [modal.Secret.from_local_environ(["WHITECIRCLE_API_KEY"])] if "WHITECIRCLE_API_KEY" in os.environ else []
+# The key, and the account's environment and policy ids that reward/wc_paced.py reads (they are not in the YAML).
+WC_VARIABLES = [
+    v for v in ("WHITECIRCLE_API_KEY", "WHITECIRCLE_ENVIRONMENT_ID", "WHITECIRCLE_POLICY_IDS") if v in os.environ
+]
+WC_SECRETS = [modal.Secret.from_local_environ(WC_VARIABLES)] if "WHITECIRCLE_API_KEY" in os.environ else []
 
 
 def _prepare() -> None:

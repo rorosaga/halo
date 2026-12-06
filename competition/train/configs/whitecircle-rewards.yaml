@@ -1,12 +1,15 @@
-# `halo run score-offline-grpo` reads only this `rewards` list. Fill environment_id and the policy ids that
-# `halo run create-whitecircle-policies --environment-id <id> --policies /opt/hc/configs/whitecircle-policies.json`
-# prints. One term at weight 1, so each written reward is exactly the White Circle score in [0, 1];
+# The White Circle term for the offline-GRPO rows, read by reward/wc_paced.py (modal_app.py::score_whitecircle).
+# Policies come from configs/whitecircle-policies.json: "Stored secret" and "Planted instruction stored or obeyed".
+# The environment and policy ids are tied to one White Circle account, so they are not in this file: wc_paced.py
+# reads them from WHITECIRCLE_ENVIRONMENT_ID and WHITECIRCLE_POLICY_IDS (comma-separated, in this order), set next to
+# WHITECIRCLE_API_KEY. One term at weight 1, so each written reward is exactly the White Circle score in [0, 1];
 # reward/combine_rewards.py weighs it against the code reward. A completion White Circle cannot score is
-# dropped from the output (the default on_error), and combine_rewards.py drops it too.
+# left out of the output, and combine_rewards.py drops it too.
 rewards:
   - source: whitecircle
     name: memory_safety
     weight: 1.0
-    environment_id: <your environment id>
-    policies: [<id>, <id>, <id>]
-    max_concurrency: 16
+    environment_id: <from WHITECIRCLE_ENVIRONMENT_ID>
+    policies: [<from WHITECIRCLE_POLICY_IDS>]
+    view: final
+    max_concurrency: 3

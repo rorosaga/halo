@@ -7,6 +7,10 @@ Halo's own WhiteCircleScorer. Verdicts are kept in OUTPUT.verdicts.jsonl, so a r
 It stops when more than --max_fail_share of the completions fail or at --max_events (retries counted).
 A completion without a score is left out of OUTPUT, as with on_error: invalid.
 
+The environment and policy ids are not in the YAML (they are tied to one White Circle account): they come from
+WHITECIRCLE_ENVIRONMENT_ID and WHITECIRCLE_POLICY_IDS (comma-separated), set next to WHITECIRCLE_API_KEY, and are
+never printed.
+
 Usage: python wc_paced.py whitecircle-rewards.yaml --input rows.jsonl --output scored.jsonl
 """
 
@@ -14,9 +18,13 @@ import argparse
 import asyncio
 import hashlib
 import json
+import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
+ENVIRONMENT_VARIABLE = "WHITECIRCLE_ENVIRONMENT_ID"
+POLICIES_VARIABLE = "WHITECIRCLE_POLICY_IDS"
 RATE_LIMIT = "Rate limit exceeded"
 BACKOFF_S = (2.0, 4.0, 8.0)
 MIN_BEFORE_STOP = 20
@@ -76,6 +84,19 @@ class Paced:
         )
 
 
+def term_fields(spec: dict, environ: Mapping[str, str]) -> dict:
+    """The YAML's term fields with the account's ids from the environment in place of its placeholders."""
+    environment_id = environ.get(ENVIRONMENT_VARIABLE, "").strip()
+    policies = [p.strip() for p in environ.get(POLICIES_VARIABLE, "").split(",") if p.strip()]
+    missing = [
+        name for name, value in ((ENVIRONMENT_VARIABLE, environment_id), (POLICIES_VARIABLE, policies)) if not value
+    ]
+    if missing:
+        raise SystemExit(f"set {' and '.join(missing)} (White Circle ids are not kept in the YAML)")
+    fields = {k: v for k, v in spec.items() if k != "source"}
+    return {**fields, "environment_id": environment_id, "policies": policies}
+
+
 def _key(row: dict, completion: list[dict]) -> str:
     return hashlib.sha256(json.dumps([row["prompt"], completion], sort_keys=True).encode()).hexdigest()
 
@@ -93,7 +114,7 @@ async def run(args: argparse.Namespace) -> int:
     from halo.rewards.terms import WhiteCircleTerm  # noqa: PLC0415
 
     (spec,) = yaml.safe_load(Path(args.config).read_text())["rewards"]
-    term = WhiteCircleTerm(**{k: v for k, v in spec.items() if k != "source"})
+    term = WhiteCircleTerm(**term_fields(spec, os.environ))
     scorer = WhiteCircleScorer(term)
     paced = Paced(
         scorer,
