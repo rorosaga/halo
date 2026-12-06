@@ -6,6 +6,7 @@ own Halo is the code that trains. Run from the repo root: `modal run competition
 See RUNBOOK.md next to this file.
 """
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -46,7 +47,7 @@ def halo_image(arch: str) -> modal.Image:
         .env(ENV)
         .add_local_dir(WORK / "configs", "/opt/hc/configs")
         .add_local_dir(WORK / "reward", "/opt/hc/reward")
-        .add_local_python_source("export_check")
+        .add_local_python_source("export_check", "interp")
     )
 
 
@@ -253,6 +254,35 @@ def merge_adapter(adapter_dir: str, output_dir: str) -> int:
         shutil.copy(Path(BASE_TOKENIZER_DIR) / name, Path(output_dir) / name)
     volume.commit()
     return _run(["python", "-m", "export_check", output_dir, BASE_TOKENIZER_DIR], "export-check")
+
+
+# W(a) = REC + a * (CAND - REC), tensor by tensor in float32 and cast to bf16, written beside the two merged folders
+# with REC's config and tokenizer (interp.py). CPU only; one output shard in memory at a time. Keys, shapes and dtypes
+# must match or nothing is written. Leaves DONE (or FAILED) in the output folder, then runs export_check.py.
+@app.function(image=hopper, cpu=4, memory=32768, volumes={"/mnt/halo": volume}, timeout=30 * 60, retries=0)
+def interpolate(rec_dir: str, cand_dir: str, output_dir: str, a: float) -> int:
+    from interp import interpolate as lerp_folders  # noqa: PLC0415 (torch is in the image, not on the launcher)
+
+    volume.reload()
+    out = Path(output_dir)
+    try:
+        n = lerp_folders(rec_dir, cand_dir, output_dir, a)
+        sys.stdout.write(f"[hc] interpolate a={a}: {n} tensors -> {output_dir}\n")
+        for index in sorted(out.glob("*.index.json")):
+            sys.stdout.write(f"[hc] sha256 {index.name} {hashlib.sha256(index.read_bytes()).hexdigest()}\n")
+        for shard in sorted(out.glob("*.safetensors")):
+            sys.stdout.write(f"[hc] sha256 {shard.name} {hashlib.sha256(shard.read_bytes()).hexdigest()}\n")
+        rc = _run(
+            ["hf", "download", BASE_MODEL, *BASE_TOKENIZER_FILES, "--local-dir", BASE_TOKENIZER_DIR], "base-tokenizer"
+        )
+        rc = rc or _run(["python", "-m", "export_check", output_dir, BASE_TOKENIZER_DIR], "export-check")
+    except Exception as err:  # noqa: BLE001 (any failure leaves a FAILED marker)
+        sys.stdout.write(f"[hc] interpolate failed: {err}\n")
+        out.mkdir(parents=True, exist_ok=True)
+        rc = 1
+    (out / ("DONE" if rc == 0 else "FAILED")).write_text(f"{rec_dir} + {a} * ({cand_dir} - {rec_dir}) rc={rc}\n")
+    volume.commit()
+    return rc
 
 
 # Merges with no local watcher: waits on the volume for each adapter's trainer_state.json (the trainer writes it after
