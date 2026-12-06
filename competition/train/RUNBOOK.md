@@ -236,7 +236,7 @@ modal run competition/train/modal_app.py::dataset_check --path /mnt/halo/data/hc
 modal run --detach competition/train/modal_app.py::sft_lora   # a trial: --run <name> [--save-strategy epoch]
 modal app logs <app id>        # Ctrl-C once steps print; the run keeps going
 modal app list
-#    Run B: bash competition/train/hf_jobs.sh sft 2 <hours>   (H200; trains, merges and checks each checkpoint)
+#    Run B: bash competition/train/hf_jobs.sh sft sft-ministral3-8b-lora.yaml 2 <hours>   (H200; trains, merges and checks each checkpoint)
 # 5. After the run (it saves at each epoch): merge each epoch's checkpoint, pick by memeval on validation.
 #    merge_adapter copies the base's 7 tokenizer files over the merged folder and runs export_check.py: Halo's merge
 #    drops tekken.json and the special-token marks, and a server then reads no tool calls

@@ -66,6 +66,39 @@ def stratified(rows: list[dict], key, total: int, seed: int) -> list[dict]:
     return [r for r in rows if r["id"] in chosen]
 
 
+def draw_with_share(rows, meta, total, seed, share):
+    """`total` memory rows in which human_chat holds at least `share` of the tokens (the fewest human_chat rows that do).
+
+    Each side is drawn by `memory_key` strata as in a plain draw; the human_chat row count is the smallest that
+    reaches the share (found by bisection: its token total grows with the count)."""
+    hc = [r for r in rows if meta[r["id"]]["source_type"] == "human_chat"]
+    rest = [r for r in rows if meta[r["id"]]["source_type"] != "human_chat"]
+
+    def draw(n_hc):
+        return stratified(hc, lambda r: memory_key(meta[r["id"]]), n_hc, seed) + stratified(
+            rest, lambda r: memory_key(meta[r["id"]]), total - n_hc, seed
+        )
+
+    def hc_share(n_hc):
+        got = draw(n_hc)
+        tokens = sum(meta[r["id"]]["n_tokens_row"] for r in got)
+        in_hc = sum(meta[r["id"]]["n_tokens_row"] for r in got if meta[r["id"]]["source_type"] == "human_chat")
+        return in_hc / tokens
+
+    lo, hi = max(0, total - len(rest)), min(total, len(hc))
+    if hc_share(hi) < share:
+        sys.exit(f"human_chat share {share} is out of reach: {hc_share(hi):.3f} with {hi} rows")
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if hc_share(mid) >= share:
+            hi = mid
+        else:
+            lo = mid + 1
+    got = draw(lo)
+    order = {r["id"]: i for i, r in enumerate(rows)}
+    return sorted(got, key=lambda r: order[r["id"]])
+
+
 def memory_key(meta: dict):
     """Length (mode and bucket) and kind (source type, empty, sparse) of a memory row."""
     m = meta["meta"]
@@ -99,6 +132,11 @@ def main() -> None:
     ap.add_argument("--dev", help="dev rows for the eval split (same layout as the dialog rows)")
     ap.add_argument("--dev_n", type=int, default=100)
     ap.add_argument("--memory_n", type=int, default=1200)
+    ap.add_argument(
+        "--human_chat_share",
+        type=float,
+        help="keep human_chat at least this share of the memory rows' tokens (default: the pool's share)",
+    )
     ap.add_argument("--replay_n", type=int, default=400)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--tokenizer", help="tokenizer.json, to count the picker and dialog rows exactly")
@@ -120,7 +158,10 @@ def main() -> None:
     ]
     pool = [r for r in kept if r["id"] not in short_ids]
     short = [r for r in kept if r["id"] in short_ids]
-    memory = stratified(pool, lambda r: memory_key(meta[r["id"]]), args.memory_n, args.seed)
+    if args.human_chat_share is None:
+        memory = stratified(pool, lambda r: memory_key(meta[r["id"]]), args.memory_n, args.seed)
+    else:
+        memory = draw_with_share(pool, meta, args.memory_n, args.seed, args.human_chat_share)
     replay = stratified(replay_all, lambda r: r["family"], args.replay_n, args.seed)
 
     dialog, picker = read(Path(args.dialog)), read(Path(args.picker))

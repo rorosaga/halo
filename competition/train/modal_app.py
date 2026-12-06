@@ -333,6 +333,21 @@ def copy_from_bucket(bucket_path: str, output_dir: str) -> int:
     return _run(["python", "-m", "export_check", output_dir, BASE_TOKENIZER_DIR], "export-check")
 
 
+# The mirror of copy_from_bucket: a folder on this volume (a merged checkpoint) to the private bucket, so a Hugging Face
+# Jobs run can start from it (the bucket is mounted at /mnt/halo there). CPU only; the token reaches the container as a secret.
+@app.function(
+    image=hopper,
+    cpu=4,
+    memory=16384,
+    volumes={"/mnt/halo": volume},
+    timeout=30 * 60,
+    secrets=[modal.Secret.from_local_environ(["HF_TOKEN"])] if "HF_TOKEN" in os.environ else [],
+)
+def copy_to_bucket(source_dir: str, bucket_path: str) -> int:
+    volume.reload()
+    return _run(["hf", "buckets", "sync", source_dir, bucket_path], "copy-to-bucket")
+
+
 # Create the White Circle policies once and print the rewards block to paste into configs/whitecircle-rewards.yaml.
 @app.function(image=hopper, volumes={"/mnt/halo": volume}, secrets=WC_SECRETS)
 def create_policies(environment_id: str, dry_run: bool = True) -> int:

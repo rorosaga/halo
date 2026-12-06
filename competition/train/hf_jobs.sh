@@ -6,9 +6,9 @@
 #
 # usage, from the repository root:
 #   bash competition/train/hf_jobs.sh setup                     once: the private bucket halo-runs (shared with halo-eval)
-#   bash competition/train/hf_jobs.sh data DIR                  the folder sft_dataset.py wrote -> bucket data/hc-sft
+#   bash competition/train/hf_jobs.sh data DIR [NAME]           the folder sft_dataset.py wrote -> bucket data/NAME (default hc-sft)
 #   bash competition/train/hf_jobs.sh smoke CONFIG MINUTES [--dry-run]  10 steps of configs/CONFIG, then merge and check
-#   bash competition/train/hf_jobs.sh sft EPOCHS HOURS [--dry-run]   train, merge every checkpoint; HOURS is the cap
+#   bash competition/train/hf_jobs.sh sft CONFIG EPOCHS HOURS [--dry-run]  train configs/CONFIG, merge every checkpoint; HOURS is the cap
 #   bash competition/train/hf_jobs.sh replay PROMPTS MINUTES [--dry-run]  the base's answers to the replay prompts
 #   bash competition/train/hf_jobs.sh logs JOB_ID               follow a job; `hf jobs ps -a` lists them
 set -euo pipefail
@@ -16,7 +16,6 @@ set -euo pipefail
 NS=${HF_NAMESPACE:?set HF_NAMESPACE to the account or org that holds the credits}
 BUCKET=hf://buckets/$NS/halo-runs
 IMAGE=public.ecr.aws/whitecircle/halo:hopper-1.3.0 # H200 is Hopper: FA3, the image of the Modal H100 smoke
-OUT=/mnt/halo/checkpoints/sft-ministral3-8b-lora
 # The base repo's tokenizer files go over each merged folder and export_check.py checks them, as modal_app.merge_adapter does.
 BASE=mistralai/Ministral-3-8B-Instruct-2512-BF16
 hf=(uvx --from huggingface_hub hf)
@@ -52,7 +51,7 @@ case ${1:?setup, data, smoke, sft, replay or logs} in
   data)
     dir=${2:?DIR from sft_dataset.py}
     [[ -f $dir/dataset_dict.json ]] || { echo "$dir is not a save_to_disk folder" >&2; exit 1; }
-    "${hf[@]}" buckets sync "$dir" "$BUCKET/data/hc-sft"
+    "${hf[@]}" buckets sync "$dir" "$BUCKET/data/${3:-hc-sft}"
     ;;
   smoke)
     run_h200 "${3:?MINUTES}m" "${4:-}" \
@@ -61,9 +60,12 @@ case ${1:?setup, data, smoke, sft, replay or logs} in
           --eval_steps=10 --output_dir=\$out; $MERGE"
     ;;
   sft)
-    epochs=${2:?EPOCHS} hours=${3:?HOURS}
-    run_h200 "${hours}h" "${4:-}" \
-      "out=$OUT; halo launch sft /opt/hc/configs/sft-ministral3-8b-lora.yaml -n 1 --num_train_epochs=$epochs; $MERGE"
+    config=${2:?CONFIG} epochs=${3:?EPOCHS} hours=${4:?HOURS}
+    [[ -f ./competition/train/configs/$config ]] || { echo "no such config: $config" >&2; exit 1; }
+    # the merge reads the checkpoints from the config's own output_dir
+    run_h200 "${hours}h" "${5:-}" \
+      "out=\$(sed -n 's/^output_dir: *\([^ #]*\).*/\1/p' /opt/hc/configs/$config); \
+        halo launch sft /opt/hc/configs/$config -n 1 --num_train_epochs=$epochs; $MERGE"
     ;;
   replay)
     # The base served as the general check serves it (SGLang, mistral tool parser), sampled by replay/sample_base.py.
