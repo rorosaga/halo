@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The full SFT as a Hugging Face Job on one H200, the fallback to Modal's B200 (RUNBOOK section 2, b). Needs a write
+# Hugging Face Jobs on one H200: the SFT (the fallback to Modal's B200, RUNBOOK section 2, b), the replay and RL
+# sampling and the offline GRPO (section 2, c). Needs a write
 # HF_TOKEN and HF_NAMESPACE (the account or org holding the credits) in the environment.
 # The bucket is mounted at /mnt/halo and the configs at /opt/hc/configs, the paths the configs already name, so
 # every config runs unchanged; the job trains, then merges each saved checkpoint into the bucket.
@@ -10,6 +11,10 @@
 #   bash competition/train/hf_jobs.sh smoke CONFIG MINUTES [--dry-run]  10 steps of configs/CONFIG, then merge and check
 #   bash competition/train/hf_jobs.sh sft CONFIG EPOCHS HOURS [--dry-run]  train configs/CONFIG, merge every checkpoint; HOURS is the cap
 #   bash competition/train/hf_jobs.sh replay PROMPTS MINUTES [--dry-run]  the base's answers to the replay prompts
+#   MAX_TOKENS=1024 bash competition/train/hf_jobs.sh sample MODEL PROMPTS N MINUTES [--dry-run]
+#       N completions per prompt of PROMPTS (a local file, one kind per call: 1024 picker, 2048 extraction) from the
+#       model folder MODEL in the bucket, into bucket data/rl-samples/ under the same file name; TEMPERATURE=1.0
+#   bash competition/train/hf_jobs.sh grpo CONFIG HOURS [--dry-run]  offline GRPO on configs/CONFIG, merge every checkpoint
 #   bash competition/train/hf_jobs.sh logs JOB_ID               follow a job; `hf jobs ps -a` lists them
 set -euo pipefail
 : "${HF_TOKEN:?export a write HF_TOKEN first (never the cached read-only one)}"
@@ -30,21 +35,38 @@ MERGE='files=$(cd /opt/hc/train && python3 -c "from export_check import BASE_TOK
     python3 /opt/hc/train/export_check.py $m /tmp/base-tokenizer;
   done'
 
-# One H200 job with the Modal image's environment; $1 is the time cap, $2 an optional --dry-run, $3 the command.
-run_h200() {
-  "${hf[@]}" jobs run ${2:+--dry-run} --detach --flavor h200 --timeout "$1" --name hc-sft \
+# One detached H200 job with the bucket at /mnt/halo: job NAME CAP DRY [more flags] IMAGE COMMAND...; DRY non-empty
+# only prints the request.
+job() {
+  local name=$1 cap=$2 dry=$3
+  shift 3
+  "${hf[@]}" jobs run ${dry:+--dry-run} --detach --flavor h200 --timeout "$cap" --name "$name" \
+    -e HF_HOME=/tmp/hf -e TMPDIR=/tmp -v "$BUCKET:/mnt/halo" "$@"
+}
+
+# A training job with the Modal image's environment: $1 name, $2 time cap, $3 an optional --dry-run, $4 the command.
+train_job() {
+  job "$1" "$2" "$3" \
     --secrets HF_TOKEN \
     -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True -e CUDA_DEVICE_MAX_CONNECTIONS=1 \
-    -e HF_HOME=/tmp/hf -e HF_DATASETS_CACHE=/tmp/hf/datasets -e TMPDIR=/tmp \
+    -e HF_DATASETS_CACHE=/tmp/hf/datasets \
     -e HALO_DATA_ROOT=/mnt/halo -e HALO_IN_CONTAINER=1 -e PYTHONPATH=/workspace \
     -v ./competition/train/configs:/opt/hc/configs \
     -v ./competition/train:/opt/hc/train \
-    -v "$BUCKET:/mnt/halo" \
     "$IMAGE" \
-    bash -c "set -e; cd /workspace; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; $3"
+    bash -c "set -e; cd /workspace; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; $4"
 }
 
-case ${1:?setup, data, smoke, sft, replay or logs} in
+# `halo launch $2 configs/$3 $6`, then MERGE over the checkpoints in the config's own output_dir.
+launch_and_merge() {
+  local name=$1 script=$2 config=$3 cap=$4 dry=$5 flags=${6:-}
+  [[ -f ./competition/train/configs/$config ]] || { echo "no such config: $config" >&2; exit 1; }
+  train_job "$name" "$cap" "$dry" \
+    "out=\$(sed -n 's/^output_dir: *\([^ #]*\).*/\1/p' /opt/hc/configs/$config); \
+      halo launch $script /opt/hc/configs/$config -n 1 $flags; $MERGE"
+}
+
+case ${1:?setup, data, smoke, sft, replay, sample, grpo or logs} in
   setup)
     "${hf[@]}" buckets create halo-runs --private --exist-ok
     ;;
@@ -54,27 +76,41 @@ case ${1:?setup, data, smoke, sft, replay or logs} in
     "${hf[@]}" buckets sync "$dir" "$BUCKET/data/${3:-hc-sft}"
     ;;
   smoke)
-    run_h200 "${3:?MINUTES}m" "${4:-}" \
+    train_job hc-sft "${3:?MINUTES}m" "${4:-}" \
       "out=/mnt/halo/checkpoints/hf-smoke; rm -rf \$out \$out-merged-*; \
         halo launch sft /opt/hc/configs/${2:?CONFIG} -n 1 --max_steps=10 --save_strategy=steps --save_steps=10 \
           --eval_steps=10 --output_dir=\$out; $MERGE"
     ;;
   sft)
     config=${2:?CONFIG} epochs=${3:?EPOCHS} hours=${4:?HOURS}
-    [[ -f ./competition/train/configs/$config ]] || { echo "no such config: $config" >&2; exit 1; }
-    # the merge reads the checkpoints from the config's own output_dir
-    run_h200 "${hours}h" "${5:-}" \
-      "out=\$(sed -n 's/^output_dir: *\([^ #]*\).*/\1/p' /opt/hc/configs/$config); \
-        halo launch sft /opt/hc/configs/$config -n 1 --num_train_epochs=$epochs; $MERGE"
+    launch_and_merge hc-sft sft "$config" "${hours}h" "${5:-}" "--num_train_epochs=$epochs"
+    ;;
+  grpo)
+    config=${2:?CONFIG} hours=${3:?HOURS}
+    if [[ -z ${4:-} ]] && grep -q '^model_name_or_path: *START_MODEL' "./competition/train/configs/$config"; then
+      echo "$config still has the START_MODEL placeholder: set model_name_or_path first" >&2
+      exit 1
+    fi
+    launch_and_merge hc-grpo grpo/offline "$config" "${hours}h" "${4:-}"
+    ;;
+  sample)
+    model=${2:?MODEL folder in the bucket} prompts=${3:?PROMPTS file} n=${4:?N} minutes=${5:?MINUTES}
+    cap=${MAX_TOKENS:?set MAX_TOKENS: 1024 for picker prompts, 2048 for extraction} name=$(basename "$prompts")
+    [[ -n ${6:-} ]] || "${hf[@]}" buckets cp "$prompts" "$BUCKET/data/rl-prompts/$name"
+    # The vLLM image's entrypoint is `vllm serve`, which the command replaces; it has python3, no bare python.
+    job hc-sample "${minutes}m" "${6:-}" \
+      -v ./competition/train/reward:/opt/hc/reward \
+      public.ecr.aws/whitecircle/halo:vllm-0.32.0-1.3.0 \
+      bash -c "set -e; mkdir -p /mnt/halo/data/rl-samples; \
+        python3 /opt/hc/reward/sample_completions.py /mnt/halo/${model#/mnt/halo/} /mnt/halo/data/rl-prompts/$name \
+          /mnt/halo/data/rl-samples/$name --n $n --temperature ${TEMPERATURE:-1.0} --max_tokens $cap"
     ;;
   replay)
     # The base served as the general check serves it (SGLang, mistral tool parser), sampled by replay/sample_base.py.
     prompts=${2:?PROMPTS from replay/build_prompts.py} minutes=${3:?MINUTES}
     [[ -n ${4:-} ]] || "${hf[@]}" buckets cp "$prompts" "$BUCKET/data/replay/prompts.jsonl"
-    "${hf[@]}" jobs run ${4:+--dry-run} --detach --flavor h200 --timeout "${minutes}m" --name hc-replay \
-      -e HF_HOME=/tmp/hf -e TMPDIR=/tmp \
+    job hc-replay "${minutes}m" "${4:-}" \
       -v ./competition/train/replay:/opt/hc/replay \
-      -v "$BUCKET:/mnt/halo" \
       public.ecr.aws/whitecircle/halo:sglang-0.5.22-1.3.0 \
       bash -c "set -e; python3 -m sglang.launch_server --model-path $BASE --served-model-name policy \
           --host 127.0.0.1 --port 30000 --context-length 32768 --dtype bfloat16 --random-seed 0 \

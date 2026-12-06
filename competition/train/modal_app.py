@@ -364,6 +364,7 @@ def create_policies(environment_id: str, dry_run: bool = True) -> int:
 
 
 # (c1) Score sampled completions with the White Circle term (CPU only; needs WHITECIRCLE_API_KEY).
+# reward/wc_paced.py is score-offline-grpo's one whitecircle term with a request rate limit and a retry on it.
 @app.function(
     image=hopper,
     volumes={"/mnt/halo": volume},
@@ -373,9 +374,8 @@ def create_policies(environment_id: str, dry_run: bool = True) -> int:
 def score_whitecircle(input_path: str, output_path: str) -> int:
     return _run(
         [
-            "halo",
-            "run",
-            "score-offline-grpo",
+            "python",
+            "/opt/hc/reward/wc_paced.py",
             "/opt/hc/configs/whitecircle-rewards.yaml",
             "--input",
             input_path,

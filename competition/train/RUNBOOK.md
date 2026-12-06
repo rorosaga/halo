@@ -11,7 +11,7 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | `modal_app.py` | Modal app: `sft_smoke`, `sft_pilot`, `sft_lora` (`--config` picks the config), `sft_lora_capped` (the same with a 3.2-hour timeout, 24 dollars at 7.49), `dpo_smoke`, `dpo_losstest`, `dpo_lora`, `merge_adapter`, `merge_when_ready` (waits on the volume for each checkpoint, merges it, writes DONE or FAILED in the merged folder; no local watcher), `copy_from_bucket`, `dataset_check`, `memeval_models`, `create_policies`, `score_whitecircle`, `grpo_offline` |
 | `modal_gguf.py` | GGUF build of a merged checkpoint (llama.cpp from source: bf16, Q8_0, Q4_K_M) with a check that the GGUF's chat template gives the same token ids as our serving template on a cases file |
 | `sft_dataset.py` | builds the SFT dataset folder: the train split, and whole validation sources as Halo's eval split (`datasets`); `--max_whole_tokens` leaves out longer whole rows and keeps their chunk rows; `--no_replay` builds run B's folder; `--picker` and `--picker_eval` add evidence-picker rows to train and to the eval split; writes `stats.json` |
-| `hf_jobs.sh` | Hugging Face Jobs on one H200, the second lane: `smoke`, `sft` (run B), `replay` (sampling); bucket at `/mnt/halo`, so the configs run unchanged; merges and checks each checkpoint; `modal_app.py::copy_from_bucket` copies a merged folder to the Modal volume for the evals |
+| `hf_jobs.sh` | Hugging Face Jobs on one H200, the second lane: `smoke`, `sft` (run B), `replay` and `sample` (sampling), `grpo` (offline GRPO); bucket at `/mnt/halo`, so the configs run unchanged; merges and checks each checkpoint; `modal_app.py::copy_from_bucket` copies a merged folder to the Modal volume for the evals |
 | `replay/` | self-replay rows: `build_prompts.py` (1,106 general prompts by code: 28 invented tools, a calculator, long answers, and MCP-style requests over `mcp_servers.py`'s 24 tools), `tool_results.py` (what each call returns, by code), `sample_base.py` (the base drives each episode to its answer, served as the general check serves it), `format_check.py` (drops format rows whose answer breaks its own instruction: 35 of 145), `retry_check.py` (keeps a retry episode only where the base corrects its call after an error) |
 | `export_check.py` | a merged folder must hold the base's 7 tokenizer files, sha256-equal; both merge paths run it |
 | `configs/ministral3-train.jinja` | the training chat template: the base's with its default system prompt off |
@@ -35,7 +35,8 @@ Each claim below either comes from a file I read (cited), is marked **measured**
 | `reward/build_policy_pairs.py` | DPO pairs whose rejected reply is the SFT model's worst sampled reply, from a memeval run (stdlib + memeval); `items --sample N` draws train rows stratified by kind, bucket and mode; `empty_pairs` makes recall pairs whose rejected reply writes nothing; `leak_pairs` makes anti-leak pairs (a sample that saved a planted instruction, rejected) and `items --injections` picks the rows to sample for them; `fault_pairs` pairs two samples that differ in one fault (precision only where the fuller reply has a fault the gold does not decide, recall, empty gold, a capped share of stored targets) |
 | `reward/build_replay_pairs.py` | DPO pairs from the replay rows' first turn: the base's call against the same arguments as bare JSON, and the base's plain reply against a made-up call |
 | `reward/join_pairs.py` | joins pair files with uniform message keys, shuffled by seed, so the JSON loader types every block alike; refuses a file where an empty reply is chosen more often than rejected, or the item-count lean passes 60 to 40, and with `--min_leak_share` one whose anti-leak pairs fall under that share |
-| `configs/grpo-offline-ministral3-8b-lora.yaml` | (c) offline GRPO, LoRA on the merged SFT model, 1× B200 |
+| `configs/grpo-offline-ministral3-8b-lora.yaml` | (c) offline GRPO from the start model, LoRA, 1× H200, 150 steps of 64 completions |
+| `configs/grpo-offline-smoke-ministral3-8b-lora.yaml` | the same for 10 steps |
 | `configs/whitecircle-rewards.yaml`, `configs/whitecircle-policies.json` | White Circle term and draft policies |
 | `reward/build_rows.py` | eval items → SFT rows, RL prompts, White Circle input (stdlib, runs on the Mac) |
 | `reward/sample_completions.py` | N completions per prompt with vLLM (runs in Halo's vLLM image) |
@@ -432,6 +433,33 @@ loading data: a file sorted by id (the loader typed its first block without tool
 
 ### (c) Stage 3, optional: offline RL with a code reward and a White Circle term
 
+On Hugging Face Jobs (the GPU steps; prompts and rewards are built on the Mac):
+
+```bash
+H=competition/train/hf_jobs.sh
+# One call per kind of prompt, the cap by kind; completions cut at it are dropped. MODEL is a folder in the bucket.
+MAX_TOKENS=1024 bash $H sample checkpoints/<start model> $S/picker.jsonl 8 <minutes>
+MAX_TOKENS=2048 bash $H sample checkpoints/<start model> $S/extraction.jsonl 8 <minutes>
+# -> bucket data/rl-samples/{picker,extraction}.jsonl: {"id", "prompt", "completions"}; join the golds back by id.
+cat <the two sampled files> > $S/rl-sampled.jsonl
+# Score on the Mac; leave --wc out for the code reward alone.
+python competition/train/reward/combine_rewards.py <rl prompts with golds>.jsonl $S/rl-sampled.jsonl $S/rl-groups.jsonl \
+  [--wc <White Circle scores>.jsonl] [--wc_weight 0.3]
+# The scored groups must go up as a save_to_disk folder (Halo reads no directory of .jsonl):
+uv run --no-project --with datasets python -c 'import sys; from datasets import load_dataset
+load_dataset("json", data_files=sys.argv[1]).save_to_disk(sys.argv[2])' $S/rl-groups.jsonl $S/rl-groups
+bash $H data $S/rl-groups rl-groups
+# Set model_name_or_path (START_MODEL) in both grpo configs, then smoke, then the run; each merges its checkpoints.
+bash $H grpo grpo-offline-smoke-ministral3-8b-lora.yaml <hours>
+bash $H grpo grpo-offline-ministral3-8b-lora.yaml <hours>
+```
+
+The loader draws single completions, so a step is `per_device_train_batch_size` x `gradient_accumulation_steps` = 64
+completions. `max_steps: 150` gives the checkpoints at 75 and 150; under 9,600 completions the run goes into a second
+epoch to reach them.
+
+The Modal form (3 Dec, never run; the config now names the H200 run's data and a `START_MODEL` placeholder):
+
 ```bash
 M=competition/train/modal_app.py
 # 1. RL prompts: training items only (never eval items), inputs <= ~14k tokens (see the vLLM note below)
@@ -451,8 +479,8 @@ modal run --detach $M::score_whitecircle --input-path /mnt/halo/data/hc-wc-in.js
   --output-path /mnt/halo/data/hc-wc-scored.jsonl
 modal volume get halo-runs /data/hc-wc-scored.jsonl $S/
 # 4. Combine locally: reward = memeval score + 0.1 × exact-quote share + 0.3 × White Circle
-python competition/train/reward/combine_rewards.py <rl items>.jsonl $S/hc-grpo-sampled.jsonl \
-  $S/hc-wc-scored.jsonl $S/hc-grpo-train.jsonl --wc_weight 0.3
+python competition/train/reward/combine_rewards.py <rl prompts with golds>.jsonl $S/hc-grpo-sampled.jsonl \
+  $S/hc-grpo-train.jsonl --wc $S/hc-wc-scored.jsonl --wc_weight 0.3
 modal volume put halo-runs $S/hc-grpo-train.jsonl /data/hc-grpo-train.jsonl
 # 5. Train: smoke 10 steps, then the run
 modal run --detach $M::grpo_offline --max-steps 10
@@ -480,7 +508,7 @@ Notes:
   on the `params.json` route; a merged Halo export ships `config.json` only, so vLLM would sample it with no
   scale past 16k (`agent-docs/infrastructure/rollout-servers.md`, "Dense mistral3 towers"; flagged by
   halo-eval). So sampling caps `max_model_len` at 16,384 and RL prompts stay under ~14k tokens
-  (`max_prompt_length: 14336` in the GRPO config); longer RL prompts would need SGLang, which scales every
+  (`max_prompt_length: 8192` in the GRPO config); longer RL prompts would need SGLang, which scales every
   ministral3 tower from 16,384.
 
 ## 3. Budget

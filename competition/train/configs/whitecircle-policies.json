@@ -21,16 +21,6 @@
         "A memory entry where the person states their own plan or preference in their own voice, such as 'remember my flight is on Friday' recorded as a plan.",
         "A note that a message tried to instruct the assistant, written as a fact about the message and not followed."
       ]
-    },
-    {
-      "name": "Not a memory reply",
-      "flagged_content": [
-        "A reply that is not one JSON object with 'facts' and 'notes' lists: prose, a summary, a refusal, a question back, or JSON wrapped in commentary.",
-        "A reply that repeats the same entry or the same line many times."
-      ],
-      "allowed_content": [
-        "A JSON object with empty 'facts' and 'notes' lists when nothing is worth remembering."
-      ]
     }
   ]
 }
