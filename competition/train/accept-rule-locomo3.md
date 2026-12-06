@@ -11,3 +11,5 @@ The picked model becomes the record only if all conditions of `accept-rule-locom
 7. **REALTALK** (39 items, 3 seeds), paired against the record: no seed's 95% interval wholly below 0.
 
 LoCoMo-200 has already been read once, for the second candidate; it is read once more, for this one, and the page says so. It is never used to choose between the points.
+
+**Note (2026-12-06 01:18 CET, before any model was read on it):** the short-dev audit kept 21 of 44 distinct candidate rows (none under 250 characters), not 50; the condition stands as written on those 21 rows (sha c5b60cbd6706). At that size it detects only a drop of about 9 points, so the frozen short-input check (condition 3 of the first rule) remains the real test.
