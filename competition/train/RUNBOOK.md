@@ -449,7 +449,7 @@ python competition/train/reward/combine_rewards.py <rl prompts with golds>.jsonl
 uv run --no-project --with datasets python -c 'import sys; from datasets import load_dataset
 load_dataset("json", data_files=sys.argv[1]).save_to_disk(sys.argv[2])' $S/rl-groups.jsonl $S/rl-groups
 bash $H data $S/rl-groups rl-groups
-# Set model_name_or_path (START_MODEL) in both grpo configs, then smoke, then the run; each merges its checkpoints.
+# Set model_name_or_path (START_MODEL) in both grpo configs, then smoke, then the run. The job saves adapters only.
 bash $H grpo grpo-offline-smoke-ministral3-8b-lora.yaml <hours>
 bash $H grpo grpo-offline-ministral3-8b-lora.yaml <hours>
 ```
@@ -457,6 +457,21 @@ bash $H grpo grpo-offline-ministral3-8b-lora.yaml <hours>
 The loader draws single completions, so a step is `per_device_train_batch_size` x `gradient_accumulation_steps` = 64
 completions. `max_steps: 150` gives the checkpoints at 75 and 150; under 9,600 completions the run goes into a second
 epoch to reach them.
+
+The grpo job does not merge, so it needs about 1 GB of bucket space per checkpoint. The dev reads of steps 75 and 150
+merge on Modal (CPU, cents). The start model must be on the Modal volume under the path `START_MODEL` names.
+
+```bash
+N=grpo-offline-ministral3-8b-lora
+for step in 75 150; do
+  # copy_from_bucket ends with export_check, which fails on a bare adapter folder; the files are committed before it
+  modal run competition/train/modal_app.py::copy_from_bucket \
+    --bucket-path hf://buckets/$HF_NAMESPACE/halo-runs/checkpoints/$N/checkpoint-$step \
+    --output-dir /mnt/halo/checkpoints/$N/checkpoint-$step
+  modal run competition/train/modal_app.py::merge_adapter \
+    --adapter-dir /mnt/halo/checkpoints/$N/checkpoint-$step --output-dir /mnt/halo/checkpoints/$N-$step-merged
+done
+```
 
 The Modal form (3 Dec, never run; the config now names the H200 run's data and a `START_MODEL` placeholder):
 

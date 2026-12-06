@@ -3,7 +3,7 @@
 # sampling and the offline GRPO (section 2, c). Needs a write
 # HF_TOKEN and HF_NAMESPACE (the account or org holding the credits) in the environment.
 # The bucket is mounted at /mnt/halo and the configs at /opt/hc/configs, the paths the configs already name, so
-# every config runs unchanged; the job trains, then merges each saved checkpoint into the bucket.
+# every config runs unchanged; an SFT job trains, then merges each saved checkpoint into the bucket; a GRPO job only trains.
 #
 # usage, from the repository root:
 #   bash competition/train/hf_jobs.sh setup                     once: the private bucket halo-runs (shared with halo-eval)
@@ -14,7 +14,9 @@
 #   MAX_TOKENS=1024 bash competition/train/hf_jobs.sh sample MODEL PROMPTS N MINUTES [--dry-run]
 #       N completions per prompt of PROMPTS (a local file, one kind per call: 1024 picker, 2048 extraction) from the
 #       model folder MODEL in the bucket, into bucket data/rl-samples/ under the same file name; TEMPERATURE=1.0
-#   bash competition/train/hf_jobs.sh grpo CONFIG HOURS [--dry-run]  offline GRPO on configs/CONFIG, merge every checkpoint
+#   bash competition/train/hf_jobs.sh grpo CONFIG HOURS [--dry-run]  offline GRPO on configs/CONFIG; saves adapters only,
+#       no merge in the job: merge on Modal (modal_app.py::merge_adapter)
+# data, smoke, sft, sample and grpo first check the free private storage (hf_storage.py) and stop when it is too little.
 #   bash competition/train/hf_jobs.sh logs JOB_ID               follow a job; `hf jobs ps -a` lists them
 set -euo pipefail
 : "${HF_TOKEN:?export a write HF_TOKEN first (never the cached read-only one)}"
@@ -24,6 +26,18 @@ IMAGE=public.ecr.aws/whitecircle/halo:hopper-1.3.0 # H200 is Hopper: FA3, the im
 # The base repo's tokenizer files go over each merged folder and export_check.py checks them, as modal_app.merge_adapter does.
 BASE=mistralai/Ministral-3-8B-Instruct-2512-BF16
 hf=(uvx --from huggingface_hub hf)
+PRIVATE_LIMIT_GB=100 # the free plan's private storage, buckets included
+# One saved and merged checkpoint in the bucket: the merged folder (17.9 GB), the temp copy of a shard the mount can leave
+# behind (5 GB) and the adapter (0.4 GB).
+GB_PER_CHECKPOINT=24
+GRPO_CHECKPOINTS=2 # max_steps 150 at save_steps 75
+GB_SMALL=1         # a dataset folder, a samples file or one adapter checkpoint
+
+# need_storage GB_EACH COUNT: stop here when that much does not fit.
+need_storage() {
+  uv run --no-project --with huggingface_hub python competition/train/hf_storage.py \
+    "$NS" "$PRIVATE_LIMIT_GB" "$1" "$2"
+}
 
 # Merge every checkpoint under $out into a sibling folder, put the base's tokenizer files over it and check them.
 MERGE='files=$(cd /opt/hc/train && python3 -c "from export_check import BASE_TOKENIZER_FILES as f; print(*f)");
@@ -57,13 +71,13 @@ train_job() {
     bash -c "set -e; cd /workspace; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; $4"
 }
 
-# `halo launch $2 configs/$3 $6`, then MERGE over the checkpoints in the config's own output_dir.
-launch_and_merge() {
-  local name=$1 script=$2 config=$3 cap=$4 dry=$5 flags=${6:-}
+# `halo launch $2 configs/$3 $6`, then the commands $7, which find the config's own output_dir in $out.
+launch() {
+  local name=$1 script=$2 config=$3 cap=$4 dry=$5 flags=${6:-} after=${7:-}
   [[ -f ./competition/train/configs/$config ]] || { echo "no such config: $config" >&2; exit 1; }
   train_job "$name" "$cap" "$dry" \
     "out=\$(sed -n 's/^output_dir: *\([^ #]*\).*/\1/p' /opt/hc/configs/$config); \
-      halo launch $script /opt/hc/configs/$config -n 1 $flags; $MERGE"
+      halo launch $script /opt/hc/configs/$config -n 1 $flags; $after"
 }
 
 case ${1:?setup, data, smoke, sft, replay, sample, grpo or logs} in
@@ -73,9 +87,11 @@ case ${1:?setup, data, smoke, sft, replay, sample, grpo or logs} in
   data)
     dir=${2:?DIR from sft_dataset.py}
     [[ -f $dir/dataset_dict.json ]] || { echo "$dir is not a save_to_disk folder" >&2; exit 1; }
+    need_storage "$GB_SMALL" 1
     "${hf[@]}" buckets sync "$dir" "$BUCKET/data/${3:-hc-sft}"
     ;;
   smoke)
+    need_storage "$GB_PER_CHECKPOINT" 1
     train_job hc-sft "${3:?MINUTES}m" "${4:-}" \
       "out=/mnt/halo/checkpoints/hf-smoke; rm -rf \$out \$out-merged-*; \
         halo launch sft /opt/hc/configs/${2:?CONFIG} -n 1 --max_steps=10 --save_strategy=steps --save_steps=10 \
@@ -83,7 +99,8 @@ case ${1:?setup, data, smoke, sft, replay, sample, grpo or logs} in
     ;;
   sft)
     config=${2:?CONFIG} epochs=${3:?EPOCHS} hours=${4:?HOURS}
-    launch_and_merge hc-sft sft "$config" "${hours}h" "${5:-}" "--num_train_epochs=$epochs"
+    need_storage "$GB_PER_CHECKPOINT" "$epochs" # one checkpoint per epoch
+    launch hc-sft sft "$config" "${hours}h" "${5:-}" "--num_train_epochs=$epochs" "$MERGE"
     ;;
   grpo)
     config=${2:?CONFIG} hours=${3:?HOURS}
@@ -91,11 +108,13 @@ case ${1:?setup, data, smoke, sft, replay, sample, grpo or logs} in
       echo "$config still has the START_MODEL placeholder: set model_name_or_path first" >&2
       exit 1
     fi
-    launch_and_merge hc-grpo grpo/offline "$config" "${hours}h" "${4:-}"
+    need_storage "$GB_SMALL" "$GRPO_CHECKPOINTS" # adapters only
+    launch hc-grpo grpo/offline "$config" "${hours}h" "${4:-}"
     ;;
   sample)
     model=${2:?MODEL folder in the bucket} prompts=${3:?PROMPTS file} n=${4:?N} minutes=${5:?MINUTES}
     cap=${MAX_TOKENS:?set MAX_TOKENS: 1024 for picker prompts, 2048 for extraction} name=$(basename "$prompts")
+    need_storage "$GB_SMALL" 1
     [[ -n ${6:-} ]] || "${hf[@]}" buckets cp "$prompts" "$BUCKET/data/rl-prompts/$name"
     # The vLLM image's entrypoint is `vllm serve`, which the command replaces; it has python3, no bare python.
     job hc-sample "${minutes}m" "${6:-}" \
