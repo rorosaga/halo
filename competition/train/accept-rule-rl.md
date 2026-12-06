@@ -42,3 +42,5 @@ One round of offline GRPO with LoRA starts from S. S is the run-4 epoch that run
 - a 16-word span with held-out, validation or the test split;
 - a 25-word span with any set.
 Shorter shared phrasing with the synthetic dev set and the other splits stays, and is listed in a hits file beside the pool. The page states this rule.
+
+**Note (2026-12-07 00:00 CET, before any sampling): S is the record.** Run 4's dev pick is NONE: under `accept-rule-locomo4.md` both epochs fall below the 98% items-per-reply bar against the record (e1 0.939, e2 0.863, mean of 3 seeds). So S is `sft-final-e3-merged`, which is in the bucket and on the Modal volume under the same path. Both grpo configs name it. Run 4 has no frozen reading and adds no LoCoMo-200 read. The RL candidate is judged against the record.
