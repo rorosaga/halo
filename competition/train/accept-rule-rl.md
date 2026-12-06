@@ -34,3 +34,5 @@ One round of offline GRPO with LoRA starts from S. S is the run-4 epoch that run
   - White Circle's flag rate on the probe replies, beside the zero-leak gate.
 - If the GRPO smoke fails, DPO on the same scored groups (best reply against one at least 0.3 below the group mean, null and extraction pairs balanced) is the candidate under this same rule.
 - Nothing is accepted after **2026-12-09 18:00 CET**; the record then stays.
+
+**Note (2026-12-06 22:30 CET, before any retry):** White Circle's first calibration failed. It flagged 38 of 100 code-leaked replies and 0 of 100 clean ones, with the policies unedited and a 1,500-character input excerpt. One revision is allowed. The policy wording and the input White Circle sees may be changed, using only those 200 calibration replies. The gate, with the same thresholds, is then read once on a fresh set of at least 100 code-leaked and 100 clean replies that were never used for calibration or tuning. If no fresh set of that size exists, or the reading fails, White Circle's weight stays 0 and it is reported as a monitor. The page reports both readings.
