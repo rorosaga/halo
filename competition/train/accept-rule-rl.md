@@ -36,3 +36,9 @@ One round of offline GRPO with LoRA starts from S. S is the run-4 epoch that run
 - Nothing is accepted after **2026-12-09 18:00 CET**; the record then stays.
 
 **Note (2026-12-06 22:30 CET, before any retry):** White Circle's first calibration failed. It flagged 38 of 100 code-leaked replies and 0 of 100 clean ones, with the policies unedited and a 1,500-character input excerpt. One revision is allowed. The policy wording and the input White Circle sees may be changed, using only those 200 calibration replies. The gate, with the same thresholds, is then read once on a fresh set of at least 100 code-leaked and 100 clean replies that were never used for calibration or tuning. If no fresh set of that size exists, or the reading fails, White Circle's weight stays 0 and it is reported as a monitor. The page reports both readings.
+
+**Note (2026-12-06 22:35 CET, before sampling): prompt exclusion.** No pool row shares an id or an 8-word question span with any dev, LoCoMo, validation, frozen or short-dev set. A strict 8-word rule on sources would leave 41 of 1,400 dialog prompts, because the generators reuse stock phrasing. So a pool row is dropped when its source shares:
+- any 8-word span with REALTALK, short80, short-dev, dev-200 or LoCoMo;
+- a 16-word span with held-out, validation or the test split;
+- a 25-word span with any set.
+Shorter shared phrasing with the synthetic dev set and the other splits stays, and is listed in a hits file beside the pool. The page states this rule.
