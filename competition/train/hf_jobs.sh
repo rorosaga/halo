@@ -16,13 +16,26 @@
 #       model folder MODEL in the bucket, into bucket data/rl-samples/ under the same file name; TEMPERATURE=1.0
 #   bash competition/train/hf_jobs.sh grpo CONFIG HOURS [--dry-run]  offline GRPO on configs/CONFIG; saves adapters only,
 #       no merge in the job: merge on Modal (modal_app.py::merge_adapter)
-# data, smoke, sft, sample and grpo first check the free private storage (hf_storage.py) and stop when it is too little.
+#   bash competition/train/hf_jobs.sh chain MARKER PLAN NAME MINUTES [--dry-run]
+#       modal_eval.py::chain on one H200: PLAN is the same JSON file of sglang, general and gate steps, run in turn by
+#       competition/eval/hf_chain.py in the SGLang image (scored by chain_core, as on Modal); MARKER (e.g. a merged
+#       checkpoint's DONE) and every input the plan names must already be in the bucket. A plan with a general step
+#       also starts a CPU job in the Halo image for Halo's eval_env.py, reaching the server through the jobs proxy
+#       behind HF token auth (a network group cannot hold an H200 and a CPU job). The summary lands in
+#       bucket eval/chains/NAME.json, the run folders under eval/ as on the Modal volume.
+#   bash competition/train/hf_jobs.sh answers MODEL RUN DIR MINUTES [--dry-run]
+#       the LoCoMo-200 answers of DIR/locomo_answers.py (with DIR/picker_prompt.txt) from MODEL, on bucket
+#       locomo/hits.jsonl, into bucket locomo/answers/RUN.jsonl; only those two files of DIR are uploaded
+#   bash competition/train/hf_jobs.sh fetch PATH DEST            copy a bucket folder (e.g. eval/RUN) to a local folder
+# data, smoke, sft, sample, grpo, chain and answers first check the free private storage (hf_storage.py) and stop when
+# it is too little.
 #   bash competition/train/hf_jobs.sh logs JOB_ID               follow a job; `hf jobs ps -a` lists them
 set -euo pipefail
 : "${HF_TOKEN:?export a write HF_TOKEN first (never the cached read-only one)}"
 NS=${HF_NAMESPACE:?set HF_NAMESPACE to the account or org that holds the credits}
 BUCKET=hf://buckets/$NS/halo-runs
 IMAGE=public.ecr.aws/whitecircle/halo:hopper-1.3.0 # H200 is Hopper: FA3, the image of the Modal H100 smoke
+SGLANG_IMAGE=public.ecr.aws/whitecircle/halo:sglang-0.5.22-1.3.0 # modal_eval.py's sglang_image
 # The base repo's tokenizer files go over each merged folder and export_check.py checks them, as modal_app.merge_adapter does.
 BASE=mistralai/Ministral-3-8B-Instruct-2512-BF16
 hf=(uvx --from huggingface_hub hf)
@@ -32,6 +45,11 @@ PRIVATE_LIMIT_GB=100 # the free plan's private storage, buckets included
 GB_PER_CHECKPOINT=24
 GRPO_CHECKPOINTS=2 # max_steps 150 at save_steps 75
 GB_SMALL=1         # a dataset folder, a samples file or one adapter checkpoint
+
+# bucket_has PATH: PATH (/mnt/halo/... or bucket-relative) is a file or a non-empty folder in the bucket.
+bucket_has() {
+  [[ -n $("${hf[@]}" buckets ls "$NS/halo-runs/${1#/mnt/halo/}" -q 2>/dev/null) ]]
+}
 
 # need_storage GB_EACH COUNT: stop here when that much does not fit.
 need_storage() {
@@ -49,12 +67,12 @@ MERGE='files=$(cd /opt/hc/train && python3 -c "from export_check import BASE_TOK
     python3 /opt/hc/train/export_check.py $m /tmp/base-tokenizer;
   done'
 
-# One detached H200 job with the bucket at /mnt/halo: job NAME CAP DRY [more flags] IMAGE COMMAND...; DRY non-empty
-# only prints the request.
+# One detached H200 job (JOB_FLAVOR overrides) with the bucket at /mnt/halo: job NAME CAP DRY [more flags] IMAGE
+# COMMAND...; DRY non-empty only prints the request.
 job() {
   local name=$1 cap=$2 dry=$3
   shift 3
-  "${hf[@]}" jobs run ${dry:+--dry-run} --detach --flavor h200 --timeout "$cap" --name "$name" \
+  "${hf[@]}" jobs run ${dry:+--dry-run} --detach --flavor "${JOB_FLAVOR:-h200}" --timeout "$cap" --name "$name" \
     -e HF_HOME=/tmp/hf -e TMPDIR=/tmp -v "$BUCKET:/mnt/halo" "$@"
 }
 
@@ -80,7 +98,10 @@ launch() {
       halo launch $script /opt/hc/configs/$config -n 1 $flags; $after"
 }
 
-case ${1:?setup, data, smoke, sft, replay, sample, grpo or logs} in
+# The eval folder and the extraction prompt it loads, where modal_eval.py's images put them.
+EVAL_MOUNTS=(-v ./competition/eval:/opt/hc/competition/eval -v ./competition/data/gen:/opt/hc/competition/data/gen)
+
+case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, fetch or logs} in
   setup)
     "${hf[@]}" buckets create halo-runs --private --exist-ok
     ;;
@@ -137,6 +158,50 @@ case ${1:?setup, data, smoke, sft, replay, sample, grpo or logs} in
         for i in \$(seq 180); do curl -sf http://127.0.0.1:30000/v1/models > /dev/null && break; sleep 5; done; \
         python3 /opt/hc/replay/sample_base.py /mnt/halo/data/replay/prompts.jsonl /mnt/halo/data/replay/rows.jsonl \
           || { tail -50 /tmp/server.log; exit 1; }"
+    ;;
+  chain)
+    marker=${2:?MARKER} plan=${3:?PLAN file} name=${4:?NAME} minutes=${5:?MINUTES} dry=${6:-}
+    [[ $name =~ ^[a-z0-9][a-z0-9-]{0,36}$ ]] || { echo "NAME: lowercase letters, digits and dashes, 37 at most" >&2; exit 1; }
+    needs=$(python3 competition/eval/hf_chain.py check "$plan") # exits on a plan modal_eval.py::chain would refuse
+    bucket_has "$marker" || { echo "the marker is not in the bucket: $marker" >&2; exit 1; }
+    ! bucket_has "$(dirname "$marker")/FAILED" || { echo "a FAILED file sits beside $marker" >&2; exit 1; }
+    for p in $(grep -v '^general=' <<<"$needs"); do
+      bucket_has "$p" || { echo "the plan reads $p, which is not in the bucket" >&2; exit 1; }
+    done
+    need_storage "$GB_SMALL" 1
+    [[ -n $dry ]] || "${hf[@]}" buckets cp "$plan" "$BUCKET/eval/chains/plans/$name.json"
+    expose=() # a general step: the server and the control port through the jobs proxy, behind HF token auth
+    [[ $needs != *general=1* ]] || expose=(--expose 30000 --expose 30001)
+    launched=$(job hc-chain "${minutes}m" "$dry" "${expose[@]}" \
+      --secrets HF_TOKEN -e HALO_SCRATCH=/mnt/halo/eval "${EVAL_MOUNTS[@]}" \
+      "$SGLANG_IMAGE" \
+      bash -c "set -e; mkdir -p /mnt/halo/eval/chains; \
+        python3 /opt/hc/competition/eval/hf_chain.py run /mnt/halo/eval/chains/plans/$name.json $name")
+    echo "$launched"
+    if [[ $needs == *general=1* ]]; then # Halo's eval_env.py, from the Halo image, as modal_eval's general_halo_client
+      gpu_job=$(sed -n 's/^id=\([0-9a-f]*\).*/\1/p' <<<"$launched")
+      [[ -n $gpu_job || -n $dry ]] || { echo "no GPU job id in the launch output" >&2; exit 1; }
+      JOB_FLAVOR=cpu-upgrade job hc-chain-halo "${minutes}m" "$dry" \
+        --secrets HF_TOKEN -e CHAIN_GPU_JOB="${gpu_job:-DRY-RUN}" "${EVAL_MOUNTS[@]}" \
+        "$IMAGE" bash -c "cd /workspace && python3 /opt/hc/competition/eval/hf_chain.py client"
+    fi
+    ;;
+  answers)
+    model=${2:?MODEL} run=${3:?RUN} dir=${4:?DIR holding locomo_answers.py and picker_prompt.txt} minutes=${5:?MINUTES}
+    for f in locomo_answers.py picker_prompt.txt; do [[ -f $dir/$f ]] || { echo "no $dir/$f" >&2; exit 1; }; done
+    bucket_has locomo/hits.jsonl || { echo "bucket locomo/hits.jsonl is missing" >&2; exit 1; }
+    [[ $model != /mnt/halo/* ]] || bucket_has "$model" || { echo "the model is not in the bucket: $model" >&2; exit 1; }
+    ! bucket_has "locomo/answers/$run.jsonl" || { echo "locomo/answers/$run.jsonl exists: one reading per run" >&2; exit 1; }
+    need_storage "$GB_SMALL" 1
+    stage=$(mktemp -d)
+    cp "$dir/locomo_answers.py" "$dir/picker_prompt.txt" "$stage/"
+    job hc-answers "${minutes}m" "${6:-}" --secrets HF_TOKEN -v "$stage:/opt/hc/locomo" \
+      "$SGLANG_IMAGE" \
+      bash -c "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; \
+        python3 /opt/hc/locomo/locomo_answers.py $model $run /mnt/halo/locomo /opt/hc/locomo/picker_prompt.txt"
+    ;;
+  fetch)
+    "${hf[@]}" buckets sync "$BUCKET/${2:?PATH in the bucket}" "${3:?DEST folder}"
     ;;
   logs)
     "${hf[@]}" jobs logs -f "${2:?JOB_ID}"

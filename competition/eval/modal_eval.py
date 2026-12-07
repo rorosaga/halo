@@ -23,10 +23,26 @@ from pathlib import Path
 
 import modal
 
+from chain_core import (
+    BASE_MODEL,
+    CHAIN_STEP_FNS,
+    CHAINS,
+    EVAL,
+    GENERAL,
+    GENERAL_PORT,
+    check_plan,
+    gate,
+    halo_client,
+    run_general_argv,
+    run_phases,
+    score,
+    serve,
+    utc_now,
+    write_summary,
+)
+
 HALO_TAG = "1.3.0"
-BASE_MODEL = "mistralai/Ministral-3-8B-Instruct-2512-BF16"
 COMPETITION = Path(__file__).resolve().parents[1]
-EVAL = "/opt/hc/competition/eval"
 
 
 def _image(ref: str) -> modal.Image:
@@ -37,6 +53,7 @@ def _image(ref: str) -> modal.Image:
         .env({"HF_HOME": "/mnt/halo/hf", "TMPDIR": "/mnt/halo/tmp", "HALO_SCRATCH": "/mnt/halo/eval"})
         .add_local_dir(COMPETITION / "eval", EVAL, ignore=["**/__pycache__", "**/.ruff_cache"])
         .add_local_dir(COMPETITION / "data" / "gen", "/opt/hc/competition/data/gen", ignore=["**/__pycache__"])
+        .add_local_python_source("chain_core")
     )
 
 
@@ -60,40 +77,22 @@ def _score(
     part_chars: int = 0,
     task: str = "memory",
 ) -> dict:
-    """Run run.sh once; return its headline per seed mean, the wall time and where the report is. ``few_shot`` is
-    run.sh's FEW_SHOT, a path in the eval folder (items/fewshot3.jsonl) or on the Volume; ``task`` is MEMEVAL_TASK."""
-    for sub in ("hf", "tmp", "eval"):
-        Path("/mnt/halo", sub).mkdir(parents=True, exist_ok=True)
-    out = f"/mnt/halo/eval/{run}"
-    env = {**os.environ, "MEMEVAL_BACKEND": backend, "SEEDS": seeds, "MEMEVAL_MODE": mode, "MEMEVAL_ROLE": role}
-    env["MEMEVAL_TASK"] = task
-    if temperature is not None:  # else run.sh's default
-        env["TEMPERATURE"] = str(temperature)
-    if prefill:  # else memeval.local.PREFILL_TOKENS
-        env["PREFILL_TOKENS"] = str(prefill)
-    if part_chars:  # else the training cut
-        env["PART_CHARS"] = str(part_chars)
-    if few_shot:
-        env["FEW_SHOT"] = few_shot if few_shot.startswith("/") else f"{EVAL}/{few_shot}"
-    start = time.monotonic()
-    proc = subprocess.run(["bash", f"{EVAL}/run.sh", model, items, out], env=env, check=False)
-    wall = round(time.monotonic() - start)
-    volume.commit()
-    if proc.returncode:
-        return {"run": run, "backend": backend, "exit": proc.returncode, "wall_s": wall}
-    report = json.loads(Path(out, "report.json").read_text())
-    if task == "picker":
-        scores = {seed: r["overall"]["score"] for seed, r in report["per_seed"].items()}
-        return {"run": run, "backend": backend, "wall_s": wall, "score_per_seed": scores}
-    spread = {k: {"mean": round(v["mean"], 4), "std": round(v["std"], 4)} for k, v in report["across_seeds"].items()}
-    return {
-        "run": run,
-        "backend": backend,
-        "temperature": temperature,
-        "wall_s": wall,
-        "across_seeds": spread,
-        "usage": report["usage"],
-    }
+    """chain_core.score (run.sh once) with the Volume committed after it."""
+    return score(
+        model,
+        items,
+        run,
+        backend,
+        seeds,
+        temperature=temperature,
+        prefill=prefill,
+        mode=mode,
+        role=role,
+        few_shot=few_shot,
+        part_chars=part_chars,
+        task=task,
+        commit=volume.commit,
+    )
 
 
 def _smoke_items(run: str) -> str:
@@ -199,104 +198,12 @@ def merge_seeds(items: str, run: str, seeds: list[str]) -> dict:
 
 # The general check: the model on SGLang with Ministral's tool-call parser; IFEval-lite and the tool cases run beside
 # it, and Halo's eval_env.py (absent from the SGLang image) reaches it from the Halo image through a Modal tunnel.
-GENERAL = "/mnt/halo/eval/general"
-GENERAL_PORT = 30000
-HALO_EVALS = {  # name -> eval_env.py arguments; the sets are general/prep_halo_sets.py's output on the Volume
-    "mmlu_pro": [
-        "--env_type",
-        "exam_qa",
-        "--dataset",
-        f"{GENERAL}/mmlu_pro_test300_seed0.jsonl",
-        "--context_fields",
-        "choices",
-        "--group_by",
-        "category",
-    ],
-    "gsm8k": ["--env_type", "exam_qa", "--dataset", f"{GENERAL}/gsm8k_test250.jsonl"],
-    "gsm8k_tools": ["--env_type", "native_math", "--dataset", f"{GENERAL}/gsm8k_test250.jsonl"],
-}
 
 
 @app.function(image=halo_image, cpu=4, memory=8192, volumes={"/mnt/halo": volume}, timeout=60 * 60, retries=0)
 def general_halo_client(base_url: str, api_key: str, served: str, out: str, limit: int = 0) -> dict:
     """Halo's eval_env.py on MMLU-Pro and GSM8K against ``base_url``, at temperature 0 and top-p 1; one JSON each."""
-    Path(out).mkdir(parents=True, exist_ok=True)
-    codes = {}
-    for name, args in HALO_EVALS.items():
-        argv = [
-            "python",
-            "scripts/environments/inference/eval_env.py",
-            *args,
-            "--prompt_field",
-            "question",
-            "--answer_field",
-            "answer",
-            "--base_url",
-            base_url,
-            "--api_key",
-            api_key,
-            "--model",
-            served,
-            "--num_examples",
-            str(limit),
-            "--temperature",
-            "0",
-            "--top_p",
-            "1",
-            "--max_tokens",
-            "2048",
-            "--max_workers",
-            "16",
-            "--output_path",
-            f"{out}/{name}.json",
-        ]
-        with open(f"{out}/{name}.log", "w") as log:
-            codes[name] = subprocess.run(
-                argv, cwd="/workspace", stdout=log, stderr=subprocess.STDOUT, check=False
-            ).returncode
-        volume.commit()
-    return codes
-
-
-def _serve(model: str, key: str, log) -> subprocess.Popen:
-    """SGLang on ``model`` with Ministral's tool-call parser and an API key; returns once it answers."""
-    args = [
-        "python3",
-        "-m",
-        "sglang.launch_server",
-        "--model-path",
-        model,
-        "--served-model-name",
-        "policy",
-        "--host",
-        "0.0.0.0",
-        "--port",
-        str(GENERAL_PORT),
-        "--context-length",
-        "32768",
-        "--dtype",
-        "bfloat16",
-        "--random-seed",
-        "0",
-        "--tool-call-parser",
-        "mistral",
-        "--api-key",
-        key,
-    ]
-    server = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{GENERAL_PORT}/v1/models", headers={"Authorization": f"Bearer {key}"}
-    )
-    for _ in range(180):
-        if server.poll() is not None:
-            raise RuntimeError(f"SGLang exited with {server.returncode}; see {log.name}")
-        try:
-            urllib.request.urlopen(request, timeout=5)
-            return server
-        except OSError:
-            time.sleep(5)
-    server.terminate()
-    raise RuntimeError(f"SGLang did not answer in 15 minutes; see {log.name}")
+    return halo_client(base_url, api_key, served, out, limit, commit=volume.commit)
 
 
 @app.function(image=sglang_image, gpu="H100", volumes={"/mnt/halo": volume}, timeout=90 * 60, retries=0)
@@ -312,28 +219,11 @@ def general_sglang(models: list[str], run: str, limit: int = 0) -> dict:
         key = secrets.token_hex(24)
         start = time.monotonic()
         with open(f"{out}/server.log", "w") as log:
-            server = _serve(model, key, log)
+            server = serve(model, key, log)
             try:
                 with modal.forward(GENERAL_PORT) as tunnel:
                     halo = general_halo_client.spawn(f"{tunnel.url}/v1", key, "policy", out, limit)
-                    argv = [
-                        "python3",
-                        f"{EVAL}/general/run_general.py",
-                        "--base-url",
-                        f"http://127.0.0.1:{GENERAL_PORT}/v1",
-                        "--model",
-                        "policy",
-                        "--api-key-env",
-                        "GENERAL_KEY",
-                        "--out",
-                        out,
-                        "--cache-dir",
-                        f"{GENERAL}/cache",  # one IFEval copy on the Volume, fetched once
-                        "--concurrency",
-                        "16",
-                    ]
-                    if limit:
-                        argv += ["--ifeval-limit", str(limit)]
+                    argv = run_general_argv(out, limit)
                     own = subprocess.run(argv, env={**os.environ, "GENERAL_KEY": key}, check=False).returncode
                     results[model] = {
                         "run_general": own,
@@ -390,6 +280,7 @@ llamacpp_image = (
     .env({"TMPDIR": "/mnt/halo/tmp"})
     .add_local_dir(COMPETITION / "eval", EVAL, ignore=["**/__pycache__", "**/.ruff_cache"])
     .add_local_dir(COMPETITION / "data" / "gen", "/opt/hc/competition/data/gen", ignore=["**/__pycache__"])
+    .add_local_python_source("chain_core")
 )
 
 
@@ -425,38 +316,33 @@ def full_llamacpp(
 
 
 CHAIN_STEPS = {"sglang": full_sglang, "general": general_sglang}
-CHAIN_GATE = "gate"  # a plan step that ends the chain when its new run is clearly below its reference (chain_gate.py)
+assert set(CHAIN_STEPS) == set(CHAIN_STEP_FNS)
 CHAIN_POLL_S = 60
 CHAIN_WAIT_S = 8 * 3600
 CHAIN_EVAL_S = 3 * 3600 + 15 * 60  # the longest step, full_sglang's cap, after the wait
-CHAINS = "/mnt/halo/eval/chains"
 
 
 def _gate(args: dict) -> dict:
     volume.reload()
-    cmd = ["python", f"{EVAL}/chain_gate.py", args["ref"], args["new"], str(args.get("seed", "0"))]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode:
-        raise RuntimeError(proc.stderr.strip()[-800:])
-    return json.loads(proc.stdout)
+    return gate(args)
 
 
-def _phases(plan: list[dict]) -> list[tuple[list[dict], dict | None]]:
-    """The plan cut at its gate steps: each phase's eval steps and the gate after it (None after the last)."""
-    phases, steps = [], []
-    for step in plan:
-        if step["fn"] == CHAIN_GATE:
-            phases.append((steps, step))
-            steps = []
-        else:
-            steps.append(step)
-    return [*phases, (steps, None)]
+def _spawn_phase(phase: list[dict]) -> list[dict]:
+    """One phase's steps at once, each on its own GPU function; one failed step is reported, the others finish."""
+    calls = [(step, CHAIN_STEPS[step["fn"]].spawn(**step["args"])) for step in phase]
+    steps = []
+    for step, call in calls:
+        try:
+            steps.append({**step, "call": call.object_id, "result": call.get()})
+        except Exception as e:  # noqa: BLE001  one failed step is reported; the others still finish
+            steps.append({**step, "call": call.object_id, "error": f"{type(e).__name__}: {e}"})
+    return steps
 
 
 @app.function(
-    image=modal.Image.debian_slim(python_version="3.12").add_local_dir(
-        COMPETITION / "eval", EVAL, ignore=["**/__pycache__", "**/.ruff_cache"]
-    ),
+    image=modal.Image.debian_slim(python_version="3.12")
+    .add_local_dir(COMPETITION / "eval", EVAL, ignore=["**/__pycache__", "**/.ruff_cache"])
+    .add_local_python_source("chain_core"),
     volumes={"/mnt/halo": volume},
     timeout=CHAIN_WAIT_S + 2 * CHAIN_EVAL_S,  # two phases at most: ::chain refuses a second gate
     retries=0,
@@ -472,7 +358,7 @@ def wait_then_eval(marker: str, plan: list[dict], name: str, wait_s: int = CHAIN
         "name": name,
         "marker": marker,
         "plan": plan,
-        "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "started_utc": utc_now(),
     }
     while True:
         volume.reload()
@@ -487,27 +373,9 @@ def wait_then_eval(marker: str, plan: list[dict], name: str, wait_s: int = CHAIN
         time.sleep(CHAIN_POLL_S)
     if "status" not in summary:
         summary["waited_s"] = round(time.monotonic() - start)
-        steps, gates, status = [], [], "ran"
-        for phase, gate in _phases(plan):
-            calls = [(step, CHAIN_STEPS[step["fn"]].spawn(**step["args"])) for step in phase]
-            for step, call in calls:
-                try:
-                    steps.append({**step, "call": call.object_id, "result": call.get()})
-                except Exception as e:  # noqa: BLE001  one failed step is reported; the others still finish
-                    steps.append({**step, "call": call.object_id, "error": f"{type(e).__name__}: {e}"})
-            if gate is None:
-                break
-            try:
-                gates.append(_gate(gate["args"]))
-            except Exception as e:  # noqa: BLE001  a gate that cannot pair stops the chain, loudly
-                gates.append({**gate["args"], "error": f"{type(e).__name__}: {e}", "stop": True})
-            if gates[-1]["stop"]:
-                status = "stopped at a gate"
-                break
-        summary |= {"status": status, "steps": steps, "gates": gates, "failed": sum("error" in s for s in steps)}
-    summary["ended_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    Path(CHAINS).mkdir(parents=True, exist_ok=True)
-    Path(CHAINS, f"{name}.json").write_text(json.dumps(summary, indent=1) + "\n")
+        summary |= run_phases(plan, _spawn_phase, _gate)
+    summary["ended_utc"] = utc_now()
+    write_summary(summary, name)
     volume.commit()
     return summary
 
@@ -604,10 +472,8 @@ def chain(marker: str, plan: str, name: str, wait_s: int = CHAIN_WAIT_S) -> None
     for ``marker`` every minute for up to ``wait_s``, then runs the phases on their GPUs.
     Run with --detach; the summary lands in /mnt/halo/eval/chains/<name>.json."""
     steps = json.loads(plan)
-    if unknown := {s["fn"] for s in steps} - CHAIN_STEPS.keys() - {CHAIN_GATE}:
-        raise SystemExit(f"unknown step functions {sorted(unknown)}; use one of {sorted([*CHAIN_STEPS, CHAIN_GATE])}")
-    if sum(s["fn"] == CHAIN_GATE for s in steps) > 1:
-        raise SystemExit("a plan takes one gate: the waiter's time cap covers two phases")
+    if problem := check_plan(steps):
+        raise SystemExit(problem)
     call = wait_then_eval.spawn(marker, steps, name, wait_s)
     print(f"function call {call.object_id}; waits for {marker}; summary in {CHAINS}/{name}.json", flush=True)
     print(json.dumps(call.get(), indent=2))

@@ -4,6 +4,7 @@ extend = "../../pyproject.toml"
 [lint.per-file-ignores]
 "memeval/__main__.py" = ["T20"]
 "modal_eval.py" = ["T20"]
+"hf_chain.py" = ["T20"]
 "general/*.py" = ["T20"]
 "items/build_smoke.py" = ["T20"]
 "tests/**" = ["E402", "T20"]
