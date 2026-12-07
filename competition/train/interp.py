@@ -1,12 +1,18 @@
-"""Weight interpolation between two merged checkpoints of one base: W(a) = REC + a * (CAND - REC).
+"""Weight blends of merged checkpoints of one base, the base point REC (or S) plus scaled deltas to other points.
 
-Done tensor by tensor in float32, cast back to the stored dtype (bf16), one output shard in memory at a time. The
-output keeps REC's shard layout and index; every non-weight file (config, tokenizer, template) comes from REC. Keys,
-shapes and dtypes must match exactly, else nothing is written. Used by modal_app.interpolate; the maths is here so a
-test can run it on small tensors.
+  interpolate: W(a)    = REC + a * (CAND - REC),               a in [0, 1]
+  combine:     W(a, b) = S + a * (R1 - S) + b * (R2 - S),       a and b any finite numbers (b > 1 extrapolates)
+  lora_blend:  W(a, b) = S + a * D1 + b * D2, with D = (alpha / r) * B @ A the merged update of a LoRA adapter on S
+
+Done tensor by tensor in float32, cast once back to the stored dtype (bf16), one output shard in memory at a time. The
+output keeps the base's shard layout and index; every non-weight file (config, tokenizer, template) comes from the base.
+Keys, shapes and dtypes must match exactly in every folder, else nothing is written. A point whose coefficients are all 0
+is the base, and one with a single coefficient 1 and the rest 0 is that folder, bit for bit. Used by
+modal_app.interpolate and modal_app.combine; the maths is here so a test can run it on small tensors.
 """
 
 import json
+import math
 import shutil
 from pathlib import Path
 
@@ -18,16 +24,37 @@ INDEX = "model.safetensors.index.json"
 SINGLE = "model.safetensors"
 
 
+def blend(base: torch.Tensor, others: list[tuple[torch.Tensor, float]]) -> torch.Tensor:
+    """BASE + sum of c * (OTHER - BASE) in float32, cast once to BASE's dtype. Zero coefficients are skipped; all zero
+    returns BASE, and a single 1 with the rest 0 returns that OTHER, bit for bit. Non-float tensors are BASE's."""
+    for other, _ in others:
+        if base.shape != other.shape or base.dtype != other.dtype:
+            raise ValueError(f"mismatch: {tuple(base.shape)} {base.dtype} vs {tuple(other.shape)} {other.dtype}")
+    live = [(o, c) for o, c in others if c != 0.0]
+    if not live or not base.is_floating_point():
+        return base.clone()
+    if len(live) == 1 and live[0][1] == 1.0:
+        return live[0][0].clone()
+    b = base.float()
+    return _cast_once(base, [(other.float() - b, c) for other, c in live])
+
+
+def _cast_once(base: torch.Tensor, deltas: list[tuple[torch.Tensor, float]]) -> torch.Tensor:
+    """BASE + sum of c * DELTA, accumulated in float32 in the order given, cast once to BASE's dtype."""
+    out = base.float().clone()
+    for delta, c in deltas:
+        out += c * delta
+    return out.to(base.dtype)
+
+
 def lerp(rec: torch.Tensor, cand: torch.Tensor, a: float) -> torch.Tensor:
-    """REC + a * (CAND - REC) in float32, cast to REC's dtype; a=0 and a=1 return REC and CAND bit for bit."""
-    if rec.shape != cand.shape or rec.dtype != cand.dtype:
-        raise ValueError(f"mismatch: {tuple(rec.shape)} {rec.dtype} vs {tuple(cand.shape)} {cand.dtype}")
-    if a == 0.0 or not rec.is_floating_point():
-        return rec.clone()
-    if a == 1.0:
-        return cand.clone()
-    r, c = rec.float(), cand.float()
-    return (r + a * (c - r)).to(rec.dtype)
+    """REC + a * (CAND - REC); a=0 and a=1 return REC and CAND bit for bit."""
+    return blend(rec, [(cand, a)])
+
+
+def combine(s: torch.Tensor, r1: torch.Tensor, r2: torch.Tensor, a: float, b: float) -> torch.Tensor:
+    """S + a * (R1 - S) + b * (R2 - S); W(0, 0) is S, W(1, 0) is R1 and W(0, 1) is R2, bit for bit."""
+    return blend(s, [(r1, a), (r2, b)])
 
 
 def _weight_map(folder: Path) -> dict[str, str]:
@@ -62,24 +89,134 @@ def check_compatible(rec_dir: Path, cand_dir: Path) -> dict[str, str]:
     return rec_map
 
 
-def interpolate(rec_dir: str | Path, cand_dir: str | Path, out_dir: str | Path, a: float) -> int:
-    """Write W(a) to out_dir and return the number of tensors written."""
-    rec_dir, cand_dir, out_dir = Path(rec_dir), Path(cand_dir), Path(out_dir)
-    if not 0.0 <= a <= 1.0:
-        raise ValueError(f"a must be in [0, 1], got {a}")
-    rec_map = check_compatible(rec_dir, cand_dir)  # raises before anything is written
-    cand_map = _weight_map(cand_dir)
+def blend_folders(base_dir: str | Path, others: list[tuple[str | Path, float]], out_dir: str | Path) -> int:
+    """Write BASE + sum of c * (OTHER - BASE) to out_dir and return the number of tensors written."""
+    base_dir, out_dir = Path(base_dir), Path(out_dir)
+    others = [(Path(d), float(c)) for d, c in others]
+    if not all(math.isfinite(c) for _, c in others):
+        raise ValueError(f"coefficients must be finite, got {[c for _, c in others]}")
+    for d, _ in others:
+        check_compatible(base_dir, d)  # raises before anything is written
+    base_map, other_maps = _weight_map(base_dir), [_weight_map(d) for d, _ in others]
     out_dir.mkdir(parents=True, exist_ok=True)
-    for src in rec_dir.iterdir():  # config, tokenizer, template, index: all REC's
+    for src in base_dir.iterdir():  # config, tokenizer, template, index: all the base's
         if src.is_file() and src.suffix != ".safetensors" and src.name not in ("DONE", "FAILED"):
             shutil.copy(src, out_dir / src.name)
     n = 0
-    for shard in sorted(set(rec_map.values())):
+    for shard in sorted(set(base_map.values())):
         tensors = {}
-        with safe_open(rec_dir / shard, "pt") as rec_fh:
-            for key in rec_fh.keys():  # noqa: SIM118
-                with safe_open(cand_dir / cand_map[key], "pt") as cand_fh:
-                    tensors[key] = lerp(rec_fh.get_tensor(key), cand_fh.get_tensor(key), a)
+        with safe_open(base_dir / shard, "pt") as base_fh:
+            for key in base_fh.keys():  # noqa: SIM118
+                pairs = []
+                for (d, c), omap in zip(others, other_maps, strict=True):
+                    with safe_open(d / omap[key], "pt") as fh:
+                        pairs.append((fh.get_tensor(key), c))
+                tensors[key] = blend(base_fh.get_tensor(key), pairs)
+        save_file(tensors, out_dir / shard, metadata={"format": "pt"})
+        n += len(tensors)
+    return n
+
+
+def interpolate(rec_dir: str | Path, cand_dir: str | Path, out_dir: str | Path, a: float) -> int:
+    """Write W(a) = REC + a * (CAND - REC) to out_dir and return the number of tensors written."""
+    if not 0.0 <= a <= 1.0:
+        raise ValueError(f"a must be in [0, 1], got {a}")
+    return blend_folders(rec_dir, [(cand_dir, a)], out_dir)
+
+
+def combine_folders(
+    s_dir: str | Path, r1_dir: str | Path, r2_dir: str | Path, out_dir: str | Path, a: float, b: float
+) -> int:
+    """Write W(a, b) = S + a * (R1 - S) + b * (R2 - S) to out_dir and return the number of tensors written."""
+    return blend_folders(s_dir, [(r1_dir, a), (r2_dir, b)], out_dir)
+
+
+# A LoRA adapter trained on S, as PEFT saves it: keys base_model.model.model.language_model.layers.N.<module>.lora_{A,B}
+# .weight against S's language_model.model.layers.N.<module>.weight (the merged folders keep the older layout).
+LORA_PREFIX = "base_model.model."
+LORA_RENAMES = (("model.language_model.", "language_model.model."),)
+
+
+def lora_target(adapter_key: str) -> tuple[str, str]:
+    """(S's weight name, "A" or "B") for one adapter tensor name; ValueError for any other name."""
+    for part in ("A", "B"):
+        suffix = f".lora_{part}.weight"
+        if adapter_key.startswith(LORA_PREFIX) and adapter_key.endswith(suffix):
+            name = adapter_key[len(LORA_PREFIX) : -len(suffix)]
+            for old, new in LORA_RENAMES:
+                if name.startswith(old):
+                    name = new + name[len(old) :]
+            return f"{name}.weight", part
+    raise ValueError(f"not a LoRA A or B weight: {adapter_key}")
+
+
+def lora_factors(
+    adapter_dir: str | Path, s_shapes: dict[str, tuple[tuple[int, ...], str]]
+) -> tuple[float, dict[str, tuple[torch.Tensor, torch.Tensor]]]:
+    """(alpha / r, {S's weight name: (A, B)}): the merged update of a weight is lora_delta(A, B, scale). Refuses an adapter
+    that is not plain LoRA (rsLoRA, DoRA, biases, saved modules), a key that names no weight of S, a missing half, or
+    shapes that do not make S's shape."""
+    adapter_dir = Path(adapter_dir)
+    cfg = json.loads((adapter_dir / "adapter_config.json").read_text())
+    if cfg.get("use_rslora") or cfg.get("use_dora") or cfg.get("bias", "none") != "none" or cfg.get("modules_to_save"):
+        raise ValueError(f"{adapter_dir}: only plain LoRA is supported")
+    if cfg.get("rank_pattern") or cfg.get("alpha_pattern"):
+        raise ValueError(f"{adapter_dir}: per-module rank or alpha is not supported")
+    scale = float(cfg["lora_alpha"]) / float(cfg["r"])
+    halves: dict[str, dict[str, torch.Tensor]] = {}
+    with safe_open(adapter_dir / "adapter_model.safetensors", "pt") as fh:
+        for key in fh.keys():  # noqa: SIM118
+            name, part = lora_target(key)
+            if name not in s_shapes:
+                raise ValueError(f"{adapter_dir}: {key} names {name}, which S does not have")
+            halves.setdefault(name, {})[part] = fh.get_tensor(key)
+    out = {}
+    for name, ab in halves.items():
+        if set(ab) != {"A", "B"}:
+            raise ValueError(f"{adapter_dir}: {name} lacks lora_{'A' if 'A' not in ab else 'B'}")
+        a, b = ab["A"], ab["B"]
+        if a.shape[0] != cfg["r"] or b.shape[1] != cfg["r"] or (b.shape[0], a.shape[1]) != s_shapes[name][0]:
+            raise ValueError(f"{adapter_dir}: {name} gives {(b.shape[0], a.shape[1])}, S has {s_shapes[name][0]}")
+        out[name] = (a, b)
+    return scale, out
+
+
+def lora_delta(a: torch.Tensor, b: torch.Tensor, scale: float, device: str = "cpu") -> torch.Tensor:
+    """(alpha / r) * B @ A in float32 on ``device``."""
+    return scale * (b.to(device).float() @ a.to(device).float())
+
+
+def lora_blend_folders(
+    s_dir: str | Path, adapters: list[tuple[str | Path, float]], out_dir: str | Path, device: str = "cpu"
+) -> int:
+    """Write S + sum of c * D (each adapter's merged update) to out_dir and return the number of tensors written.
+    Float32 throughout (no TF32 on a GPU), cast once to S's dtype; a weight no adapter touches, or one whose
+    coefficients are all 0, is S's bit for bit. Everything is checked before anything is written."""
+    s_dir, out_dir = Path(s_dir), Path(out_dir)
+    adapters = [(Path(d), float(c)) for d, c in adapters]
+    if not all(math.isfinite(c) for _, c in adapters):
+        raise ValueError(f"coefficients must be finite, got {[c for _, c in adapters]}")
+    s_map = _weight_map(s_dir)
+    s_shapes = _headers(s_dir, s_map)
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = False
+    per_adapter = [(*lora_factors(d, s_shapes), c) for d, c in adapters]  # raises before anything is written
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for src in s_dir.iterdir():  # config, tokenizer, template, index: all S's
+        if src.is_file() and src.suffix != ".safetensors" and src.name not in ("DONE", "FAILED"):
+            shutil.copy(src, out_dir / src.name)
+    n = 0
+    for shard in sorted(set(s_map.values())):
+        tensors = {}
+        with safe_open(s_dir / shard, "pt") as fh:
+            for key in fh.keys():  # noqa: SIM118
+                base = fh.get_tensor(key)
+                live = [(scale, f[key], c) for scale, f, c in per_adapter if key in f and c != 0.0]
+                if not live or not base.is_floating_point():
+                    tensors[key] = base
+                    continue
+                deltas = [(lora_delta(a, b, scale, device), c) for scale, (a, b), c in live]
+                tensors[key] = _cast_once(base.to(device), deltas).cpu()
         save_file(tensors, out_dir / shard, metadata={"format": "pt"})
         n += len(tensors)
     return n

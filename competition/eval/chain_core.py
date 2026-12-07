@@ -164,9 +164,10 @@ def run_general_argv(out: str, limit: int = 0) -> list[str]:
     return argv
 
 
-def serve_argv(model: str, key: str) -> list[str]:
+def serve_argv(model: str, key: str, tool_parser: bool = True) -> list[str]:
     """SGLang's flags; ``key`` "" serves without SGLang's own key (on HF the jobs proxy asks for an HF token instead,
-    and SGLang prints its key into server.log, where an HF token must never go)."""
+    and SGLang prints its key into server.log, where an HF token must never go). ``tool_parser`` False drops Ministral's
+    tool-call parser, as the picker dev reads did (blend_sweep.py)."""
     return [
         "python3",
         "-m",
@@ -185,15 +186,14 @@ def serve_argv(model: str, key: str) -> list[str]:
         "bfloat16",
         "--random-seed",
         "0",
-        "--tool-call-parser",
-        "mistral",
+        *(["--tool-call-parser", "mistral"] if tool_parser else []),
         *(["--api-key", key] if key else []),
     ]
 
 
-def serve(model: str, key: str, log) -> subprocess.Popen:
+def serve(model: str, key: str, log, tool_parser: bool = True) -> subprocess.Popen:
     """SGLang on ``model`` with Ministral's tool-call parser and an API key; returns once it answers."""
-    server = subprocess.Popen(serve_argv(model, key), stdout=log, stderr=subprocess.STDOUT)
+    server = subprocess.Popen(serve_argv(model, key, tool_parser), stdout=log, stderr=subprocess.STDOUT)
     request = urllib.request.Request(
         f"http://{LOOPBACK}:{GENERAL_PORT}/v1/models", headers={"Authorization": f"Bearer {key}"}
     )

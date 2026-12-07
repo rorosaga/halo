@@ -1,6 +1,9 @@
-"""interp.py: W(0) is REC, W(1) is CAND, W(0.5) the midpoint, mismatched checkpoints are refused."""
+"""interp.py: W(0) is REC, W(1) is CAND, W(0.5) the midpoint; W(a, b) = S + a(R1 - S) + b(R2 - S) has exact ends and
+matches hand-computed values; the same point built from S and two LoRA adapters (S + a D1 + b D2) likewise; mismatched
+checkpoints or adapters are refused and nothing is written."""
 
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -10,7 +13,7 @@ import torch
 from safetensors.torch import load_file, save_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from interp import interpolate  # noqa: E402
+from interp import combine, combine_folders, interpolate, lora_blend_folders, lora_target  # noqa: E402
 
 
 def make(folder: Path, seed: int, extra: dict | None = None, shape=(4, 8)) -> None:
@@ -64,6 +67,147 @@ class InterpTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 interpolate(self.tmp / "rec", self.tmp / bad, self.tmp / f"out-{bad}", 0.5)
             self.assertFalse((self.tmp / f"out-{bad}").exists())
+
+
+class CombineTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        for name, seed in (("s", 1), ("r1", 2), ("r2", 3)):
+            make(self.tmp / name, seed)
+        self.s, self.r1, self.r2 = (load(self.tmp / n) for n in ("s", "r1", "r2"))
+
+    def run_point(self, a: float, b: float, r2: str = "r2") -> Path:
+        out = self.tmp / f"w-{a}-{b}-{r2}"
+        combine_folders(self.tmp / "s", self.tmp / "r1", self.tmp / r2, out, a, b)
+        return out
+
+    def test_ends_are_exact(self):
+        for (a, b), want in (((0.0, 0.0), self.s), ((1.0, 0.0), self.r1), ((0.0, 1.0), self.r2)):
+            out = self.run_point(a, b)
+            got = load(out)
+            self.assertEqual(set(got), set(want))
+            for k, v in want.items():
+                self.assertTrue(torch.equal(got[k], v), f"W({a}, {b}) {k}")
+            self.assertEqual((out / "config.json").read_text(), '{"seed": 1}')  # S's config, whatever the point
+
+    def test_hand_computed(self):
+        # Values exact in bf16. W(0.5, 1.5) = S + 0.5 (R1 - S) + 1.5 (R2 - S):
+        #   1 + 0.5 (3 - 1) + 1.5 (2 - 1) = 3.5;  2 + 0.5 (0 - 2) + 1.5 (4 - 2) = 4;  -1 + 0.5 (1 + 1) + 1.5 (-1 + 1) = 0
+        bf = torch.bfloat16
+        s, r1, r2 = (torch.tensor(v, dtype=bf) for v in ([1.0, 2.0, -1.0], [3.0, 0.0, 1.0], [2.0, 4.0, -1.0]))
+        got = combine(s, r1, r2, 0.5, 1.5)
+        self.assertEqual(got.dtype, bf)
+        self.assertEqual(got.tolist(), [3.5, 4.0, 0.0])
+        # Swapped: 1 + 1.5 (2) + 0.5 (1) = 4.5;  2 + 1.5 (-2) + 0.5 (2) = 0;  -1 + 1.5 (2) + 0.5 (0) = 2
+        self.assertEqual(combine(s, r1, r2, 1.5, 0.5).tolist(), [4.5, 0.0, 2.0])
+        # Integer tensors (ids, positions) are S's, never blended.
+        ids = torch.arange(3)
+        self.assertTrue(torch.equal(combine(ids, ids + 1, ids + 2, 0.5, 1.5), ids))
+
+    def test_folder_point_is_float32_cast_once(self):
+        out = self.run_point(0.2, 1.5)
+        got = load(out)
+        for k in ("w1", "w2"):
+            s, r1, r2 = self.s[k].float(), self.r1[k].float(), self.r2[k].float()
+            want = (s + 0.2 * (r1 - s) + 1.5 * (r2 - s)).to(torch.bfloat16)
+            self.assertEqual(got[k].dtype, torch.bfloat16)
+            self.assertTrue(torch.equal(got[k], want), k)
+        self.assertTrue(torch.equal(got["ids"], self.s["ids"]))
+        self.assertEqual(
+            sorted(p.name for p in out.glob("*.safetensors")),
+            sorted(p.name for p in (self.tmp / "s").glob("*.safetensors")),
+        )
+
+    def test_refuses_mismatch(self):
+        make(self.tmp / "extra", 4, extra={"w3": torch.zeros(2).to(torch.bfloat16)})
+        make(self.tmp / "shape", 4, shape=(4, 9))
+        for bad in ("extra", "shape"):
+            for r1, r2 in ((bad, "r2"), ("r1", bad)):
+                out = self.tmp / f"out-{r1}-{r2}"
+                with self.assertRaises(ValueError):
+                    combine_folders(self.tmp / "s", self.tmp / r1, self.tmp / r2, out, 0.2, 1.5)
+                self.assertFalse(out.exists())
+        with self.assertRaises(ValueError):
+            combine_folders(self.tmp / "s", self.tmp / "r1", self.tmp / "r2", self.tmp / "nan", 0.2, float("nan"))
+        self.assertFalse((self.tmp / "nan").exists())
+
+
+Q = "language_model.model.layers.0.self_attn.q_proj.weight"  # S's names (the merged folders' layout)
+NORM = "language_model.model.layers.0.input_layernorm.weight"
+LORA = "base_model.model.model.language_model.layers.0.self_attn.q_proj"  # PEFT's names for the same weight
+
+
+def make_s(folder: Path) -> None:
+    folder.mkdir(parents=True)
+    bf = torch.bfloat16
+    save_file({Q: torch.ones(2, 2, dtype=bf), NORM: torch.tensor([3.0, -1.0], dtype=bf)}, folder / "model.safetensors")
+    (folder / "config.json").write_text('{"s": true}')
+
+
+def make_adapter(folder: Path, a: list, b: list, r: int = 1, alpha: int = 2, **cfg) -> None:
+    folder.mkdir(parents=True)
+    bf = torch.bfloat16
+    tensors = {f"{LORA}.lora_A.weight": torch.tensor(a, dtype=bf), f"{LORA}.lora_B.weight": torch.tensor(b, dtype=bf)}
+    save_file(tensors, folder / "adapter_model.safetensors")
+    (folder / "adapter_config.json").write_text(json.dumps({"r": r, "lora_alpha": alpha, "bias": "none", **cfg}))
+
+
+class LoraBlendTest(unittest.TestCase):
+    # alpha / r = 2.  D1 = 2 [[1], [0.5]] @ [[1, 2]] = [[2, 4], [1, 2]];  D2 = 2 [[1], [1]] @ [[0, 1]] = [[0, 2], [0, 2]]
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        make_s(self.tmp / "s")
+        make_adapter(self.tmp / "a1", [[1.0, 2.0]], [[1.0], [0.5]])
+        make_adapter(self.tmp / "a2", [[0.0, 1.0]], [[1.0], [1.0]])
+        self.s = load(self.tmp / "s")
+
+    def point(self, a: float, b: float, a2: str = "a2") -> dict:
+        out = self.tmp / f"w-{a}-{b}-{a2}"
+        lora_blend_folders(self.tmp / "s", [(self.tmp / "a1", a), (self.tmp / a2, b)], out)
+        self.assertEqual((out / "config.json").read_text(), '{"s": true}')
+        return load(out)
+
+    def test_zero_is_s(self):
+        got = self.point(0.0, 0.0)
+        for k, v in self.s.items():
+            self.assertTrue(torch.equal(got[k], v), k)
+
+    def test_hand_computed(self):
+        # W(0.5, 1.5) = 1 + 0.5 D1 + 1.5 D2 = [[1 + 1 + 0, 1 + 2 + 3], [1 + 0.5 + 0, 1 + 1 + 3]]
+        got = self.point(0.5, 1.5)
+        self.assertEqual(got[Q].dtype, torch.bfloat16)
+        self.assertEqual(got[Q].tolist(), [[2.0, 6.0], [1.5, 5.0]])
+        self.assertEqual(self.point(1.0, 0.0)[Q].tolist(), [[3.0, 5.0], [2.0, 3.0]])  # S + D1
+        self.assertEqual(self.point(0.0, 1.0)[Q].tolist(), [[1.0, 3.0], [1.0, 3.0]])  # S + D2
+        self.assertTrue(torch.equal(got[NORM], self.s[NORM]))  # a weight no adapter touches is S's
+
+    def test_peft_names_map_to_s(self):
+        real = "base_model.model.model.language_model.layers.33.mlp.down_proj.lora_B.weight"
+        self.assertEqual(lora_target(real), ("language_model.model.layers.33.mlp.down_proj.weight", "B"))
+        with self.assertRaises(ValueError):
+            lora_target("base_model.model.model.language_model.layers.0.mlp.down_proj.weight")
+
+    def test_refuses_bad_adapters(self):
+        make_adapter(self.tmp / "shape", [[1.0, 2.0, 3.0]], [[1.0], [1.0]])  # makes 2 x 3, S has 2 x 2
+        make_adapter(self.tmp / "rslora", [[0.0, 1.0]], [[1.0], [1.0]], use_rslora=True)
+        make_adapter(self.tmp / "rank", [[0.0, 1.0]], [[1.0], [1.0]], r=2)
+        (self.tmp / "other").mkdir()
+        save_file(
+            {
+                k.replace("q_proj", "k_proj"): v
+                for k, v in load_file(self.tmp / "a2" / "adapter_model.safetensors").items()
+            },
+            self.tmp / "other" / "adapter_model.safetensors",
+        )
+        shutil.copy(self.tmp / "a2" / "adapter_config.json", self.tmp / "other" / "adapter_config.json")
+        for bad in ("shape", "rslora", "rank", "other"):
+            out = self.tmp / f"w-bad-{bad}"
+            with self.assertRaises(ValueError, msg=bad):
+                lora_blend_folders(self.tmp / "s", [(self.tmp / "a1", 0.2), (self.tmp / bad, 1.5)], out)
+            self.assertFalse(out.exists(), bad)
+        with self.assertRaises(ValueError):
+            lora_blend_folders(self.tmp / "s", [(self.tmp / "a1", float("inf"))], self.tmp / "inf")
+        self.assertFalse((self.tmp / "inf").exists())
 
 
 if __name__ == "__main__":

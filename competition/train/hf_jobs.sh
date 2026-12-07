@@ -26,6 +26,14 @@
 #   bash competition/train/hf_jobs.sh answers MODEL RUN DIR MINUTES [--dry-run]
 #       the LoCoMo-200 answers of DIR/locomo_answers.py (with DIR/picker_prompt.txt) from MODEL, on bucket
 #       locomo/hits.jsonl, into bucket locomo/answers/RUN.jsonl; only those two files of DIR are uploaded
+#   bash competition/train/hf_jobs.sh blend PLAN NAME MINUTES [--dry-run]
+#       stage 1 of the RL blend (competition/eval/blend_sweep.py): each model of PLAN built in the job from S and the
+#       RL adapters, served and read on the picker dev sets as the Modal dev reads did, into bucket eval/blend/NAME;
+#       PLAN's inputs are local files, uploaded with the job (their sha256 printed first)
+#   bash competition/train/hf_jobs.sh gguf MERGED NAME CASES MINUTES [--dry-run]
+#       gguf_build.py on one CPU job (cpu-upgrade; JOB_FLAVOR overrides): llama.cpp at gguf_build.LLAMA_COMMIT, built in
+#       the job, converts the merged folder MERGED in the bucket to bf16 (kept in the job only) and Q4_K_M, into bucket
+#       gguf/NAME with report.json (sha256 and the template check on CASES, a local cases file uploaded with the job)
 #   bash competition/train/hf_jobs.sh fetch PATH DEST            copy a bucket folder (e.g. eval/RUN) to a local folder
 # data, smoke, sft, sample, grpo, chain and answers first check the free private storage (hf_storage.py) and stop when
 # it is too little.
@@ -45,6 +53,7 @@ PRIVATE_LIMIT_GB=100 # the free plan's private storage, buckets included
 GB_PER_CHECKPOINT=24
 GRPO_CHECKPOINTS=2 # max_steps 150 at save_steps 75
 GB_SMALL=1         # a dataset folder, a samples file or one adapter checkpoint
+GB_GGUF=6          # one Q4_K_M of the 8B (5.2 GB) and its report
 
 # bucket_has PATH: PATH (/mnt/halo/... or bucket-relative) is a file or a non-empty folder in the bucket.
 bucket_has() {
@@ -101,7 +110,7 @@ launch() {
 # The eval folder and the extraction prompt it loads, where modal_eval.py's images put them.
 EVAL_MOUNTS=(-v ./competition/eval:/opt/hc/competition/eval -v ./competition/data/gen:/opt/hc/competition/data/gen)
 
-case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, fetch or logs} in
+case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, gguf, fetch or logs} in
   setup)
     "${hf[@]}" buckets create halo-runs --private --exist-ok
     ;;
@@ -199,6 +208,52 @@ case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, fetch o
       "$SGLANG_IMAGE" \
       bash -c "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; \
         python3 /opt/hc/locomo/locomo_answers.py $model $run /mnt/halo/locomo /opt/hc/locomo/picker_prompt.txt"
+    ;;
+  blend)
+    plan=${2:?PLAN file} name=${3:?NAME} minutes=${4:?MINUTES} dry=${5:-}
+    [[ $name =~ ^[a-z0-9][a-z0-9-]{0,36}$ ]] || { echo "NAME: lowercase letters, digits and dashes, 37 at most" >&2; exit 1; }
+    reads=$(python3 competition/eval/blend_sweep.py check "$plan") # exits on a plan the job would refuse
+    for p in $reads; do
+      bucket_has "$p" || { echo "the plan reads $p, which is not in the bucket" >&2; exit 1; }
+    done
+    ! bucket_has "eval/blend/$name" || { echo "eval/blend/$name exists: one reading per run" >&2; exit 1; }
+    need_storage "$GB_SMALL" 1
+    stage=$(mktemp -d)
+    python3 - "$plan" "$stage" <<'PY'
+import hashlib, json, shutil, sys
+plan, stage = json.load(open(sys.argv[1])), sys.argv[2]
+for reading, path in plan["inputs"].items():
+    shutil.copy(path, f"{stage}/{reading}.jsonl")
+    print(reading, hashlib.sha256(open(path, "rb").read()).hexdigest()[:12], path)
+    plan["inputs"][reading] = f"/opt/hc/blend/{reading}.jsonl"
+json.dump(plan, open(f"{stage}/plan.json", "w"), indent=1)
+PY
+    job hc-blend "${minutes}m" "$dry" --secrets HF_TOKEN \
+      -v ./competition/eval:/opt/hc/competition/eval -v ./competition/train:/opt/hc/train -v "$stage:/opt/hc/blend" \
+      "$SGLANG_IMAGE" \
+      bash -c "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; df -h /tmp | tail -1; \
+        python3 /opt/hc/competition/eval/blend_sweep.py run /opt/hc/blend/plan.json /mnt/halo/eval/blend/$name"
+    ;;
+  gguf)
+    merged=${2:?MERGED folder in the bucket} name=${3:?NAME} cases=${4:?CASES file} minutes=${5:?MINUTES} dry=${6:-}
+    [[ $name =~ ^[a-z0-9][a-z0-9-]{0,36}$ ]] || { echo "NAME: lowercase letters, digits and dashes, 37 at most" >&2; exit 1; }
+    [[ -f $cases ]] || { echo "no cases file: $cases" >&2; exit 1; }
+    merged=${merged#/mnt/halo/}
+    bucket_has "$merged/DONE" || { echo "the merged folder has no DONE in the bucket: $merged" >&2; exit 1; }
+    ! bucket_has "gguf/$name" || { echo "gguf/$name exists: one build per name" >&2; exit 1; }
+    need_storage "$GB_GGUF" 1
+    stage=$(mktemp -d)
+    cp "$cases" "$stage/cases.json"
+    echo "cases $(shasum -a 256 "$cases" | cut -c1-12) $cases"
+    # python:3.12 has git and a compiler; cmake comes from apt. The bf16 file stays in the job's /tmp (50 GB disk).
+    JOB_FLAVOR=${JOB_FLAVOR:-cpu-upgrade} job hc-gguf "${minutes}m" "$dry" \
+      -v ./competition/train:/opt/hc/train -v "$stage:/opt/hc/gguf" \
+      python:3.12 \
+      bash -c "set -e; apt-get update -qq && apt-get install -y -qq cmake > /dev/null; nproc; df -h /tmp | tail -1; \
+        python3 /opt/hc/train/gguf_build.py setup; \
+        pip install -q -r /opt/llama.cpp/requirements/requirements-convert_hf_to_gguf.txt jinja2; \
+        python3 /opt/hc/train/gguf_build.py build --merged /mnt/halo/$merged --out /mnt/halo/gguf/$name \
+          --work /tmp/gguf --cases /opt/hc/gguf/cases.json --kinds Q4_K_M"
     ;;
   fetch)
     "${hf[@]}" buckets sync "$BUCKET/${2:?PATH in the bucket}" "${3:?DEST folder}"
