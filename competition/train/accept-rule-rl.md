@@ -44,3 +44,25 @@ One round of offline GRPO with LoRA starts from S. S is the run-4 epoch that run
 Shorter shared phrasing with the synthetic dev set and the other splits stays, and is listed in a hits file beside the pool. The page states this rule.
 
 **Note (2026-12-07 00:00 CET, before any sampling): S is the record.** Run 4's dev pick is NONE: under `accept-rule-locomo4.md` both epochs fall below the 98% items-per-reply bar against the record (e1 0.939, e2 0.863, mean of 3 seeds). So S is `sft-final-e3-merged`, which is in the bucket and on the Modal volume under the same path. Both grpo configs name it. Run 4 has no frozen reading and adds no LoCoMo-200 read. The RL candidate is judged against the record.
+
+**Note (2026-12-07 02:40 CET, before any retry sampling): one retry, round 2.** Round 1 (steps 75 and 150) gave PICK = NONE, and that verdict stands:
+- synthetic-dev nulls abstained 56.8% and 61.4% (bar 85%);
+- items per reply 0.938 and 0.945 of the record (bar 0.98).
+
+Why, measured on round 1's groups and the record:
+- **Nulls:** 43 mixed null-gold groups stood against 516 groups that penalised null replies on answerable questions. The summed advantage pulling toward abstention was 158, against 955 pushing away from it.
+- **Items:** a re-read of the record on LoCoMo-convs gave ratios 1.022, 0.982 and 1.015 (mean 1.006). So the item bar measures the model, not the serving.
+- **Extraction length:** round 1's extraction prompts were short (median completion 201 tokens), while LoCoMo-convs replies run about 1,000 tokens.
+
+One retry is allowed, under this rule.
+
+**What changes:**
+1. **Null twins.** The groups are round 1's groups plus null twins: for each answerable picker_dialog question in the pool, the same question with its supporting messages and their replies taken out and the decoys kept. They are:
+   - built by picker_dialog.py from the same banks;
+   - passed by its null judge and by the pool's exclusion rule (note of 6 Dec 22:35);
+   - sampled from S at n 8, temperature 1.0, with tied groups dropped.
+2. **Balance.** Mixed null-gold groups are repeated, at most 3 times each, so that the advantage pulling toward abstention is 0.8 to 1.25 times the advantage pushing away from it. It is computed from the groups file before training, and the page gives the counts.
+3. **Long inputs.** Up to 200 long-input extraction prompts are added from training-side sources only: sources of 3,000 to 7,000 tokens (inside max_prompt_length 8,192), under the same exclusion rule. They are sampled from S at n 8, max_tokens 2,048 (max_completion_length), temperature 1.0; replies cut at the cap and tied groups are dropped. If fewer than 100 such prompts pass, none are added, and the page says so.
+4. **KL.** kl_beta is 0.10 instead of 0.05.
+
+**What stays:** S (the record), the reward code, LoRA and every other setting, the checkpoints at steps 75 and 150, the pick on dev, the eligibility bars and how each is read (the items bar against the record's stored reading, mean of 3 seeds, at 0.98), the acceptance conditions, and the hard stop of 9 Dec 18:00 CET. There is no further retry. The page states that round 1 failed, why, and what the retry changed.
