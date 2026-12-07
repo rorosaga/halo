@@ -8,7 +8,7 @@ use_liger_kernel: false               # Liger has no applier for this class
 
 # --- Dataset: the save_to_disk folder of the groups (RUNBOOK 2, c). No test split: the checkpoints are read on dev ---
 dataset:
-- /mnt/halo/data/rl-groups
+- /mnt/halo/data/rl-groups-e25
 chat_template: /opt/hc/configs/ministral3-train.jinja   # the SFT's template
 force_chat_template: true
 
@@ -28,7 +28,7 @@ lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|
 # --- Training. The loader draws single completions, not groups: one step is batch 1 x 64 = 64 completions ---
 seed: 42
 num_train_epochs: 1.0
-max_steps: 150                        # wins over the epochs: one epoch is 150 steps at 9,600 completions
+max_steps: 150                        # about 0.72 epoch of rl-groups-e25 (1,667 groups x 8 completions, 64 per step)
 per_device_train_batch_size: 1
 gradient_accumulation_steps: 64
 gradient_checkpointing: true

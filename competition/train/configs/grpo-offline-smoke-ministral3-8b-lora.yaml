@@ -9,7 +9,7 @@ use_liger_kernel: false               # Liger has no applier for this class
 
 # --- Dataset: the save_to_disk folder of the groups (RUNBOOK 2, c). No test split: the checkpoints are read on dev ---
 dataset:
-- /mnt/halo/data/rl-groups
+- /mnt/halo/data/rl-groups-e25
 chat_template: /opt/hc/configs/ministral3-train.jinja   # the SFT's template
 force_chat_template: true
 
