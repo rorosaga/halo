@@ -1598,10 +1598,104 @@ class Build:
         return rows
 
 
+# ---- null twins of answerable rows -----------------------------------------------------------------------------------
+
+
+def twin_row(ledger, plan, turns, q, question, layout, twin_of, arm_style="anchored", split="train"):
+    """The null twin of an answerable row: its question with the supporting messages and their replies taken out and
+    the decoys kept (make_hits with null), in the answerable row's layout, passed by the null judge. (row, None) or
+    (None, why)."""
+    if not q["null_ok"]:
+        return None, "no null twin for this question"
+    row, why = build_row(ledger, plan, turns, q, question, True, layout, arm_style, split)
+    if row is None:
+        return None, why
+    row = row | {"id": f"{twin_of}-twin", "meta": row["meta"] | {"twin_of": twin_of}}
+    return add_work(row), None
+
+
+def twins_main(argv):
+    """`twins POOL --banks BANKS --out OUT --ledger LEDGER --budget USD`: the null twin of every answerable
+    picker_dialog row of POOL, rebuilt from the build's banks (same seed, names and paraphrased questions), the twin
+    taking the answerable row's question, today and layout. A row is skipped when its question has no null twin
+    (null_ok false) or when its own null row (id + "-null") is already in POOL. Kept twins are appended as they pass,
+    so a killed run resumes from OUT.partial.jsonl."""
+    ap = argparse.ArgumentParser(prog="gen.picker_dialog twins", description=twins_main.__doc__)
+    ap.add_argument("pool", help="rows with picker_dialog ids (pd-...) and their meta, e.g. the RL prompt pool")
+    ap.add_argument("--banks", required=True, help="the build's OUT.banks.jsonl")
+    ap.add_argument("--seed", type=int, default=3, help="the build's seed")
+    ap.add_argument("--names", choices=sorted(NAMES), default="train")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--ledger", required=True, help="spend ledger; its name holds 'ledger' once")
+    ap.add_argument("--budget", type=float, required=True, help="USD for the null judge, earlier runs included")
+    ap.add_argument("--workers", type=int, default=8)
+    args = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+    pool = _read_jsonl(args.pool)
+    ids = {r["id"] for r in pool}
+    sources = [
+        r
+        for r in pool
+        if r["id"].startswith("pd-") and r["meta"].get("kind") != "null" and r["gold"].get("answer") is not None
+    ]
+    banks = {b["bank"]: b for b in _read_jsonl(args.banks)}
+    ledger = Ledger(args.budget, args.ledger)
+    ledger.spent = prior_spend(args.ledger)
+    partial = args.out + ".partial.jsonl"
+    done = {r["meta"]["twin_of"] for r in _read_jsonl(partial)}
+    why, lock, plans = Counter(), threading.Lock(), {}
+
+    def one(src):
+        meta = src["meta"]
+        if src["id"] in done:
+            return "kept earlier"
+        if f"{src['id']}-null" in ids:
+            return "its null row is already in the pool"
+        b = meta["bank"]
+        with lock:
+            if b not in plans:
+                plan = make_plan(args.seed, b, args.names)
+                plans[b] = (plan, bank_turns(plan, banks[b]["sessions"]), set(banks[b]["lost"]))
+        plan, turns, lost = plans[b]
+        q = next(q for q in usable(plan, lost) if q["id"] == meta["question_id"])
+        try:
+            row, reason = twin_row(
+                ledger, plan, turns, q, src["question"], meta["layout"], src["id"], split=src["split"]
+            )
+        except BudgetExceeded:
+            return "budget"
+        except Exception as e:  # a twin that fails is dropped and counted
+            row, reason = None, f"error {type(e).__name__}"
+        if row is not None:
+            with lock, open(partial, "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            return "kept"
+        return reason
+
+    with ThreadPoolExecutor(args.workers) as ex:
+        for reason in ex.map(one, sources):
+            why[reason if "null judge" not in reason else "null judge finds an answer"] += 1
+    rows = sorted(_read_jsonl(partial), key=lambda r: r["id"])
+    with open(args.out, "w", encoding="utf-8") as f:
+        f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+    logger.info(
+        "%d answerable rows: %s; %d twins in %s; judge calls %d, spent %.4f of %.2f",
+        len(sources),
+        dict(why),
+        len(rows),
+        args.out,
+        ledger.calls,
+        ledger.spent,
+        args.budget,
+    )
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv[:1] == ["add-work"]:
         return add_work_main(argv[1:])
+    if argv[:1] == ["twins"]:
+        return twins_main(argv[1:])
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument(
         "--banks", type=int, required=True, help="banks to plan; the build stops early once every kind is full"

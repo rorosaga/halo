@@ -341,6 +341,63 @@ class Build(unittest.TestCase):
             self.assertEqual(fake.calls, calls)
 
 
+class Twins(unittest.TestCase):
+    def test_twins(self):
+        fake = FakeLLM(support_words(1, 2))
+        with tempfile.TemporaryDirectory() as tmp:
+            rows = Build()._run(tmp, 1.0, fake)
+            pool = Path(tmp) / "rows.jsonl"
+            out, ledger = str(Path(tmp) / "twins.jsonl"), str(Path(tmp) / "twins.ledger.jsonl")
+            argv = ["twins", str(pool), "--banks", f"{pool}.banks.jsonl", "--seed", "1", "--out", out]
+            argv += ["--ledger", ledger, "--budget", "1.0", "--workers", "2"]
+            with mock.patch.object(pd, "chat", fake):
+                pd.main(argv)
+            twins = [json.loads(x) for x in Path(out).read_text().splitlines()]
+            by_id = {r["id"]: r for r in rows}
+            answerable = [r for r in rows if r["meta"]["kind"] != "null"]
+            has_null = {r["id"] for r in answerable if f"{r['id']}-null" in by_id}
+            self.assertTrue(twins)
+            self.assertEqual({t["meta"]["twin_of"] for t in twins} & has_null, set())
+            for t in twins:
+                src = by_id[t["meta"]["twin_of"]]
+                self.assertEqual(t["id"], f"{src['id']}-twin")
+                self.assertEqual(validate_row(t), [], t["id"])
+                self.assertEqual(
+                    (t["question"], t["date"], t["meta"]["layout"]),
+                    (src["question"], src["date"], src["meta"]["layout"]),
+                )
+                self.assertIsNone(t["gold"]["answer"])
+                self.assertIsNone(json.loads(t["prompt"][-1]["content"])["answer"])
+                texts = {(h["id"], h["turn"]): h["text"] for h in t["hits"]}
+                for s in src["meta"]["support"]:  # no supporting message and no reply to one
+                    self.assertNotIn((s["id"], s["turn"]), texts)
+                    self.assertNotIn((s["id"], s["turn"] + 1), texts)
+                    self.assertFalse(any(s["words"].lower() in x.lower() for x in texts.values()))
+                for d in src["meta"]["decoys"]:  # every decoy kept, with its words
+                    self.assertIn(d["words"].lower(), texts[(d["id"], d["turn"])].lower())
+                self.assertEqual(t["meta"]["decoys"], src["meta"]["decoys"])
+            calls = fake.calls
+            with mock.patch.object(pd, "chat", fake):
+                pd.main(argv)  # a rerun resumes: no new judge call
+            self.assertEqual(fake.calls, calls)
+
+    def test_judge_refuses(self):
+        plan = pd.make_plan(1, 0)
+        sessions = [fake_session(pd.session_request(plan, s)) for s in range(len(plan["sessions"]))]
+        turns = pd.bank_turns(plan, sessions)
+        q = next(q for q in plan["questions"] if q["null_ok"])
+        led = pd.Ledger(1.0, str(Path(tempfile.mkdtemp()) / "x.ledger.jsonl"))
+        with mock.patch.object(pd, "chat", lambda *a, **k: json.dumps({"answers": True, "which": [3]})):
+            row, why = pd.twin_row(led, plan, turns, q, q["template"], "ours", "pd-tr-1-0000-q00")
+        self.assertIsNone(row)
+        self.assertIn("null judge", why)
+        q = next((q for q in plan["questions"] if not q["null_ok"]), None)
+        if q is not None:
+            self.assertEqual(
+                pd.twin_row(led, plan, turns, q, q["template"], "ours", "x")[1], "no null twin for this question"
+            )
+
+
 PHRASES = (
     ["yesterday", "two days ago", "last weekend", "two weekends ago", "last week", "last month", "next month"]
     + ["last year"]

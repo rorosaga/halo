@@ -1,0 +1,63 @@
+# Round 2 (accept-rule-rl.md, note "one retry, round 2"): offline GRPO from the start model S, LoRA, one H200
+# (RL-PLAN sections 1 and 4). Rows: {"prompt": [system, user],
+# "completions": [[assistant], ...], "rewards": [...]}, one row per group, written by reward/combine_rewards.py.
+# Launch: bash competition/train/hf_jobs.sh grpo grpo-offline-r2-ministral3-8b-lora.yaml HOURS
+
+# --- Model: S, a merged folder in the bucket and on the Modal volume under the same path (accept-rule-rl.md) ---
+model_name_or_path: /mnt/halo/checkpoints/sft-final-e3-merged
+use_liger_kernel: false               # Liger has no applier for this class
+
+# --- Dataset: the save_to_disk folder of the groups (RUNBOOK 2, c). No test split: the checkpoints are read on dev ---
+dataset:
+- /mnt/halo/data/rl-groups-r2
+chat_template: /opt/hc/configs/ministral3-train.jinja   # the SFT's template
+force_chat_template: true
+
+# --- Offline GRPO ---
+loss_type: grpo                       # each completion counts alike whatever its length
+advantage_method: quantile_norm
+drop_degenerate_groups: true          # tied groups train nothing
+initial_min_log_prob: -0.5            # schedules to min_log_prob (-3.0), as the shipped Ministral recipe
+kl_beta: 0.10                         # PEFT scores the KL anchor with adapters off, so the anchor is S
+
+# --- LoRA ---
+use_peft: true
+lora_r: 32
+lora_alpha: 64
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training. The loader draws single completions, not groups: one step is batch 1 x 64 = 64 completions ---
+seed: 42
+num_train_epochs: 1.0
+max_steps: 150                        # about 0.58 epoch of rl-groups-r2 (2,077 groups x 8 completions, 64 per step)
+per_device_train_batch_size: 1
+gradient_accumulation_steps: 64
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 1.0e-05
+weight_decay: 0.01
+lr_scheduler_type: cosine
+warmup_steps: 10
+
+# --- Lengths. A prompt over max_prompt_length is LEFT-truncated, which would cut the text the quotes point at:
+# the RL prompts are filtered below it ---
+max_prompt_length: 8192
+max_completion_length: 2048
+
+# --- Output: checkpoints at steps 75 and 150 only ---
+output_dir: /mnt/halo/checkpoints/grpo-offline-r2-ministral3-8b-lora
+save_strategy: steps
+save_steps: 75
+save_only_model: true
+eval_strategy: "no"
+generate_eval_examples: false
+
+# --- Logging ---
+logging_steps: 1
+logging_first_step: true
+report_to: none
+enable_efficiency_metrics: true       # tokens/s and peak memory per step
+dataloader_num_workers: 2
+remove_unused_columns: false
+dataloader_drop_last: true
