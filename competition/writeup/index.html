@@ -257,8 +257,8 @@
       likelihood (measured; the numbers are in the training runbook).</li>
     <li><b>Offline GRPO</b>, only if time and money remain: sampled replies scored by the eval's item score on a
       split the eval never sees, plus a score from White Circle's policy checks on each reply.
-      <span data-when="final">It ran after the record, in two rounds; neither passed its pick on the dev sets, and
-      White Circle stayed a monitor outside the reward (see <a href="#after">After the record</a>).</span></li>
+      <span data-when="final">It ran after the record, in two rounds and then a blend of the two; none passed its pick
+      on the dev sets, and White Circle stayed a monitor outside the reward (see <a href="#after">After the record</a>).</span></li>
   </ol>
   <p>
     Ministral 3 has no context parallelism in Halo, and its loss computes full-vocabulary logits at every position,
@@ -538,9 +538,14 @@ def to_cicada(output, source, owner):
   <figure id="after-curves"></figure>
   <p class="caption" id="after-curves-caption"></p>
 
-  <h3>A third RL attempt</h3>
-  <p id="after-third"><span class="pending">Pending: a blend of the two RL rounds, ruled on 7 December as a third
-    attempt, with a dated note in the same rule written before anything is read. Its result is not read yet.</span></p>
+  <h3>A third RL attempt: a blend of the two rounds</h3>
+  <p id="after-third"><span class="pending">Pending: a blend of the two RL rounds, filled from its result files by the
+    page's code.</span></p>
+  <p id="after-third-bars"></p>
+  <div class="table-wrap"><table id="after-blend"></table></div>
+  <p class="caption" id="after-blend-caption"></p>
+  <p id="after-blend-text"></p>
+  <p id="after-blend-parity"></p>
 </section>
 
 <section id="reproduce">
@@ -611,6 +616,10 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
   <p class="caption" id="platforms-caption">OpenRouter amounts for the eval are the cost OpenRouter recorded on each reply. Data generation
     amounts are recorded tokens times list price.<span id="generation-tax"></span> Neither is read from an
     invoice.</p>
+  <h3 id="platforms-after-head" hidden>Spend after the record</h3>
+  <p id="platforms-after-text" hidden></p>
+  <div class="table-wrap"><table id="platforms-after"></table></div>
+  <p class="caption" id="platforms-after-caption" hidden></p>
 </section>
 
 <section id="appendix">

@@ -471,8 +471,8 @@ function platformsTable() {
         : " GPU eval on Modal is not counted in them.") + (c.note ? " " + c.note.replace("MEASURED", "measured")
       .replace("the costs here", "the amounts here").replace("on one bill", "on one invoice") : ""));
     if (R.after) document.getElementById("platforms-caption").append(" The Modal and Hugging Face Jobs amounts " +
-      "come from that ledger and stop at the record; the jobs after it, on Modal and then on Hugging Face Jobs, " +
-      "are not in them.");
+      "come from that ledger and stop at the record" + (R.after.costs ? "; the spend after it is below." :
+      "; the jobs after it, on Modal and then on Hugging Face Jobs, are not in them."));
   }
 }
 
@@ -2550,7 +2550,8 @@ function afterPart() {
   const seeds = (pairs) => Object.entries(pairs).map(([s, p]) => `seed ${s} ${ivl1(p)}`).join("; ");
   const failed = (xs) => (xs && xs.length ? ` Wholly below zero on seed${xs.length > 1 ? "s" : ""} ${listing(xs)}.` : "");
   setText("after-intro", `The record set on 5 December is still the model of record. After it we trained four ` +
-    `more models aimed at its weakness on LoCoMo (see Use it), then ran two rounds of reinforcement learning. Each ` +
+    `more models aimed at its weakness on LoCoMo (see Use it), then ran two rounds of reinforcement learning and a ` +
+    `blend of the two. Each ` +
     `candidate was ` +
     `judged by a rule written down, with its time, before the candidate existed; the rules are in ` +
     `competition/train/ as accept-rule-*.md. None was accepted.`);
@@ -2619,7 +2620,8 @@ function afterPart() {
   setText("after-reads", `Our models answered LoCoMo-200 in ${reads.length} readings in all: first ${names(reads[0])}, ` +
     `on 5 December, the result under Use it; then ${names(reads[1])}; then ${names(reads[2])}. Each candidate was ` +
     "read once, after its other conditions were computed, and the set was never used to choose a model, an epoch " +
-    "or a blend weight. Run 4 and both RL rounds stopped at their pick on the dev sets, so none of them was read " +
+    "or a blend weight. Run 4, both RL rounds and the RL blend stopped at their pick on the dev sets, so none of " +
+    "them was read " +
     "on it. Claude Haiku's and Claude Sonnet's answers are Cicada's stored runs. The judge panel below graded the " +
     "stored answers again and generated nothing. LoCoMo is eval only: no row of it, from LoCoMo-200 or from the dev " +
     `conversations, went into training. The RL prompt pool was checked against both; its long extraction prompts ` +
@@ -2730,8 +2732,94 @@ function afterPart() {
     `${s2["150"].nulls_abstained}% of synthetic nulls, and step 150 kept its items (${s2["150"].items.mean.toFixed(3)}). ` +
     `Most of the dev-200 gain went with it: ${s2["75"].dev200} and ${s2["150"].dev200}, under the bar of ` +
     `${A.run1.gate}. Both rounds failed their pick on the dev sets, so neither was read on a frozen set or on ` +
-    "LoCoMo-200. The rule allowed no further retry.");
+    `LoCoMo-200. The note of ${stamp(ru.rl.notes[3].at)} allowed no further retry; a third attempt, below, was ` +
+    "added by a later note.");
   curvesFigure(rl.curves);
+  blendPart();
+}
+
+// The third RL attempt: four blends of the two rounds, read on the dev sets in one Hugging Face job.
+function blendPart() {
+  const A = R.after, B = A.blend, ru = A.rules.rl;
+  if (!B) return;
+  const third = ru.notes.find((n) => /third attempt/.test(n.title)), moved = ru.notes.find((n) => /Hugging Face/.test(n.title));
+  const w = (p) => `W(${p.alpha.toFixed(2)}, ${p.beta.toFixed(2)})`;
+  const pts = B.points, by = Object.fromEntries(pts.map((p) => [p.name, p]));
+  const extra = pts.filter((p) => p.extrapolates), inner = pts.filter((p) => !p.extrapolates);
+  const bars = B.bars, rec = B.record_hf;
+  setText("after-third", "Round 1 raised dev-200 and lost abstention; round 2 kept abstention and lost most of " +
+    `the gain. One more attempt was allowed on 7 December, a blend of the two, fixed by the note of ` +
+    `${stamp(third.at)} before any blend was built or read. With S the record, R1 round 1 at step 75 and R2 round ` +
+    "2 at step 150, a blend point is W(α, β) = S + α·(R1 − S) + β·(R2 − S), computed tensor by tensor in float32 " +
+    `and cast once to bf16. The note names four points and no other: ${pts.map((p) => `${p.name} = ${w(p)}`)
+      .join(", ")}. ${listing(inner.map((p) => p.name))} lie on the line between R1 and R2. ` +
+    `${listing(extra.map((p) => p.name))} extrapolate: their β is above 1, so they carry round 2's change past R2.`);
+  setText("after-third-bars", `A point passes the dev pick only if dev-200 is at least ${bars.dev200} and above the record's, synthetic ` +
+    `nulls abstained at least ${bars.nulls}%, picker validation at most 2 points under the record's, the median ` +
+    "answer at most 1.5 times the record's, and verbatim quotes at most 2 points under the record's. A passing " +
+    "point would then face more dev reads and the frozen conditions 1 to 7, unchanged. Modal's credit was under " +
+    `our 5 USD floor that afternoon, so the note of ${stamp(moved.at)} moved these reads to Hugging Face Jobs. ` +
+    "Each point was built in the job from the record and the two RL adapters, and every bar that names the record " +
+    "was read against the record in the same job.");
+  // Columns along the curve from R1 to R2 and past it; R1 and R2 are their stored Modal readings.
+  const along = [...pts].sort((a, b) => a.beta - b.beta);
+  const cols = [["Record (S)", rec], ["R1", B.r1_modal], ...along.filter((p) => p.beta < 1).map((p) => [`${p.name} ${w(p)}`, p]),
+    ["R2", B.r2_modal], ...along.filter((p) => p.beta >= 1).map((p) => [`${p.name} ${w(p)}`, p])];
+  const mark = (v, ok) => (ok === false ? `${v} (fails)` : String(v));
+  const row = (label, f, bar) => [label, ...cols.map(([, s]) => mark(f(s), bar && s.bars ? s.bars[bar] : null))];
+  table("after-blend", ["Dev reading (bar)", ...cols.map((c) => c[0])], [
+    row(`Dev-200 right of 200 (at least ${bars.dev200}, and above ${bars.above_s})`, (s) => s.dev200, "dev200"),
+    row(`Synthetic-dev nulls abstained, % (at least ${bars.nulls})`, (s) => s.nulls_abstained.toFixed(1), "nulls"),
+    row(`Picker validation (at least ${bars.picker_val.toFixed(1)})`, (s) => s.picker_val.toFixed(1), "picker_val"),
+    row("Beside: false abstention on synthetic answerable questions, %", (s) => s.false_abstain.toFixed(1)),
+    row("Beside: nulls on dev-200, all answerable", (s) => s.nulls_answerable),
+    ["Passes every dev bar", "", "", ...along.filter((p) => p.beta < 1).map((p) => (p.passes ? "yes" : "no")), "",
+      ...along.filter((p) => p.beta >= 1).map((p) => (p.passes ? "yes" : "no"))],
+  ]);
+  setText("after-blend-caption", "Measured, one seed. The record and the four points were read in one Hugging " +
+    "Face Jobs H200 job; R1 and R2 are their stored Modal readings, the anchors of the line. Columns run from R1 to " +
+    "R2 and past it. Dev-200 is graded by gpt-5-mini with Mem0's J prompt; the synthetic dev set and picker " +
+    `validation by the picker's code scorer. From ${B.source} (sha256 ${B.sha256.slice(0, 12)}); each dev-200 count ` +
+    `is checked against the judge's report (sha256 ${B.judge_sha256.slice(0, 12)}) and each bar recomputed.`);
+  const fails = (k) => pts.filter((p) => !p.bars[k]).map((p) => p.name);
+  const span = (f, d = 1) => {
+    const v = pts.map(f);
+    return `${Math.min(...v).toFixed(d)} to ${Math.max(...v).toFixed(d)}`;
+  };
+  if (!pts.every((p) => p.bars["length"] && p.bars.verbatim && p.bars.above_s)) throw new Error("blend: text assumes length, verbatim and above-record pass");
+  // P3 and P4 between R1 and R2 on the readings where the line could hold; checked, not assumed.
+  const keys = { dev200: "dev-200", nulls_abstained: "synthetic nulls abstained", false_abstain: "false abstention",
+    nulls_answerable: "nulls on dev-200" };
+  const between = Object.keys(keys).filter((k) => inner.every((p) =>
+    p[k] >= Math.min(B.r1_modal[k], B.r2_modal[k]) && p[k] <= Math.max(B.r1_modal[k], B.r2_modal[k])));
+  const allFalse0 = extra.every((p) => p.false_abstain === 0);
+  const top = pts.filter((p) => p.bars.dev200).map((p) => p.name);
+  setText("after-blend-text", `All four points failed, so the pick is none: nothing more was read, LoCoMo-200 ` +
+    `included, and the record stays the submission. Every point is under the ${bars.nulls}% bar on synthetic ` +
+    `nulls; ${listing(fails("dev200"))} are also under ${bars.dev200} on dev-200, and ${listing(fails("picker_val"))} ` +
+    `under the picker validation bar. All four pass the other bars: median answers of ${span((p) => p.median_len)} ` +
+    `characters against at most ${bars.length}, and ${span((p) => p.verbatim)}% verbatim quotes against at least ` +
+    `${bars.verbatim}. On the line, ${listing(inner.map((p) => p.name))} sit between R1 and R2 on ` +
+    `${listing(between.map((k) => keys[k]))}, so mixing the two rounds found no point that keeps round 1's dev-200 ` +
+    "and round 2's abstention. Going past round 2 did not push abstention further: it removed nearly all of it. " +
+    `${listing(extra.map((p) => p.name))} abstained on ${listing(extra.map((p) => `${p.nulls_abstained.toFixed(1)}%`))} ` +
+    `of synthetic nulls${allFalse0 ? " and on no answerable synthetic question" : ""}, and their picker validation fell ` +
+    `to ${listing(extra.map((p) => p.picker_val.toFixed(1)))}. ${top.length ? `${listing(top)}'s dev-200 of ` +
+      `${listing(top.map((n) => by[n].dev200))}, the only count at or over ${bars.dev200}, comes with that loss. ` : ""}` +
+    `Four points were read on the dev sets, besides the record and R2 as anchors, so a dev-200 gain here is the ` +
+    "best of four readings. The rule allows no fourth attempt.");
+  const m = B.record_modal, r2 = B.r2_hf, r2m = B.r2_modal;
+  const same = (k) => rec[k] === m[k];
+  if (!same("dev200") || !same("nulls_answerable") || !same("nulls_abstained")) throw new Error("blend parity text assumes equal dev-200 and nulls");
+  setText("after-blend-parity", "The record was read again in the same job, as the anchor for the platform. On " +
+    `dev-200 it matched its stored Modal reading: ${rec.dev200} right and ${rec.nulls_answerable} nulls on ` +
+    `answerable questions both times, with ${B.identical_replies} of ${B.questions} replies identical character for ` +
+    `character. Synthetic nulls abstained were ${rec.nulls_abstained}% on both. False abstention moved from ` +
+    `${m.false_abstain}% to ${rec.false_abstain}%, and picker validation from ${m.picker_val} to ${rec.picker_val}, ` +
+    `which raised that bar to ${bars.picker_val.toFixed(1)}. R2, rebuilt in the job from its adapter, read ` +
+    `${r2.dev200} right and ${r2.nulls_abstained}% of synthetic nulls against its merged folder's ${r2m.dev200} and ` +
+    `${r2m.nulls_abstained}% on Modal. That gap mixes the platform with the bf16 rounding of the merged folder; it ` +
+    "decided nothing.");
 }
 
 // Two small panels, round 1 against round 2: mean log-prob change and KL to the start on below-mean replies.
@@ -2801,6 +2889,45 @@ function platformSwitch() {
     `From ${H.source} (sha256 ${H.sha256.slice(0, 12)}).`);
 }
 
+// Spend after the record, by piece of work, from the team's reports and ledgers; the billing pages beside it.
+function costsAfter() {
+  const C = (R.after || {}).costs;
+  if (!C) return;
+  const name = (w) => cap(w.replace(/^other: /, ""));
+  const groups = new Map();
+  for (const e of C.entries) {
+    const g = groups.get(e.work) || { platforms: new Set(), m: 0, lo: 0, hi: 0, n: 0 };
+    g.platforms.add(e.platform);
+    g.n += 1;
+    if (e.basis === "MEASURED") g.m += e.usd[0];
+    else { g.lo += e.usd[0]; g.hi += e.usd[e.usd.length - 1]; }
+    groups.set(e.work, g);
+  }
+  const range = (lo, hi) => (hi === 0 ? "" : Math.abs(hi - lo) < 0.005 ? money(lo) : `${money(lo)} to ${money(hi)}`);
+  const all = [...groups.values()].reduce((a, g) => ({ m: a.m + g.m, lo: a.lo + g.lo, hi: a.hi + g.hi }), { m: 0, lo: 0, hi: 0 });
+  table("platforms-after", ["Work after the record", "Platforms", "Measured", "Estimated"], [
+    ...[...groups].map(([w, g]) => [name(w), [...g.platforms].join(", "), g.m ? money(g.m) : "", range(g.lo, g.hi)]),
+    ["In all", "", money(all.m), range(all.lo, all.hi)],
+  ]);
+  const last = (p) => C.billing.filter((b) => b.platform === p && b.usd_used != null).at(-1);
+  const md = last("Modal"), hf = last("Hugging Face");
+  const at = (s) => { const [d, t] = s.split(" "); return `${Number(d.slice(8, 10))} December at ${t}`; };
+  for (const id of ["platforms-after-head", "platforms-after-text", "platforms-after-caption"]) document.getElementById(id).hidden = false;
+  setText("platforms-after-text", `From the record to the blend, the team's reports and ledgers give ` +
+    `${money(all.m)} measured and ${range(all.lo, all.hi)} estimated, in ${C.entries.length} figures. ` +
+    "The billing pages give the whole competition, the work before the record included: " +
+    (md ? `Modal's usage page showed ${money(md.usd_used)} of ${money(md.of)} in credit used on ${at(md.at)}, ` +
+      `${money(md.usd_left)} left` : "") + (md && hf ? "; " : "") +
+    (hf ? `Hugging Face's billing page showed ${money(hf.usd_used)} of usage for the period on ${at(hf.at)}, ` +
+      `${money(hf.usd_left)} in credit left` : "") + ".");
+  setText("platforms-after-caption", "Measured figures are Modal's billing report, the call ledgers of the judges " +
+    "and the data models, and White Circle's dashboard. Estimates are hours times the list rate, or a range a " +
+    "report gives, as each source marks them; no Hugging Face job has a billed figure of its own. Where a billing " +
+    "report followed an estimate, the report's figure is counted. Costs that no file gives a figure for, such as Modal's volume " +
+    `storage, are left out. From ${C.source} (sha256 ${C.sha256.slice(0, 12)}): each figure is checked against the ` +
+    "words of its report and each ledger is summed again.");
+}
+
 inlineValues();
 figure1();
 figure2();
@@ -2843,5 +2970,6 @@ labelAudits();
 heldoutTables();
 platformsTable();
 platformSwitch();
+costsAfter();
 materials();
 exampleBrowser();

@@ -2489,6 +2489,91 @@ def _wc_reading(results: Path, manifest: Path) -> dict:
     return out
 
 
+BLEND_POINT = re.compile(r"(P\d) = W\(([0-9.]+), ([0-9.]+)\)")
+
+
+def _blend(folder: Path, rule: Path, stored: dict) -> dict:
+    """The third RL attempt, a blend of rounds 1 and 2, stage 1 on Hugging Face Jobs. The points and their weights
+    come from the rule's note of 7 December 16:26, checked against the job's plan. Each model's dev-200 figures are
+    checked against the judge's report and every stage 1 bar is recomputed. The record re-read in the same job is
+    compared reply by reply with its stored Modal reading."""
+    scored_file = _read_json(folder / "scored.json")
+    scored, conditions = scored_file["models"], scored_file["conditions"]
+    graded = _read_json(folder / "graded" / "report.json")["runs"]
+    plan = {m["tag"]: m["coefs"] for m in _read_json(folder / "raw" / "summary.json")["plan"]["models"]}
+    points = [(m[1].lower(), float(m[2]), float(m[3])) for m in BLEND_POINT.finditer(rule.read_text(encoding="utf-8"))]
+    if [p[0] for p in points] != ["p1", "p2", "p3", "p4"]:
+        raise SystemExit(f"{rule.name}: expected the blend points P1 to P4 in order, found {[p[0] for p in points]}")
+    for tag, a, b in points:
+        if plan.get(tag) != [a, b]:
+            raise SystemExit(f"blend: the job's plan gives {tag} {plan.get(tag)}, the rule W({a}, {b})")
+    if plan.get("rec") != [0, 0] or plan.get("r2") != [0, 1]:
+        raise SystemExit("blend: the job's anchors are not the record and round 2 step 150")
+
+    def reading(tag: str) -> dict:
+        m, run = scored[tag], graded[f"raw-{tag}-dev200:arm"]
+        if (m["dev200_right"], m["dev200_nulls"]) != (run["right"], run["abstained"]):
+            raise SystemExit(f"blend {tag}: scored.json and the judge's report disagree on dev-200")
+        return {
+            "dev200": m["dev200_right"],
+            "nulls_answerable": m["dev200_nulls"],
+            "unparsed": run["unparsed"],
+            "nulls_abstained": m["synth"]["abstain_accuracy"],
+            "false_abstain": m["synth"]["false_abstain"],
+            "picker_val": m["val"]["score"],
+            "median_len": m["median_len"],
+            "verbatim": round(100 * run["verbatim_share"], 1),
+            "picks": [run["picks_exact"], run["picks"]],
+        }
+
+    rec, r2 = reading("rec"), reading("r2")
+    bars = {
+        "dev200": AFTER_DEV200_BAR,
+        "nulls": AFTER_NULLS_BAR,
+        "picker_val": round(rec["picker_val"] - 2, 1),
+        "above_s": rec["dev200"],
+        "length": 1.5 * rec["median_len"],
+        "verbatim": round(rec["verbatim"] - 2, 1),
+    }
+    out = []
+    for tag, a, b in points:
+        r = reading(tag)
+        r["bars"] = {
+            "dev200": r["dev200"] >= bars["dev200"],
+            "nulls": r["nulls_abstained"] >= bars["nulls"],
+            "picker_val": r["picker_val"] >= bars["picker_val"],
+            "above_s": r["dev200"] > bars["above_s"],
+            "length": r["median_len"] <= bars["length"],
+            "verbatim": r["verbatim"] >= bars["verbatim"],
+        }
+        r["passes"] = all(r["bars"].values())
+        if list(r["bars"].values()) != [v[1] for v in conditions[tag]["conditions"].values()]:
+            raise SystemExit(f"blend {tag}: a recomputed bar differs from scored.json's")
+        out.append({"name": tag.upper(), "alpha": a, "beta": b, "extrapolates": b > 1} | r)
+    if any(p["passes"] for p in out) or scored_file["pick"] != "NONE":
+        raise SystemExit("blend: a point passes stage 1; the page's text is written for a pick of none")
+    # The record's stored Modal reply to each dev-200 question (round 2's dev read), against this job's.
+    modal = {r["qid"]: r["content"] for r in _read_jsonl(stored["record_replies"])}
+    hf = {r["qid"]: r["content"] for r in _read_jsonl(folder / "raw" / "raw-rec-dev200.jsonl")}
+    if set(modal) != set(hf):
+        raise SystemExit("blend: the record's two dev-200 readings do not cover the same questions")
+    return {
+        "points": out,
+        "bars": bars,
+        "record_hf": rec,
+        "r2_hf": r2,
+        "record_modal": stored["record"],
+        "r1_modal": stored["r1"],
+        "r2_modal": stored["r2"],
+        "identical_replies": sum(hf[q] == modal[q] for q in hf),
+        "questions": len(hf),
+        "nonnull_record": scored["rec"]["nonnull"],
+        "source": _tail(folder / "scored.json"),
+        "sha256": _sha256(folder / "scored.json"),
+        "judge_sha256": _sha256(folder / "graded" / "report.json"),
+    }
+
+
 def _curves(path: Path) -> dict:
     """The GRPO curves of both rounds, the means over each 25-step window (the second table of the file)."""
     blocks = [b for b in path.read_text(encoding="utf-8").split("\n\n") if b.strip()]
@@ -2505,6 +2590,56 @@ def _curves(path: Path) -> dict:
 def _kl_beta(path: Path) -> float:
     m = re.search(r"^kl_beta:\s*([0-9.]+)", path.read_text(encoding="utf-8"), re.M)
     return float(m[1])
+
+
+NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?")
+
+
+def _quoted(work: Path, e: dict, figures: list[float]) -> None:
+    """A cost figure must stand in its source: the quote verbatim in the file, and each figure as a number in it."""
+    text = (work / e["source"]).read_text(encoding="utf-8")
+    if e["quote"] not in text:
+        raise SystemExit(f"costs after: the quote for {e.get('item') or e['platform']} is not in {e['source']}")
+    found = {float(n.replace(",", "")) for n in NUMBER.findall(e["quote"])}
+    for f in figures:
+        if f == 0 and "<" in e["quote"]:
+            continue  # an upper bound ("< 0.2 USD") is kept as the range 0 to its bound
+        if not any(abs(f - n) < 1e-9 for n in found):
+            raise SystemExit(f"costs after: {f} is not a number in the quote from {e['source']}")
+
+
+def collect_costs_after(path: Path, work: Path) -> dict:
+    """Spend after the record, from the team's reports and ledgers: each figure checked against the words of its
+    source, each ledger summed again, and the billing pages' readings beside them."""
+    d = _read_json(path)
+    entries = []
+    for e in d["entries"]:
+        figures = e["usd_range"] if "usd_range" in e else [e["usd"]]
+        _quoted(work, e, figures)
+        if e["basis"] not in ("MEASURED", "ESTIMATE"):
+            raise SystemExit(f"costs after: {e['item']} has basis {e['basis']}")
+        entries.append({k: e[k] for k in ("work", "item", "platform", "basis", "how") if k in e} | {"usd": figures})
+    for g in d.get("ledgers", []):
+        # A judge ledger that starts with a copy of an earlier one counts only its own lines.
+        rows = _read_jsonl(work / g["source"])[g.get("skip_first_lines", 0) :]
+        usd = sum(float(r.get(g["field"]) or 0) for r in rows)
+        if abs(usd - g["usd"]) > 5e-4:
+            raise SystemExit(f"costs after: {g['source']} sums to {usd:.4f}, the file says {g['usd']}")
+        entries.append(
+            {k: g[k] for k in ("work", "item", "platform") if k in g}
+            | {"basis": "MEASURED", "how": "ledger", "usd": [round(usd, 4)]}
+        )
+    billing = []
+    for b in d.get("billing", []):
+        _quoted(work, b, [b[k] for k in ("usd_left", "usd_used", "of") if b.get(k) is not None])
+        billing.append({k: b[k] for k in ("platform", "at", "usd_left", "usd_used", "of", "basis") if k in b})
+    return {
+        "entries": entries,
+        "billing": billing,
+        "scope": d.get("scope", ""),
+        "source": _tail(path, 2),
+        "sha256": _sha256(path),
+    }
 
 
 def collect_after(work: Path) -> dict:
@@ -2564,6 +2699,19 @@ def collect_after(work: Path) -> dict:
     pool = _read_json(rl / "prompts.final.report.json")
     configs = HERE.parent / "train" / "configs"
     hf = _read_json(runs / "hf-parity" / "parity_record.json")
+    round1 = _rl_round(design / "dev-run-rl", runs, "rls", record_synth)
+    round2 = _rl_round(design / "dev-run-r2", runs, "r2s", record_synth)
+    keep = ("dev200", "nulls_answerable", "nulls_abstained", "false_abstain", "picker_val")
+    blend = _blend(
+        design / "dev-run-blend",
+        HERE.parent / "train" / "accept-rule-rl.md",
+        {
+            "record": {k: round1["record"]["val" if k == "picker_val" else k] for k in keep},
+            "r1": {k: round1["steps"]["75"][k] for k in keep},
+            "r2": {k: round2["steps"]["150"][k] for k in keep},
+            "record_replies": design / "dev-run-r2" / "rec-dev200.jsonl",
+        },
+    )
     return {
         "rules": rules,
         "candidates": cands,
@@ -2592,8 +2740,8 @@ def collect_after(work: Path) -> dict:
         },
         "pool": {"rows": pool["rows"], "limits": pool["limits"], "max_run": pool["max_run"], "tasks": pool["tasks"]},
         "rl": {
-            "round1": _rl_round(design / "dev-run-rl", runs, "rls", record_synth),
-            "round2": _rl_round(design / "dev-run-r2", runs, "r2s", record_synth),
+            "round1": round1,
+            "round2": round2,
             "kl_beta": [_kl_beta(configs / f"grpo-offline-{r}ministral3-8b-lora.yaml") for r in ("", "r2-")],
             "round1_pull_push": [groups["round1_only"]["pull"], groups["round1_only"]["push"]],
             "round1_null_groups": count["base:null:groups"],
@@ -2615,6 +2763,12 @@ def collect_after(work: Path) -> dict:
             "curves": _curves(work / "halo-train" / "rl" / "grpo-r2" / "compare-r1-r2.tsv"),
             "sha256": {"groups": groups["sha256"], "twins": twins["sha256"]},
         },
+        "blend": blend,
+        "costs": (
+            collect_costs_after(work / "halo-writeup" / "costs_after.json", work)
+            if (work / "halo-writeup" / "costs_after.json").exists()
+            else None
+        ),
         "hf_parity": {
             s: {"hf": hf[s]["hf_vs_modal_seed0"]["paired"]}
             | {f"modal_s{n}": hf[s][f"noise_floor_modal_seed{n}_vs_seed0"]["paired"] for n in (1, 2)}
