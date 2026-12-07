@@ -38,7 +38,7 @@
     Code: <span class="pending">public fork link pending</span></p>
   <nav class="toc">
     <a href="#why">Why</a><a href="#format">Format</a><a href="#data">Data</a><a href="#eval">Eval</a>
-    <a href="#method">Method</a><a href="#results">Results</a><a href="#fails">Where it fails</a><a href="#picker">Second job</a><a href="#try">Examples</a><a href="#use">Use it</a>
+    <a href="#method">Method</a><a href="#results">Results</a><a href="#fails">Where it fails</a><a href="#picker">Second job</a><a href="#try">Examples</a><a href="#use">Use it</a><a href="#after">After the record</a>
     <a href="#reproduce">Reproduce</a><a href="#materials">Materials</a><a href="#limits">Limits</a>
     <a href="#platforms">Platforms used</a><a href="#appendix">Appendix</a>
   </nav>
@@ -256,7 +256,9 @@
       widened the margin mostly by making the chosen reply less likely; with the SFT term it stayed near its starting
       likelihood (measured; the numbers are in the training runbook).</li>
     <li><b>Offline GRPO</b>, only if time and money remain: sampled replies scored by the eval's item score on a
-      split the eval never sees, plus a score from White Circle's policy checks on each reply.</li>
+      split the eval never sees, plus a score from White Circle's policy checks on each reply.
+      <span data-when="final">It ran after the record, in two rounds; neither passed its pick on the dev sets, and
+      White Circle stayed a monitor outside the reward (see <a href="#after">After the record</a>).</span></li>
   </ol>
   <p>
     Ministral 3 has no context parallelism in Halo, and its loss computes full-vocabulary logits at every position,
@@ -504,6 +506,43 @@ def to_cicada(output, source, owner):
     This line is filled from its result file by the page's code.</span></p>
 </section>
 
+<section id="after">
+  <h2>After the record</h2>
+  <p id="after-intro"><span class="pending">Pending: the work after the record, filled from its result files by the
+    page's code.</span></p>
+
+  <h3>Tries at LoCoMo</h3>
+  <p id="after-rules"></p>
+  <div class="table-wrap"><table id="after-cands"></table></div>
+  <p class="caption" id="after-cands-caption"></p>
+  <p id="after-cands-text"></p>
+  <p id="after-run4"></p>
+
+  <h3>How often LoCoMo-200 was read</h3>
+  <p id="after-reads"></p>
+
+  <h3>Three judges on the same answers</h3>
+  <div class="table-wrap"><table id="after-panel"></table></div>
+  <p class="caption" id="after-panel-caption"></p>
+  <p id="after-panel-text"></p>
+
+  <h3>Reinforcement learning from the record</h3>
+  <p id="after-rl-rule"></p>
+  <p id="after-rl-pool"></p>
+  <p id="after-wc"></p>
+  <div class="table-wrap"><table id="after-rl"></table></div>
+  <p class="caption" id="after-rl-caption"></p>
+  <p id="after-rl-r1"></p>
+  <p id="after-rl-r2"></p>
+  <p id="after-rl-result"></p>
+  <figure id="after-curves"></figure>
+  <p class="caption" id="after-curves-caption"></p>
+
+  <h3>A third RL attempt</h3>
+  <p id="after-third"><span class="pending">Pending: a blend of the two RL rounds, ruled on 7 December as a third
+    attempt, with a dated note in the same rule written before anything is read. Its result is not read yet.</span></p>
+</section>
+
 <section id="reproduce">
   <h2>How to reproduce</h2>
   <p>From the root of the public fork. The eval needs no token, no hosted judge and no install. Our held-out
@@ -568,6 +607,7 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
 <section id="platforms">
   <h2>Platforms used</h2>
   <div class="table-wrap"><table id="platforms-table"></table></div>
+  <p id="platforms-switch" hidden></p>
   <p class="caption" id="platforms-caption">OpenRouter amounts for the eval are the cost OpenRouter recorded on each reply. Data generation
     amounts are recorded tokens times list price.<span id="generation-tax"></span> Neither is read from an
     invoice.</p>

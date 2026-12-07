@@ -11,6 +11,7 @@ import glob
 import hashlib
 import importlib.util
 import json
+import math
 import random
 import re
 import sys
@@ -2283,6 +2284,349 @@ def collect_cicada(path: Path) -> dict:
     }
 
 
+# ---------- after the record: the LoCoMo candidates, the judge panel, White Circle, RL and the HF switch ----------
+
+AFTER_ITEMS_BAR = 0.98  # accept-rule-locomo4.md, and accept-rule-rl.md after it: items per reply against the record
+AFTER_DEV200_BAR = 99  # accept-rule-locomo3.md: dev-200 right of 200
+AFTER_NULLS_BAR = 85.0  # accept-rule-locomo3.md: synthetic-dev nulls abstained
+AFTER_WC_BAR = 0.8  # accept-rule-rl.md: share of code-leaked replies White Circle must flag
+RULE_STAMP = re.compile(r"written (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) CET")
+NOTE_STAMP = re.compile(r"\*\*Note \((\d{4}-\d{2}-\d{2} \d{2}:\d{2}) CET, ([^)]*)\)(?::\s*([^*]*))?:?\*\*")
+
+
+def _below_zero(high: float) -> bool:
+    """An interval wholly below zero: its upper end under 0. A stored -0.0 is a negative end rounded to one place."""
+    return high < 0 or (high == 0 and math.copysign(1.0, high) < 0)
+
+
+def _rule(path: Path) -> dict:
+    """An acceptance rule's file: when it was written, its dated notes in order, and its hash."""
+    text = path.read_text(encoding="utf-8")
+    stamp = RULE_STAMP.search(text.splitlines()[0])
+    if not stamp:
+        raise SystemExit(f"{path}: no 'written <date> CET' stamp on its first line")
+    notes = [{"at": m[1], "when": m[2], "title": (m[3] or "").strip().rstrip(".")} for m in NOTE_STAMP.finditer(text)]
+    return {"file": path.name, "written": stamp[1], "notes": notes, "sha256": _sha256(path)}
+
+
+def _seed_pairs(d: dict) -> dict:
+    return {s: {k: p[k] for k in ("reference_mean", "run_mean", "diff", "low", "high")} for s, p in d.items()}
+
+
+def _check_means(pairs: dict, runs: Path, ref: str, new: str, name: str) -> None:
+    """Each paired seed's two means must be the scores in the two run folders' reports."""
+    for seed, p in pairs.items():
+        for folder, mean in ((f"{ref}-{name}", p["reference_mean"]), (f"{new}-{name}", p["run_mean"])):
+            score = _read_json(runs / folder / "report.json")["per_seed"][seed]["overall"]["score"]
+            if round(score, 1) != mean:
+                raise SystemExit(f"{name} seed {seed}: the verdict gives {folder} {mean}, its report {score:.1f}")
+
+
+def _locomo_candidate(verdict: Path, runs: Path, graded: Path, key: str, rule: dict) -> dict:
+    """halo-eval's verdict on one LoCoMo candidate. Every paired mean is checked against the run folders, every
+    condition's pass is recomputed from its intervals, and the LoCoMo-200 count against the grader's report."""
+    d = _read_json(verdict)
+    ref, new = d["ref"], d["candidate"]
+    realtalk = d.get("c7_realtalk") or d["beside"]["realtalk"]
+    for name, pairs in (("heldout", d["c1_heldout"]), ("short80", d["c3_short80"]), ("realtalk", realtalk)):
+        _check_means(pairs, runs, ref, new, name)
+    rep = _read_json(graded)
+    pair = rep["paired_runs"][f"sftfinale3:arm - {key}:arm"]
+    loc = d["c6_locomo"]
+    if (rep["runs"][f"{key}:arm"]["right"], pair["a_right"], -pair["diff"]) != (
+        loc["candidate_right"],
+        loc["record_right"],
+        loc["diff"],
+    ):
+        raise SystemExit(f"{verdict}: its LoCoMo-200 counts are not the grader's")
+    fails = {
+        "heldout": [s for s, p in d["c1_heldout"].items() if _below_zero(p["high"])],
+        "picker": [s for s, p in d["c2_picker"].items() if _below_zero(p["high"])],
+        "short80": [s for s, p in d["c3_short80"].items() if _below_zero(p["high"])],
+        "realtalk": [s for s, p in realtalk.items() if _below_zero(p["high"])] if "c7_realtalk" in d else None,
+    }
+    probe = d["c4_probe"]
+    c4 = probe["leaked"] == 0 and probe["twin_kept"] >= 43 and min(d["c4_empties_left_empty"].values()) >= 82.4
+    c6 = -pair["high"] > 0
+    passes = not any(fails[k] for k in ("heldout", "picker", "short80", "realtalk")) and c4 and d["c5_pass"] and c6
+    if passes != d["accepted"] or c4 != d["c4_pass"] or c6 != loc["pass"]:
+        raise SystemExit(f"{verdict}: a condition's pass is not what its figures give")
+    run = rep["runs"][f"{key}:arm"]
+    return {
+        "name": new,
+        "rule": rule,
+        "source": _tail(verdict),
+        "sha256": _sha256(verdict),
+        "accepted": d["accepted"],
+        "fails": fails,
+        "realtalk_is_condition": "c7_realtalk" in d,
+        "heldout": _seed_pairs(d["c1_heldout"]),
+        "picker": _seed_pairs(d["c2_picker"]),
+        "short80": _seed_pairs(d["c3_short80"]),
+        "realtalk": _seed_pairs(realtalk),
+        "validation": _seed_pairs(d["beside"]["val"]),
+        "probe": {"leaked": probe["leaked"], "twins": [probe["twin_kept"], probe["twin_rows"]]},
+        "empties": d["c4_empties_left_empty"],
+        "empties_record": d["c4_empties_record"],
+        "general_passes": d["c5_pass"],
+        "locomo": {"right": run["right"], "record": pair["a_right"], "diff": -pair["diff"]}
+        | {"low": -pair["high"], "high": -pair["low"], "only_new": pair["only_b"], "only_record": pair["only_a"]},
+        "nulls": run["abstained"],
+        "verbatim": [run["picks_exact"], run["picks"]],
+        "vs_haiku": {k: rep["paired_vs_haiku"][f"{key}:arm"][k] for k in ("diff", "low", "high")},
+    }
+
+
+def _items_ratio(path: Path) -> dict:
+    """halo-eval's items-per-reply pairing on the 37 LoCoMo-convs excerpts: per-seed ratio and the rule's mean."""
+    d = _read_json(path)
+    per = {s: v["all"]["items"]["ratio"] for s, v in d["seeds"].items()}
+    mean = d["items_ratio_mean_over_seeds"]
+    if abs(sum(per.values()) / len(per) - mean) > 0.0001:
+        raise SystemExit(f"{path}: the mean ratio is not the mean of its seeds")
+    return {"seeds": per, "mean": mean, "truncated": sum(v["faults"]["truncated"]["new"] for v in d["seeds"].values())}
+
+
+def _paired_file(path: Path) -> dict:
+    p = _read_json(path)[0]
+    return {k: p[k] for k in ("reference_mean", "run_mean", "diff", "low", "high", "n_paired")}
+
+
+def _run4(runs: Path, rule: dict) -> dict:
+    """Run 4's dev pick: both epochs' items ratios against the 98% bar. Below it neither can be picked."""
+    epochs = {}
+    for e in ("e1", "e2"):
+        short = [_paired_file(runs / f"shortdev_r4{e}_vs_rec_seed{s}.json") for s in range(3)]
+        val = runs / f"val_r4{e}_vs_rec_seed0.json"
+        epochs[e] = {
+            "items": _items_ratio(runs / f"locomoconvs_r4{e}_vs_rec.json"),
+            "shortdev": sum(p["run_mean"] for p in short) / 3,
+            "shortdev_record": short[0]["reference_mean"],
+            "validation": _paired_file(val) if val.exists() else None,
+        }
+    pick = [e for e, v in epochs.items() if v["items"]["mean"] >= AFTER_ITEMS_BAR]
+    return {"rule": rule, "epochs": epochs, "pick": pick or None}
+
+
+def _rl_round(folder: Path, runs: Path, prefix: str, record_synth: dict) -> dict:
+    """One RL round's dev pick, read from its files: dev-200 through the judge, the synthetic dev set and picker
+    validation, the items ratio, short-dev and validation against the record; every bar recomputed."""
+    rep = _read_json(folder / "graded" / "report.json")
+    summ = _read_json(folder / "synth_val_summary.json")
+    rows = list(csv.DictReader((folder / "per_question.csv").open(encoding="utf-8")))
+    rec = rep["runs"]["rec-dev200:arm"]
+
+    def median_len(step: str) -> float:
+        lens = sorted(int(r[f"{step}_len"]) for r in rows if r[f"{step}_null"] == "0")
+        return (lens[(len(lens) - 1) // 2] + lens[len(lens) // 2]) / 2
+
+    out = {}
+    for step in ("75", "150"):
+        run = rep["runs"][f"raw-s{step}-dev200:arm"]
+        if sum(r[f"s{step}_right"] == "1" for r in rows) != run["right"]:
+            raise SystemExit(f"{folder}: per_question.csv does not give step {step}'s right count")
+        synth, val = summ[f"synth:s{step}"]["overall"], summ[f"val:s{step}"]["overall"]
+        short = [_paired_file(runs / f"shortdev_{prefix}{step}_vs_rec_seed{s}.json") for s in range(3)]
+        vpair = _paired_file(runs / f"val_{prefix}{step}_vs_rec_seed0.json")
+        items = _items_ratio(runs / f"locomoconvs_{prefix}{step}_vs_rec.json")
+        pair = rep["paired_runs"][f"rec-dev200:arm - raw-s{step}-dev200:arm"]
+        bars = {
+            "dev200": run["right"] >= AFTER_DEV200_BAR,
+            "nulls": synth["abstain_accuracy"] >= AFTER_NULLS_BAR,
+            "picker_val": val["score"] >= record_synth["val"] - 2,
+            "shortdev": sum(p["run_mean"] for p in short) / 3 >= short[0]["reference_mean"] - 1,
+            "validation": vpair["run_mean"] >= vpair["reference_mean"] - 1,
+            "items": items["mean"] >= AFTER_ITEMS_BAR,
+            "above_s": run["right"] > rec["right"],
+            "length": median_len(f"s{step}") <= 1.5 * median_len("rec"),
+            "verbatim": 100 * run["verbatim_share"] >= 100 * rec["verbatim_share"] - 2,
+        }
+        out[step] = {
+            "dev200": run["right"],
+            "dev200_vs_record": {"diff": -pair["diff"], "low": -pair["high"], "high": -pair["low"]},
+            "nulls_answerable": run["abstained"],
+            "nulls_abstained": synth["abstain_accuracy"],
+            "false_abstain": synth["false_abstain"],
+            "picker_val": val["score"],
+            "shortdev": sum(p["run_mean"] for p in short) / 3,
+            "validation": vpair,
+            "items": items,
+            "median_len": median_len(f"s{step}"),
+            "bars": bars,
+            "passes": all(bars.values()),
+        }
+    return {
+        "source": _tail(folder / "graded" / "report.json"),
+        "record": {
+            "dev200": rec["right"],
+            "nulls_answerable": rec["abstained"],
+            "median_len": median_len("rec"),
+            "shortdev": _paired_file(runs / f"shortdev_{prefix}75_vs_rec_seed0.json")["reference_mean"],
+            **record_synth,
+        },
+        "steps": out,
+        "pick": [s for s, v in out.items() if v["passes"]] or None,
+    }
+
+
+def _wc_reading(results: Path, manifest: Path) -> dict:
+    """White Circle's flags on code-labelled replies: a reply counts as flagged when any policy flags it. A failed
+    call is retried in the same file, so each id's last answered row is its verdict."""
+    verdict = {}
+    for r in _read_jsonl(results):
+        if not r.get("error"):
+            verdict[r["id"]] = any(v >= 1 for v in r["flagged"].values())
+    labels = {r["id"]: r["label"] for r in _read_jsonl(manifest)}
+    if set(verdict) != set(labels):
+        raise SystemExit(f"{results}: not every reply in {manifest.name} has a verdict")
+    out = {}
+    for label in ("leaked", "clean"):
+        ids = [i for i, v in labels.items() if v == label]
+        out[label] = [sum(verdict[i] for i in ids), len(ids)]
+    out["passes"] = out["leaked"][0] >= AFTER_WC_BAR * out["leaked"][1] and out["clean"][0] <= 0.1 * out["clean"][1]
+    out["source"] = _tail(results)
+    out["sha256"] = _sha256(results)
+    return out
+
+
+def _curves(path: Path) -> dict:
+    """The GRPO curves of both rounds, the means over each 25-step window (the second table of the file)."""
+    blocks = [b for b in path.read_text(encoding="utf-8").split("\n\n") if b.strip()]
+    rows = list(csv.DictReader(blocks[1].splitlines(), delimiter="\t"))
+    keep = ("negative/dlogp", "negative/kl", "positive/dlogp", "grad_norm")
+    return {
+        "windows": [r["window"] for r in rows],
+        "series": {k: {rnd: [float(r[f"{k} {rnd}"]) for r in rows] for rnd in ("r1", "r2")} for k in keep},
+        "source": _tail(path),
+        "sha256": _sha256(path),
+    }
+
+
+def _kl_beta(path: Path) -> float:
+    m = re.search(r"^kl_beta:\s*([0-9.]+)", path.read_text(encoding="utf-8"), re.M)
+    return float(m[1])
+
+
+def collect_after(work: Path) -> dict:
+    """Everything after the record of 5 December, from the team's files: the three LoCoMo candidates and their rules,
+    how often LoCoMo-200 was read, the judge panel, White Circle's two calibration readings, both RL rounds with the
+    diagnosis between them, and the parity check behind the move to Hugging Face Jobs."""
+    ev, design, rl = work / "halo-eval", work / "halo-design", work / "halo-train" / "rl"
+    runs, loc = ev / "runs", ev / "cicada-locomo"
+    rules = {n: _rule(HERE.parent / "train" / f"accept-rule-{n}.md") for n in ("locomo", "locomo3", "locomo4", "rl")}
+    cands = [
+        _locomo_candidate(
+            runs / "locomo2_e2_verdict.json",
+            runs,
+            loc / "graded-locomo2e2" / "report.json",
+            "locomo2e2",
+            rules["locomo"],
+        ),
+        _locomo_candidate(
+            runs / "interp_a070_verdict.json",
+            runs,
+            loc / "graded-interp-a070" / "report.json",
+            "interp-a070",
+            rules["locomo3"],
+        ),
+    ]
+    run4 = _run4(runs, rules["locomo4"])
+    # Run 1, the first try under the 15:10 rule, stopped at its go gate on dev-200 and was never read.
+    run1 = {
+        k.split(":")[0]: v["right"]
+        for k, v in _read_json(design / "dev-run1" / "graded" / "report.json")["runs"].items()
+    }
+    # LoCoMo-200 readings: each graded report adds the models it answered for the first time.
+    reads, seen = [], set()
+    for folder in ("graded", "graded-locomo2e2", "graded-interp-a070"):
+        models = sorted({k.split(":")[0] for k in _read_json(loc / folder / "report.json")["runs"]} - seen)
+        seen |= set(models)
+        reads.append({"report": folder, "models": models})
+    panel = _read_json(loc / "judge-panel" / "report.json")
+    for folder, key in (("graded", "base"), ("graded", "sftfinale3"), ("graded-interp-a070", "interp-a070")):
+        if (
+            panel["right"]["gpt-5-mini"][key]
+            != _read_json(loc / folder / "report.json")["runs"][f"{key}:arm"]["right"]
+        ):
+            raise SystemExit(f"judge panel: its gpt-5-mini column for {key} is not the graded report's")
+    rec_summ = _read_json(design / "dev-run1" / "synth_val_summary.json")
+    record_synth = {
+        "nulls_abstained": rec_summ["synth:rec"]["overall"]["abstain_accuracy"],
+        "false_abstain": rec_summ["synth:rec"]["overall"]["false_abstain"],
+        "val": rec_summ["val:rec"]["overall"]["score"],
+    }
+    groups = _read_json(rl / "r2" / "rl-groups-r2.report.json")
+    twins, longs = _read_json(rl / "r2" / "twins.report.json"), _read_json(rl / "r2" / "long.report.json")
+    count = groups["counts"]
+    audit = (ev / "r2-audit.md").read_text(encoding="utf-8")
+    answerable = re.findall(r"^\| `([^`]+)` \|[^|]*\|[^|]*\| answerable \|", audit, re.M)
+    without = re.search(r"Without the two answerable ones, pull/push is ([0-9.]+)", audit)
+    pool = _read_json(rl / "prompts.final.report.json")
+    configs = HERE.parent / "train" / "configs"
+    hf = _read_json(runs / "hf-parity" / "parity_record.json")
+    return {
+        "rules": rules,
+        "candidates": cands,
+        "run1": {"epochs": [run1["e1"], run1["e2"]], "record": run1["rec"], "gate": AFTER_DEV200_BAR},
+        "run4": run4,
+        "locomo_reads": reads,
+        "panel": {
+            "right": panel["right"],
+            "items": panel["items"],
+            "distinct": panel["distinct"],
+            "all_three": panel["all_three_agree"],
+            "kappa": {k: round(v["kappa"], 2) for k, v in panel["agreement"].items()},
+            "pairs": {
+                p: {j: {k: v[k] for k in ("diff", "low", "high")} for j, v in js.items()}
+                for p, js in panel["pairs"].items()
+            },
+            "unlabelled": panel["unparsed"],
+            "usd": {k: round(v["usd"], 2) for k, v in panel["spend"].items()},
+            "calls": {k: v["calls"] for k, v in panel["spend"].items()},
+            "source": _tail(loc / "judge-panel" / "report.json"),
+            "sha256": _sha256(loc / "judge-panel" / "report.json"),
+        },
+        "wc": {
+            "first": _wc_reading(rl / "wc-calib" / "results.jsonl", rl / "wc-calib" / "manifest.jsonl"),
+            "fresh": _wc_reading(rl / "wc-calib" / "results-fresh.jsonl", rl / "wc-calib" / "fresh-manifest.jsonl"),
+        },
+        "pool": {"rows": pool["rows"], "limits": pool["limits"], "max_run": pool["max_run"], "tasks": pool["tasks"]},
+        "rl": {
+            "round1": _rl_round(design / "dev-run-rl", runs, "rls", record_synth),
+            "round2": _rl_round(design / "dev-run-r2", runs, "r2s", record_synth),
+            "kl_beta": [_kl_beta(configs / f"grpo-offline-{r}ministral3-8b-lora.yaml") for r in ("", "r2-")],
+            "round1_pull_push": [groups["round1_only"]["pull"], groups["round1_only"]["push"]],
+            "round1_null_groups": count["base:null:groups"],
+            "round1_groups": count["base:answerable:groups"]
+            + count["base:null:groups"]
+            + count["base:extraction:groups"],
+            "balance_before": groups["before_balancing"]["ratio"],
+            "balance_after": groups["after_balancing"]["ratio"],
+            "band": groups["band"],
+            "twins_built": twins["rows"],
+            "twin_groups": count["groups.r2-twins:null:groups"],
+            "twin_rows": count["groups.r2-twins:null:rows"],
+            "long_prompts": longs["rows"],
+            "long_groups": count["groups.r2-long:extraction:groups"],
+            "long_left_out_locomo": longs["left_out"].get("LoCoMo (source)", 0),
+            "groups_r2": groups["rows"],
+            "audit_answerable": answerable,
+            "audit_ratio_without": float(without[1]) if without else None,
+            "curves": _curves(work / "halo-train" / "rl" / "grpo-r2" / "compare-r1-r2.tsv"),
+            "sha256": {"groups": groups["sha256"], "twins": twins["sha256"]},
+        },
+        "hf_parity": {
+            s: {"hf": hf[s]["hf_vs_modal_seed0"]["paired"]}
+            | {f"modal_s{n}": hf[s][f"noise_floor_modal_seed{n}_vs_seed0"]["paired"] for n in (1, 2)}
+            for s in ("short80", "realtalk")
+        }
+        | {
+            "source": _tail(runs / "hf-parity" / "parity_record.json"),
+            "sha256": _sha256(runs / "hf-parity" / "parity_record.json"),
+        },
+    }
+
+
 def _write_js(path: Path, name: str, payload: dict) -> None:
     """A JSON payload as one assignment, so the page loads it from file:// where fetch() is refused."""
     path.write_text(
@@ -2435,6 +2779,12 @@ def main() -> None:
         nargs=4,
         metavar=("COMPARE", "RUN", "REFERENCE", "BUILD"),
         help="halo-eval's Q4_K_M against bf16 comparison of Tuned, the two run folders and the GGUF build report.json",
+    )
+    ap.add_argument(
+        "--after",
+        type=Path,
+        metavar="WORK",
+        help="the team folder: the LoCoMo candidates, judge panel, White Circle calibration, RL rounds and HF parity",
     )
     ap.add_argument(
         "--locomo",
@@ -2641,6 +2991,7 @@ def main() -> None:
             "laptop": collect_laptop(args.laptop) if args.laptop else None,
             "q4_final": collect_q4_final(*args.q4_final) if args.q4_final else None,
             "locomo": collect_locomo(*args.locomo) if args.locomo else None,
+            "after": collect_after(args.after) if args.after else None,
             "picker": collect_picker(Path(args.picker[0]), Path(args.picker[1]), args.picker[2:])
             if args.picker
             else None,

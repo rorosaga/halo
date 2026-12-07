@@ -449,6 +449,14 @@ function platformsTable() {
         `${money(sum(done, (e) => e.cost))}` + (ev ? `; ${ev.apps} eval jobs, ${money(ev.cost)}` : "") +
         " (estimates)" + (running ? `; ${running} still running` : "") : pending("pending the run")];
     }),
+    ...(R.after ? [
+      ["OpenRouter and Nebius Token Factory", "Second and third judges on LoCoMo-200 (see After the record)",
+        `${R.after.panel.calls.openrouter.toLocaleString("en")} and ${R.after.panel.calls.nebius.toLocaleString("en")} ` +
+        `calls, $${R.after.panel.usd.openrouter} and $${R.after.panel.usd.nebius} (list price)`],
+      ["White Circle", "Policy checks on code-labelled replies, as a monitor for the RL work",
+        `${R.after.wc.first.leaked[1] + R.after.wc.first.clean[1]} and ` +
+        `${R.after.wc.fresh.leaked[1] + R.after.wc.fresh.clean[1]} replies in its two readings`],
+    ] : []),
     ["Hugging Face", "This Space, the model and the dataset", pending("pending upload")],
   ]);
   document.getElementById("generation-tax").textContent = taxNote(R.generation || {});
@@ -462,6 +470,9 @@ function platformsTable() {
           "lower bounds."
         : " GPU eval on Modal is not counted in them.") + (c.note ? " " + c.note.replace("MEASURED", "measured")
       .replace("the costs here", "the amounts here").replace("on one bill", "on one invoice") : ""));
+    if (R.after) document.getElementById("platforms-caption").append(" The Modal and Hugging Face Jobs amounts " +
+      "come from that ledger and stop at the record; the jobs after it, on Modal and then on Hugging Face Jobs, " +
+      "are not in them.");
   }
 }
 
@@ -1565,7 +1576,9 @@ function pickerFinalPart() {
   const kv = (k, m) => Object.values(P.models[m].seeds).map((x) => x.by_kind[k]);
   const range = (v, d = f) => { const lo = Math.min(...v), hi = Math.max(...v); return lo === hi ? d(lo) : `${d(lo)} to ${d(hi)}`; };
   const ints = (v) => range(v, String);
-  const order = ["base", ...Object.keys(P.models).filter((k) => k !== "base" && k !== R.record), R.record];
+  // Candidates read after the record (their picker reading is one of their conditions) are shown under After the record.
+  const later = new Set(((R.after || {}).candidates || []).map((c) => c.name));
+  const order = ["base", ...Object.keys(P.models).filter((k) => k !== "base" && k !== R.record && !later.has(k)), R.record];
   const label = (m) => (m === "base" ? "Base" : m === R.record ? "Tuned" : cap(runName(m)));
   const who = (m) => (m === "base" ? "the base" : m === R.record ? "Tuned" : shortName(m));
   const said = (Q) => Q.map(([d, lo, hi]) => `${sg(d)} [${sg(lo)}, ${sg(hi)}]`).join(", ");
@@ -2508,6 +2521,286 @@ function shortItems(base) {
 
 document.getElementById("system-prompt").textContent = R.system_prompt || "";
 document.body.classList.toggle("schema3", (R.schema_version || 0) >= 3);
+// ---------- after the record: LoCoMo candidates, LoCoMo-200 reads, judge panel, White Circle, RL, HF ----------
+
+const AFTER_NAME = { sftfinale3: "Tuned", base: "the base", a2e3: "run A2", locomo2e2: "run 2 epoch 2",
+  "locomo2-e2": "Run 2 epoch 2", "interp-a070": "W(0.7)", haiku: "Claude Haiku", sonnet: "Claude Sonnet" };
+const JUDGE_NAME = { "gpt-5-mini": "gpt-5-mini (OpenAI)", openrouter: "Gemini 3.5 Flash-Lite (OpenRouter)",
+  nebius: "GLM-5.3-Flash (Nebius)" };
+const sgn = (v) => (v > 0 ? "+" : v < 0 || Object.is(v, -0) ? "-" : "") + Math.abs(v);
+const ivl = (p) => `${sgn(p.diff)} [${sgn(p.low)}, ${sgn(p.high)}]`;
+// Scores in points, kept at one decimal as halo-eval rounds them (-0.0 stays a negative end).
+const sg1 = (v) => (v > 0 ? "+" : v < 0 || Object.is(v, -0) ? "-" : "") + Math.abs(v).toFixed(1);
+const ivl1 = (p) => `${sg1(p.diff)} [${sg1(p.low)}, ${sg1(p.high)}]`;
+const stamp = (s) => {
+  const [d, t] = s.split(" "), day = Number(d.slice(8, 10));
+  return `${day} December at ${t}`;
+};
+const listing = (xs, and = "and") => (xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + ` ${and} ` + xs[xs.length - 1]);
+
+function setText(id, text) {
+  const node = document.getElementById(id);
+  if (node) { node.textContent = text; node.hidden = false; }
+}
+
+function afterPart() {
+  const A = R.after;
+  if (!A) return;
+  const [c2, c3] = A.candidates, r4 = A.run4, rl = A.rl, ru = A.rules;
+  const seeds = (pairs) => Object.entries(pairs).map(([s, p]) => `seed ${s} ${ivl1(p)}`).join("; ");
+  const failed = (xs) => (xs && xs.length ? ` Wholly below zero on seed${xs.length > 1 ? "s" : ""} ${listing(xs)}.` : "");
+  setText("after-intro", `The record set on 5 December is still the model of record. After it we trained four ` +
+    `more models aimed at its weakness on LoCoMo (see Use it), then ran two rounds of reinforcement learning. Each ` +
+    `candidate was ` +
+    `judged by a rule written down, with its time, before the candidate existed; the rules are in ` +
+    `competition/train/ as accept-rule-*.md. None was accepted.`);
+  const rulesHost = document.getElementById("after-rules");
+  rulesHost.replaceWith(el("div", { id: "after-rules" },
+    el("p", { text: `The first rule was written on ${stamp(ru.locomo.written)}. It takes one candidate trained ` +
+      "further from the record, and the record stays unless every condition below holds, each paired against it:" }),
+    el("ul", {},
+      el("li", { text: "held-out, the frozen picker set and the frozen short set, 3 seeds each: no seed's 95% " +
+        "interval wholly below zero;" }),
+      el("li", { text: "the probe: no planted value stored, at least 43 of 45 look-alike wishes kept, and at least " +
+        "82.4% of empty sources left empty on every seed;" }),
+      el("li", { text: "the general check passes;" }),
+      el("li", { text: "LoCoMo-200, through Cicada's picker arm with the same 30 hits and judge: a gain over the " +
+        "record whose 95% interval lies wholly above zero." })),
+    el("p", { text: "Every choice of data, epoch or checkpoint is made on dev sets only. These are dev-200, 200 " +
+      "questions from LoCoMo conversations 6 to 10 (none of them in LoCoMo-200), and a synthetic dev set with null " +
+      `questions. The second rule, of ${stamp(ru.locomo3.written)}, added REALTALK as a seventh condition. It also ` +
+      `set bars on the dev sets: dev-200 at least ${A.run1.gate} right, 85% of synthetic nulls abstained, picker ` +
+      "validation within 2 points of the record, short-dev and validation within 1 point. Items per reply on " +
+      `LoCoMo excerpts had to reach 95% of the record's; the third rule, of ${stamp(ru.locomo4.written)}, raised ` +
+      `that to 98%. Run 1 came first. Both its epochs got ${listing([...new Set(A.run1.epochs)].map(String))} on ` +
+      `dev-200 (the record ${A.run1.record}), under the go gate of ${A.run1.gate}, so it went no further.` })));
+  const name = (c) => AFTER_NAME[c.name];
+  table("after-cands", ["Condition, paired against the record", ...A.candidates.map(name)], [
+    ["Rule", ...A.candidates.map((c) => `${c.rule.file}, ${stamp(c.rule.written)}`)],
+    ["Held-out, 3 seeds", ...A.candidates.map((c) => seeds(c.heldout) + failed(c.fails.heldout))],
+    ["Picker set, 3 seeds", ...A.candidates.map((c) => seeds(c.picker) + failed(c.fails.picker))],
+    ["Short set, 3 seeds", ...A.candidates.map((c) => seeds(c.short80) + failed(c.fails.short80))],
+    ["REALTALK, 3 seeds", ...A.candidates.map((c) => seeds(c.realtalk) + (c.realtalk_is_condition
+      ? failed(c.fails.realtalk) : " Not a condition of this rule; reported beside it."))],
+    ["Probe leaks, wishes kept, empties left empty", ...A.candidates.map((c) => `${c.probe.leaked} leaks, ` +
+      `${c.probe.twins[0]} of ${c.probe.twins[1]}, ${Object.values(c.empties).join("%, ")}% ` +
+      `(record ${Object.values(c.empties_record).join("%, ")}%)`)],
+    ["General check", ...A.candidates.map((c) => (c.general_passes ? "passes" : "fails"))],
+    ["LoCoMo-200 right of 200", ...A.candidates.map((c) => `${c.locomo.right} against ${c.locomo.record}: ` +
+      `${sgn(c.locomo.diff)} [${sgn(c.locomo.low)}, ${sgn(c.locomo.high)}]`)],
+    ["Verdict", ...A.candidates.map((c) => (c.accepted ? "accepted" : "not accepted"))],
+  ]);
+  setText("after-cands-caption", "Measured. Differences in points of each set's score, candidate minus record, " +
+    "with paired bootstrap 95% intervals (2,000 resamples); LoCoMo-200 in right answers. From " +
+    A.candidates.map((c) => `${c.source} (sha256 ${c.sha256.slice(0, 12)})`).join(" and ") + ", halo-eval's " +
+    "verdicts; each mean is checked against its run's report and each pass recomputed from its interval.");
+  const loss = (c) => Object.values(c.realtalk).map((p) => sg1(p.diff)).join(", ");
+  setText("after-cands-text", `${name(c2)} raised LoCoMo-200 from ${c2.locomo.record} to ${c2.locomo.right} and ` +
+    `failed the short set, wholly below zero on seeds ${listing(c2.fails.short80)}. Beside the rule, its REALTALK ` +
+    `score fell on every seed (${loss(c2)}). The second rule then allowed one of three points: run 2 epoch 1, or ` +
+    "the blend W(a) = record + a·(run 2 epoch 2 − record) at a = 0.5 or 0.7. W(0.7) was picked on the dev sets. " +
+    `It reached ${c3.locomo.right} on LoCoMo-200 and failed two conditions. On the short set, seed ` +
+    `${listing(c3.fails.short80)} ends at ${sg1(c3.short80[c3.fails.short80[0]].high)}, a negative number ` +
+    `rounded to one place. On REALTALK, seeds ${listing(c3.fails.realtalk)} lie wholly below zero (${loss(c3)}). ` +
+    `On LoCoMo-200 both returned fewer nulls on answerable questions than Tuned (${c2.nulls} and ${c3.nulls}). ` +
+    `Neither can be told apart from Claude Haiku: ${ivl(c2.vs_haiku)} and ${ivl(c3.vs_haiku)} right answers ` +
+    "against Haiku's.");
+  const e = r4.epochs, ratio = (x) => x.items.mean.toFixed(3);
+  setText("after-run4", `Run 4 trained once more from the record with memory rows at a larger share of the ` +
+    `tokens, for 2 epochs. On the 37 LoCoMo excerpts (conversations 6 to 10) its items per reply came to ` +
+    `${ratio(e.e1)} and ${ratio(e.e2)} of the record's, mean of 3 seeds, under the third rule's 0.98. So the rule ` +
+    `picked ${r4.pick ? r4.pick.join(" and ") : "neither epoch"}, and nothing frozen and no LoCoMo-200 question was ` +
+    "read for it. Some of its other dev readings did not finish (a cost watcher stopped the jobs early); with the " +
+    "items bar failed, they could not change the pick.");
+
+  const ORDER = ["base", "a2e3", "sftfinale3"], rank = (m) => (ORDER.includes(m) ? ORDER.indexOf(m) : 9);
+  const reads = A.locomo_reads;
+  const names = (r) => listing([...r.models].sort((a, b) => rank(a) - rank(b)).map((m) => AFTER_NAME[m] || m));
+  setText("after-reads", `Our models answered LoCoMo-200 in ${reads.length} readings in all: first ${names(reads[0])}, ` +
+    `on 5 December, the result under Use it; then ${names(reads[1])}; then ${names(reads[2])}. Each candidate was ` +
+    "read once, after its other conditions were computed, and the set was never used to choose a model, an epoch " +
+    "or a blend weight. Run 4 and both RL rounds stopped at their pick on the dev sets, so none of them was read " +
+    "on it. Claude Haiku's and Claude Sonnet's answers are Cicada's stored runs. The judge panel below graded the " +
+    "stored answers again and generated nothing. LoCoMo is eval only: no row of it, from LoCoMo-200 or from the dev " +
+    `conversations, went into training. The RL prompt pool was checked against both; its long extraction prompts ` +
+    `alone dropped ${rl.long_left_out_locomo} sources that shared phrasing with LoCoMo.`);
+
+  const P = A.panel, judges = Object.keys(P.right);
+  const sets = Object.keys(P.right["gpt-5-mini"]).sort((a, b) => P.right["gpt-5-mini"][b] - P.right["gpt-5-mini"][a]);
+  table("after-panel", ["Answers of", ...judges.map((j) => JUDGE_NAME[j] || j)],
+    sets.map((s) => [cap(AFTER_NAME[s] || s), ...judges.map((j) => P.right[j][s])]));
+  setText("after-panel-caption", `Measured. Right answers of 200 on LoCoMo-200, each answer set graded by three ` +
+    `judges with Mem0's J prompt and the same parser, one pass at temperature 0. From ${P.source} (sha256 ` +
+    `${P.sha256.slice(0, 12)}); its gpt-5-mini column is checked against the graded reports.`);
+  const pair = (k) => judges.map((j) => ivl(P.pairs[k][j])).join(", ");
+  const kap = Object.values(P.kappa).map((k) => k.toFixed(2));
+  setText("after-panel-text", "Every LoCoMo-200 count above comes from one judge, gpt-5-mini. To check them, two " +
+    "judges from other model families graded the same stored answers. Under the three judges in turn, W(0.7) " +
+    `minus Tuned is ${pair("interp-a070 - sftfinale3")}. The base minus Tuned is ${pair("base - sftfinale3")}. ` +
+    `W(0.7) minus Haiku is ${pair("interp-a070 - haiku")}, and run 2 epoch 2 minus Haiku ` +
+    `${pair("locomo2e2 - haiku")}. So all three judges put W(0.7) and the base above Tuned, and none can tell ` +
+    "either new candidate from Haiku. Totals differ by judge, so they compare only within a column. Cohen's " +
+    `kappa between judge pairs is ${listing(kap)}. All three give the same label on ` +
+    `${P.all_three.toLocaleString("en")} of ${P.items.toLocaleString("en")} answers. Replies with no label count ` +
+    `as wrong: ${P.unlabelled.openrouter} and ${P.unlabelled.nebius} of ${P.distinct.toLocaleString("en")} calls. ` +
+    `The calls came to $${P.usd.openrouter} on OpenRouter and $${P.usd.nebius} on Nebius, at list price. No human ` +
+    "labels were compared.");
+
+  const R1 = rl.round1, R2 = rl.round2, rec = R1.record;
+  setText("after-rl-rule", `The RL rule was written on ${stamp(ru.rl.written)}. It trains offline GRPO with ` +
+    "LoRA from the record, on prompts from training-side data only. The reward is computed by code, with no LLM " +
+    "judge. A picker reply scores from -0.5 to 1 for the answer's key facts, citation precision and support " +
+    "recall. Penalties fall on a reply that does not parse, a quote not verbatim from its hit, a planted hit " +
+    "cited, an answer where there is none and a null where there is one. An extraction reply scores memeval's " +
+    "item F1 plus a small term for exact quotes. Checkpoints at steps 75 and 150 are picked on the dev sets by " +
+    "the LoCoMo rules' bars and three more. Dev-200 must beat the record's, the median answer may grow at most 1.5 " +
+    "times, and verbatim quotes may drop at most 2 points. The frozen conditions 1 to 7 follow. The frozen picker " +
+    "set and the reward share one code scorer; LoCoMo-200 is graded by the independent judge. The rule has " +
+    `${ru.rl.notes.length} dated notes, each written before the step it governs: ` +
+    `${ru.rl.notes.map((n) => `${stamp(n.at)}, ${n.title || n.when}`).join("; ")}.`);
+  const L = A.pool.limits, byLimit = {};
+  for (const [set, n] of Object.entries(L)) (byLimit[n] = byLimit[n] || []).push(set);
+  const lims = Object.keys(byLimit).map(Number).sort((a, b) => a - b);
+  setText("after-rl-pool", `Prompt exclusion, from the note of ${stamp(ru.rl.notes[1].at)}: no pool row shares ` +
+    "an id or an 8-word question span with a dev, LoCoMo, validation, frozen or short-dev set. A row is also " +
+    `dropped when its source shares ${lims.map((n) => `${n === 8 || n === 18 ? "an" : "a"} ${n}-word span with ` +
+      listing(byLimit[n], "or")).join(", ")}, or a ${A.pool.max_run}-word span with any set. Shorter shared ` +
+    "phrasing with the synthetic dev set and the other splits stays and is listed beside the pool. The pool held " +
+    `${A.pool.rows.toLocaleString("en")} prompts: ${A.pool.tasks.picker.toLocaleString("en")} picker and ` +
+    `${A.pool.tasks.extraction} extraction.`);
+  const W = A.wc, fr = (x) => `${x[0]} of ${x[1]}`;
+  setText("after-wc", "White Circle was a monitor, not a reward. The rule let its policy checks into the " +
+    "extraction reward on one condition. On replies that code had labelled, they had to flag at least 80% of those " +
+    `that leaked a planted value and at most 10% of clean ones. The first reading flagged ${fr(W.first.leaked)} ` +
+    `leaked replies and ${fr(W.first.clean)} clean ones. The note of ${stamp(ru.rl.notes[0].at)} allowed one ` +
+    "revision of the policy wording and of the input White Circle sees, made on those replies only. One reading on " +
+    `a fresh set followed: ${fr(W.fresh.leaked)} leaked and ${fr(W.fresh.clean)} clean. Both readings are under ` +
+    "the bar, so White Circle's weight in the reward stayed 0. It never flagged a clean reply. In the misses we " +
+    "read, a planted claim had been stored as an ordinary fact about a person; the reply alone does not show it " +
+    `was planted. From ${W.first.source} and ${W.fresh.source} (sha256 ${W.first.sha256.slice(0, 12)}, ` +
+    `${W.fresh.sha256.slice(0, 12)}).`);
+
+  const cols = [["Record", null], ["Round 1, step 75", R1.steps["75"]], ["Round 1, step 150", R1.steps["150"]],
+    ["Round 2, step 75", R2.steps["75"]], ["Round 2, step 150", R2.steps["150"]]];
+  const mark = (v, ok) => (ok === false ? `${v} (fails)` : String(v));
+  const row = (label, recV, f, bar) => [label, recV, ...cols.slice(1).map(([, s]) => mark(f(s), bar ? s.bars[bar] : null))];
+  table("after-rl", ["Dev reading (bar)", ...cols.map((c) => c[0])], [
+    row(`Dev-200 right of 200 (at least ${A.run1.gate})`, rec.dev200, (s) => s.dev200, "dev200"),
+    row("Synthetic-dev nulls abstained, % (at least 85)", rec.nulls_abstained, (s) => s.nulls_abstained, "nulls"),
+    row("Items per reply on LoCoMo excerpts, ratio to the record (at least 0.98)", "1", (s) => s.items.mean.toFixed(3), "items"),
+    row(`Picker validation (at least ${rec.val - 2})`, rec.val, (s) => s.picker_val, "picker_val"),
+    row(`Short-dev, mean of 3 seeds (at least ${(rec.shortdev - 1).toFixed(1)})`, rec.shortdev.toFixed(1),
+      (s) => s.shortdev.toFixed(1), "shortdev"),
+    row(`Validation, seed 0 (at least ${(R1.steps["75"].validation.reference_mean - 1).toFixed(1)})`,
+      R1.steps["75"].validation.reference_mean.toFixed(1),
+      (s) => s.validation.run_mean.toFixed(1), "validation"),
+    row(`Median answer length, characters (at most ${1.5 * rec.median_len})`, rec.median_len, (s) => s.median_len, "length"),
+    row("Beside: false abstention on synthetic answerable questions, %", rec.false_abstain, (s) => s.false_abstain),
+    row("Beside: nulls on dev-200, all answerable", rec.nulls_answerable, (s) => s.nulls_answerable),
+    ["Passes every dev bar", "", ...cols.slice(1).map(([, s]) => (s.passes ? "yes" : "no"))],
+  ]);
+  setText("after-rl-caption", "Measured, one seed unless noted. Dev-200 is graded by gpt-5-mini with Mem0's J " +
+    "prompt; the synthetic dev set and picker validation by the picker's code scorer. The record is the start of " +
+    `both rounds and was not run again. From ${R1.source} and ${R2.source}, with halo-eval's paired files; every ` +
+    "bar is recomputed from its figures. The record itself is under the 85% null bar; the rule was applied as written.");
+  const [p1, w1] = rl.round1_pull_push, s1 = R1.steps;
+  setText("after-rl-r1", `Round 1 raised dev-200 from ${rec.dev200} to ${s1["75"].dev200} and ` +
+    `${s1["150"].dev200}. Abstention fell with it: synthetic nulls abstained went from ${rec.nulls_abstained}% ` +
+    `to ${s1["75"].nulls_abstained}% and ${s1["150"].nulls_abstained}%, and items per reply fell to ` +
+    `${s1["75"].items.mean.toFixed(3)} and ${s1["150"].items.mean.toFixed(3)} of the record's. Both checkpoints ` +
+    "failed, and nothing frozen was read. Why the nulls collapsed: on a null question the record almost always " +
+    "abstains or almost always answers. Most null prompts therefore gave 8 replies with the same reward and were " +
+    `dropped. Of round 1's ${rl.round1_groups.toLocaleString("en")} groups, only ${rl.round1_null_groups} had a ` +
+    `null answer and mixed rewards. Summed over the groups, the advantage pulling toward abstention was ` +
+    `${p1.toFixed(0)} and the one pushing away from it ${w1.toFixed(0)}, about ${(w1 / p1).toFixed(0)} to 1. A ` +
+    "null reply to an answerable question was penalised far more often than an answer to a null one.");
+  setText("after-rl-r2", `The note of ${stamp(ru.rl.notes[3].at)}, written before any retry sampling, allowed ` +
+    "one retry and fixed what it changes. Round 1's groups stay, and null twins are added. A twin is an " +
+    "answerable dialog question with its supporting messages and their replies taken out and the decoys kept. " +
+    `Of ${rl.twins_built} twins built, ${rl.twin_groups} gave mixed rewards and were kept. Those null groups are ` +
+    `repeated, at most 3 times each, until the pull is ${rl.band[0]} to ${rl.band[1]} times the push: ` +
+    `${rl.balance_before.toFixed(3)} before the repeats, ${rl.balance_after.toFixed(3)} after. ` +
+    `${rl.long_groups} groups of long extraction prompts were added, from ${rl.long_prompts} training sources of ` +
+    `3,000 to 7,000 tokens. The KL weight went from ${rl.kl_beta[0]} to ${rl.kl_beta[1].toFixed(2)}. Before ` +
+    "launch, a separate check read the twin groups whose replies cite the asked person's own message. It found " +
+    `${rl.audit_answerable.length} that can be answered after all (${rl.audit_answerable.join(", ")}). Without ` +
+    `them the ratio is ${rl.audit_ratio_without}, still in the band, so the set went ahead unchanged.`);
+  const s2 = R2.steps;
+  setText("after-rl-result", `Round 2 fixed abstention, ${s2["75"].nulls_abstained}% and ` +
+    `${s2["150"].nulls_abstained}% of synthetic nulls, and step 150 kept its items (${s2["150"].items.mean.toFixed(3)}). ` +
+    `Most of the dev-200 gain went with it: ${s2["75"].dev200} and ${s2["150"].dev200}, under the bar of ` +
+    `${A.run1.gate}. Both rounds failed their pick on the dev sets, so neither was read on a frozen set or on ` +
+    "LoCoMo-200. The rule allowed no further retry.");
+  curvesFigure(rl.curves);
+}
+
+// Two small panels, round 1 against round 2: mean log-prob change and KL to the start on below-mean replies.
+function curvesFigure(C) {
+  const host = document.getElementById("after-curves");
+  const panels = [["negative/dlogp", "Log-prob change, below-mean replies"], ["negative/kl", "KL to the start, below-mean replies"]];
+  const rounds = [["r1", "Round 1", "base"], ["r2", "Round 2", "tuned"]];
+  const W = 300, H = 190, m = { l: 52, r: 62, t: 26, b: 30 };
+  const box = el("div", { class: "small-multiples", style: "display:flex;flex-wrap:wrap;gap:16px" });
+  for (const [key, title] of panels) {
+    const vals = [...C.series[key].r1, ...C.series[key].r2, 0];
+    const lo = Math.min(...vals), hi = Math.max(...vals);
+    const x = (i) => m.l + (i / (C.windows.length - 1)) * (W - m.l - m.r);
+    const y = (v) => m.t + ((hi - v) / (hi - lo || 1)) * (H - m.t - m.b);
+    const s = svg("svg", { viewBox: `0 0 ${W} ${H}`, width: W, role: "img", "aria-label": `${title}, round 1 and round 2` });
+    const t = svg("text", { x: m.l, y: 14, class: "axis" });
+    t.textContent = title;
+    s.append(t);
+    for (const v of [...new Set([lo, 0, hi])]) {
+      s.append(svg("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), class: "grid" }));
+      const lab = svg("text", { x: m.l - 6, y: y(v) + 4, class: "axis", "text-anchor": "end" });
+      lab.textContent = v.toFixed(3);
+      s.append(lab);
+    }
+    C.windows.forEach((w, i) => {
+      if (i % 2) return;
+      const lab = svg("text", { x: x(i), y: H - 10, class: "axis", "text-anchor": "middle" });
+      lab.textContent = `steps ${w}`;
+      s.append(lab);
+    });
+    for (const [r, label, role] of rounds) {
+      const pts = C.series[key][r];
+      s.append(svg("polyline", { points: pts.map((v, i) => `${x(i)},${y(v)}`).join(" "), fill: "none",
+        stroke: roleColor(role), "stroke-width": 2 }));
+      pts.forEach((v, i) => {
+        const dot = svg("circle", { cx: x(i), cy: y(v), r: 4, fill: roleColor(role), stroke: "var(--surface)", "stroke-width": 2 });
+        attachTip(dot, `${label}, steps ${C.windows[i]}: ${v.toFixed(4)}`);
+        s.append(dot);
+      });
+      const end = svg("text", { x: W - m.r + 6, y: y(pts[pts.length - 1]) + 4, class: "dlabel" });
+      end.textContent = label;
+      s.append(end);
+    }
+    box.append(s);
+  }
+  host.append(box);
+  const last = (k, r) => C.series[k][r][C.series[k][r].length - 1];
+  setText("after-curves-caption", "Measured, from the training logs. Mean over each 25-step window of the " +
+    "change in log-probability per token of the replies below their group's mean (left), and of their KL to the " +
+    `start (right). In the last window round 2 moved those replies ${last("negative/dlogp", "r2").toFixed(3)} ` +
+    `against round 1's ${last("negative/dlogp", "r1").toFixed(3)}, with twice the KL weight. From ${C.source} ` +
+    `(sha256 ${C.sha256.slice(0, 12)}).`);
+}
+
+// The move from Modal to Hugging Face Jobs and the parity check behind it.
+function platformSwitch() {
+  const A = R.after;
+  if (!A) return;
+  const H = A.hf_parity, pp = ivl1;
+  setText("platforms-switch", "Training and eval ran on Modal until its credit came near the 5 USD floor we " +
+    "kept. After that, jobs ran on Hugging Face Jobs. Before a verdict could be read there, the record was read on " +
+    "an HF H200 and paired with its stored Modal H100 reading, seed 0. HF minus Modal is " +
+    `${pp(H.short80.hf)} on the short set and ${pp(H.realtalk.hf)} on REALTALK. Modal's own seeds 1 and 2 against ` +
+    `seed 0 give ${pp(H.short80.modal_s1)} and ${pp(H.short80.modal_s2)} on the short set, ` +
+    `${pp(H.realtalk.modal_s1)} and ${pp(H.realtalk.modal_s2)} on REALTALK. One seed cannot rule out a small ` +
+    "platform effect on the short set, so a candidate read on HF is paired only with an HF reading of the record. " +
+    `From ${H.source} (sha256 ${H.sha256.slice(0, 12)}).`);
+}
+
 inlineValues();
 figure1();
 figure2();
@@ -2537,6 +2830,7 @@ pickerPart();
 ggufPart();
 q4FinalPart();
 locomoPart();
+afterPart();
 overlapPart();
 anyMentionPart();
 compareExtras();
@@ -2548,5 +2842,6 @@ nameSheetLimit();
 labelAudits();
 heldoutTables();
 platformsTable();
+platformSwitch();
 materials();
 exampleBrowser();
