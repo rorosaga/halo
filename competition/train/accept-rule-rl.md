@@ -100,3 +100,17 @@ One retry is allowed, under this rule.
   - which points were read on dev, so dev-200 gains are selected over that many readings;
   - that P1 and P2 extrapolate;
   - how many times LoCoMo-200 has been read: twice so far (run 2 epoch 2, W(0.7)), three times if this attempt reaches condition 6.
+
+**Note (2026-12-07 16:34 CET, before any blend is built or read): stage 1 moves to Hugging Face Jobs.** Modal's credits were 0.64 USD at 16:33 (the usage page), under the 5 USD floor, so no point can be read on Modal. Under the owner's ruling of 6 Dec ("if Modal doesn't respond, just continue on Hugging Face"):
+
+- **How the points are built.**
+  - Each point is built in the Hugging Face job from S and the two RL adapters (round 1 checkpoint-75, round 2 checkpoint-150), as S + α·Δ1 + β·Δ2, where Δ is each adapter's merged LoRA update.
+  - This is computed in float32 and cast once to bf16. It differs from building on the three merged folders only by the bf16 rounding of R1 and R2.
+  - A point may be stored as the two adapters with their weights, rather than as a merged folder.
+- **Stage 1 reads, in one Hugging Face job:**
+  - the record and R2, as parity anchors;
+  - the points that are read, in the order of the 16:26 note.
+  - Every stage 1 bar that names the record reads against the record in that job. Those bars are: picker validation no more than 2 points under it; dev-200 strictly above it; median answer length at most 1.5 times its own; verbatim quotes at least its own minus 2 points.
+  - Dev-200 ≥ 99 and synthetic nulls abstained ≥ 85% stay absolute.
+  - R2's Hugging Face reading is reported beside its stored Modal reading. It decides nothing.
+- **Unchanged:** the "balance at or above 5 USD" clause no longer applies to Modal. Everything else in the 16:26 note stands: points, order, pick, stage 2, acceptance, stop date, and what the page states. The page also states the platform switch.
