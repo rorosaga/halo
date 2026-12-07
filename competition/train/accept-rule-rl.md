@@ -66,3 +66,37 @@ One retry is allowed, under this rule.
 4. **KL.** kl_beta is 0.10 instead of 0.05.
 
 **What stays:** S (the record), the reward code, LoRA and every other setting, the checkpoints at steps 75 and 150, the pick on dev, the eligibility bars and how each is read (the items bar against the record's stored reading, mean of 3 seeds, at 0.98), the acceptance conditions, and the hard stop of 9 Dec 18:00 CET. There is no further retry. The page states that round 1 failed, why, and what the retry changed.
+
+**Note (2026-12-07 16:26 CET, before any blend is built or read): third attempt, a blend of rounds 1 and 2.** Round 2 (steps 75 and 150) gave PICK = NONE, and that verdict stands: dev-200 89 and 91, under the eligibility bar of 99, while synthetic-dev nulls abstained rose to 86.4% and 88.6%. The 02:40 note allowed no further retry; the owner then ruled on 7 Dec "try the blend", so this third attempt is allowed and is the last. There is no fourth.
+
+- **The points.**
+  - R1 is round 1 step 75 (`grpo-offline-ministral3-8b-lora-75-merged`), R2 is round 2 step 150 (`grpo-offline-r2-ministral3-8b-lora-150-merged`), and S is the record.
+  - A blend point is W(α, β) = S + α·(R1 − S) + β·(R2 − S). It is computed tensor by tensor in float32 from the three merged folders and cast once to bf16 (`interp.py`, with tests).
+  - The points, in this order: P1 = W(0.20, 1.50), P2 = W(0.25, 1.75), P3 = W(0.20, 0.80), P4 = W(0.50, 0.50). P3 and P4 lie on the line between R1 and R2; P1 and P2 carry round 2's change past R2.
+  - No other point is built or read.
+- **Stage 1, the picker sweep** (Modal, one seed, the settings of the round 1 and 2 dev reads).
+  - It reads dev-200 graded by the J judge, synthetic dev, and picker validation.
+  - Points are read in the order above, each only if Modal's balance stays at or above 5 USD after it. A point not read is reported as not read.
+  - A point passes stage 1 if all of these hold: dev-200 ≥ 99; synthetic nulls abstained ≥ 85% (38 of 44); picker validation ≥ 86.5; dev-200 > 79; median answer length over non-null answers ≤ 43.5 characters; verbatim quotes ≥ 98.0%.
+  - At most two passing points go to stage 2: the highest dev-200, then more synthetic nulls abstained, then the earlier point in the list.
+  - If none passes, the pick is NONE and nothing more is read.
+- **Stage 2** (Hugging Face Jobs, one chain job).
+  - It reads short-dev (3 seeds), LoCoMo conversations 6 to 10 items per reply (3 seeds) and validation (seed 0), for those points and for the record in the same job.
+  - Each bar is against the record's reading in that job:
+    - short-dev mean ≥ the record's minus 1.0;
+    - validation ≥ the record's minus 1.0;
+    - items per reply ≥ 0.98 of the record's, mean ratio of 3 seeds.
+  - The record's stored Modal readings are reported beside, not used.
+  - Among the points that pass, the higher dev-200 wins, then more synthetic nulls abstained, then the earlier point.
+  - If none passes, nothing frozen is read and the record stays.
+- **Acceptance:** unchanged.
+  - Conditions 1 to 7 of `accept-rule-locomo4.md` are paired against the record re-read in the same Hugging Face job, with its REALTALK seed 0 gate.
+  - LoCoMo-200 is read once, for the picked point only, on Hugging Face, graded by the J judge against the record's stored 80. Its gain must have a 95% interval wholly above 0. If the lower end is within 6 answers of 0, the page says the platform could matter.
+  - A job that fails before it writes any scored file may be relaunched once. A reading, once written, is final.
+- **Reported beside** for R1, R2 and every point read, as one curve: dev-200 right, nulls on answerable dev-200, synthetic nulls abstained, synthetic false abstention, and items per reply where read.
+- **Stop:** nothing is accepted after 2026-12-09 18:00 CET; the record then stays.
+- **The page states:**
+  - three RL attempts (round 1, round 2, this blend) and each verdict;
+  - which points were read on dev, so dev-200 gains are selected over that many readings;
+  - that P1 and P2 extrapolate;
+  - how many times LoCoMo-200 has been read: twice so far (run 2 epoch 2, W(0.7)), three times if this attempt reaches condition 6.
