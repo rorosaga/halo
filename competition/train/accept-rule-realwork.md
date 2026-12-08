@@ -123,3 +123,11 @@ Nothing is picked after **2026-12-09 18:00 CET**. If the pick is not in by then,
 - Smoke judging: 0.053 USD. These five-row numbers decide nothing.
 
 **Anchors next:** S (`checkpoints/sft-final-e3-merged`) and W(0.7) (`checkpoints/sft-interp-a070-merged`), each read once, in one job, after this note is stamped.
+
+## Note, 8 Dec 2026 16:08 CET: a correction to the harness, before the record is read
+- **The fault:** the first anchors job (HF 6b18179c6c859043115138db) stopped on a harness bug. When the loop fell back to the single prompt after a tool result, `realwork_dev.ask_one` passed the loop's raw results where `ask_loop.single_prompt_user` takes conversation lines. The record S crashed in Ask and wrote no reading.
+- **The harness from now on:** the tree of a5a82b683abf0216318767930a0bd434de20a2a3, with `competition/eval/realwork_dev.py` and `competition/eval/tests/test_realwork.py` taken from commit cbe66f2123004b388a72f955b448ed0e71677ebe. Nothing else changes.
+  - The fix builds the fallback's lines with `gen.ask_teacher.single_lines`, the training rows' builder.
+  - A question that fails is kept as an errored row and scored as an empty answer. The number of such rows is reported.
+- **W(0.7)'s reading** from that job stands, and its code map equals a5a82b68. Its one fallback (conv-48:q139) had no tool results, and the old and new code send the same message there.
+- **Who is read on the corrected harness:** S, E1 and E2.
