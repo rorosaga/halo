@@ -136,6 +136,32 @@ def test_ask_one_falls_back_to_the_single_prompt(monkeypatch):
     assert [s["how"] for s in rec["steps"]] == ["bad", "bad", "single"]
 
 
+def test_single_prompt_fallback_after_results(monkeypatch):
+    """The anchors' first job: a fallback after a tool result crashed the whole reading (8 Dec)."""
+    bank = dev.locomo_bank(locomo_sample("conv-44"))
+    sent = scripted(
+        monkeypatch,
+        [
+            '{"calls": [{"tool": "cicada_search_conversations", "args": {"query": "dog"}}]}',
+            "not json",
+            "still not",
+            '{"answer": "A dog.", "confidence": 0.5}',
+        ],
+    )
+    rec = dev.ask_one({"qid": "q", "question": "What did Andrew show, a dog?", "today": "2023-05-03"}, bank, "m")
+    assert (rec["status"], rec["path"], rec["answer"]) == ("fallback", "single", "A dog.")
+    user = sent[3][1]["content"]
+    assert "ep_2022-05-08_001" in user and "Andrew" in user and "[shares a photo: a dog]" in user
+
+
+def test_a_failing_question_does_not_end_the_reading(monkeypatch):
+    bank = dev.locomo_bank(locomo_sample("conv-44"))
+    monkeypatch.setattr(dev, "ask_one", lambda q, b, m: 1 / 0)
+    rec = dev.ask_safe({"qid": "q"}, bank, "m")
+    assert (rec["status"], rec["answer"], rec["steps"]) == ("harness_error", None, [])
+    assert "ZeroDivisionError" in rec["error"]
+
+
 def test_the_ask_prompts_are_the_rules():
     dev.check_prompts()
 

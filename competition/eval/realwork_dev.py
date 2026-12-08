@@ -263,6 +263,18 @@ def check_prompts() -> None:
             raise RuntimeError(f"{name} has sha256 {got}; the rule pins {want}")
 
 
+def single_lines(q: dict, bank: "ask_sim.Bank", results: list) -> list:
+    """The single prompt's OTHER CONVERSATIONS lines from the loop's results, by the training rows' own builder
+    (gen.ask_teacher.single_lines); the other person is the bank's "With:" name, the owner is unnamed."""
+    from gen import ask_teacher  # noqa: PLC0415  only on this path
+
+    with_line = bank.episodes[0].with_line if bank.episodes else ""
+    friend = (
+        with_line[len("With: ") : -1] if with_line.startswith("With: ") and with_line != ask_sim.WITH_NOBODY else None
+    )
+    return ask_teacher.single_lines({"results": results, "question": q["question"]}, {"bank": bank, "friend": friend})
+
+
 def ask_one(q: dict, bank: "ask_sim.Bank", model: str) -> dict:
     """One question through the loop: every model call's server reply kept beside the loop's own step record."""
     calls = []
@@ -281,7 +293,7 @@ def ask_one(q: dict, bank: "ask_sim.Bank", model: str) -> dict:
     if trace["status"] == "answer":
         answer = trace["answer"].get("answer")
     elif trace["status"] == "fallback":  # Cicada: twice unreadable, and the single prompt answers instead
-        user = ask_loop.single_prompt_user(q["question"], q["today"], trace["results"])
+        user = ask_loop.single_prompt_user(q["question"], q["today"], single_lines(q, bank, trace["results"]))
         rep = chat([{"role": "system", "content": ask_loop.SINGLE_SYSTEM}, {"role": "user", "content": user}], GREEDY)
         parsed = ask_loop.parse_reply(rep["content"])[0] or {}
         answer = parsed.get("answer") if isinstance(parsed.get("answer"), str) else None
@@ -322,7 +334,26 @@ def read_ask(path: str, banks: str, limit: int, model: str) -> list[dict]:
             if row["bank_id"] in wanted:
                 by_id[row["bank_id"]] = bank_from_json(row)
     with ThreadPoolExecutor(WORKERS) as pool:
-        return list(pool.map(lambda q: ask_one(q, by_id[q["bank"]], model), questions))
+        return list(pool.map(lambda q: ask_safe(q, by_id[q["bank"]], model), questions))
+
+
+def ask_safe(q: dict, bank: "ask_sim.Bank", model: str) -> dict:
+    """ask_one, with a failure of one question kept as its row (no answer, the error) rather than ending the
+    model's whole reading."""
+    try:
+        return ask_one(q, bank, model)
+    except Exception as e:  # noqa: BLE001  scored as an empty answer, and counted
+        return {
+            "qid": q["qid"],
+            "model": model,
+            "status": "harness_error",
+            "path": "error",
+            "answer": None,
+            "error": f"{type(e).__name__}: {e}"[:500],
+            "model_calls": 0,
+            "tool_calls": 0,
+            "steps": [],
+        }
 
 
 # ---- the run -------------------------------------------------------------------------------------------------------
