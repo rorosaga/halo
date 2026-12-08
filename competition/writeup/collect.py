@@ -2229,11 +2229,14 @@ def collect_sft(stats_path: Path, export: Path, *picker: Path) -> dict:
     trained = {row["id"] for row in _read_jsonl(export / "train.sft.jsonl")}
     recount: dict[str, dict] = {}
     short = []
+    languages: dict[int, str] = {}  # each memory source the model trained on (by its seed), whole or in parts
     for row in _read_jsonl(export / "train.jsonl"):
         if row["id"] not in trained or (cut and row["mode"] == "whole" and row["n_tokens_row"] > cut):
             continue
         if row.get("source") != "replay" and "short" in (row.get("meta") or {}):
             short.append(len(row["content"]))
+        if row.get("source") != "replay":
+            languages[row["meta"]["seed"]] = row["meta"]["language"]
         key = f"replay {row['family']}" if row.get("source") == "replay" else f"memory {row['mode']}"
         g = recount.setdefault(key, {"rows": 0, "n_tokens_row": 0})
         g["rows"] += 1
@@ -2263,6 +2266,8 @@ def collect_sft(stats_path: Path, export: Path, *picker: Path) -> dict:
         # memory and replay rows only: the stats file counts no picker tokens
         "tokens": sum(g["n_tokens_row"] for g in groups.values()),
         "short": {"rows": len(short), "chars": [min(short), max(short)]} if short else None,
+        # memory sources trained on, by language: Counter-like pairs, most first
+        "languages": sorted(Counter(languages.values()).items(), key=lambda kv: -kv[1]),
         "picker": picked,
         "memory": {k.split(" ", 1)[1]: g for k, g in groups.items() if k.startswith("memory ")},
         "replay": {
@@ -2788,6 +2793,125 @@ def _write_js(path: Path, name: str, payload: dict) -> None:
     )
 
 
+REALWORK_MD_SHA = "e8476feb977c"  # halo-design/dev-run-realwork.md as frozen on 8 Dec
+REALWORK_MODELS = (
+    "s",
+    "e1",
+    "e2",
+)  # the record and the two real-work checkpoints; the W(0.7) anchor stays off the page
+
+
+def _md_row(text: str, label: str) -> list[str]:
+    """The cells of the last markdown table row whose first cell is `label` (bold marks stripped)."""
+    rows = [
+        line
+        for line in text.splitlines()
+        if line.startswith("| ") and line.split("|")[1].replace("**", "").strip() == label
+    ]
+    if not rows:
+        raise SystemExit(f"realwork: no row {label!r} in the frozen report")
+    return [c.replace("**", "").strip() for c in rows[-1].split("|")[1:-1]]
+
+
+def collect_realwork(work: Path) -> dict:
+    """The real-work SFT on dev, from the frozen report halo-design/dev-run-realwork.md and the scored report it names.
+    The figures come from the JSON; the frozen report's own tables must agree with them, and the costs come from the
+    report's text, the job record and the teacher ledgers."""
+    md = work / "halo-design" / "dev-run-realwork.md"
+    sha = _sha256(md)
+    if not sha.startswith(REALWORK_MD_SHA):
+        raise SystemExit(f"realwork: {md.name} is not the frozen report ({sha[:12]})")
+    text = md.read_text()
+    rep_path = work / "halo-eval" / "realwork" / "e1e2" / "final" / "report.partial.json"
+    rep = _read_json(rep_path)
+    models, detail = rep["models"], rep["precision_detail"]
+    cols = {"s": 1, "e1": 3, "e2": 4}
+    ask, verbatim = _md_row(text, "Ask-dev score, of 200"), _md_row(text, "verbatim quotes (picks)")
+    for m, i in cols.items():
+        if (
+            int(ask[i]) != models[m]["ask"]["score"]
+            or float(verbatim[i].split("%")[0]) != models[m]["picker"]["verbatim"]
+        ):
+            raise SystemExit(f"realwork: the frozen report and {rep_path.name} disagree on {m}")
+    if "nothing is read on the test" not in text:
+        raise SystemExit("realwork: the frozen report does not say the test stayed unread")
+    out = {}
+    for m in REALWORK_MODELS:
+        a, p, s, d = models[m]["ask"], models[m]["picker"], models[m]["sleep"], detail[m]
+        out[m] = {
+            "ask": {
+                k: a[k]
+                for k in (
+                    "questions",
+                    "score",
+                    "right",
+                    "wrong",
+                    "wrong_refusal",
+                    "correct_refusal",
+                    "invented",
+                    "mixed_share",
+                    "unparsed_share",
+                    "tool_calls_per_q",
+                )
+            },
+            "picker": {
+                k: p[k] for k in ("dev200_right", "dev200_nulls", "picks", "verbatim", "synth_nulls_abstained")
+            },
+            "sleep": {
+                "recall": s["recall"],
+                "gold_facts": s["gold_facts"],
+                "conversations": s["conversations"],
+                "precision": s["precision"],
+                "precision_judged": d["precision_judged"],
+                "bounds": d["bounds"],
+                "judged_chunks": d["judged_chunks"],
+                "unjudged_chunks": d["unjudged_chunks"],
+            },
+        }
+        if m != "s":
+            pick = models[m]["pick"]
+            out[m]["conditions"] = [[k, *v] for k, v in pick["conditions"].items()]
+            out[m]["bootstrap"] = pick["bootstrap"]
+            out[m]["eligible"] = pick["eligible"]
+    hf = re.search(r"= (\d+) min, about \*\*([\d.]+) USD\*\* \(ESTIMATE\)", text)
+    judge = re.search(r"([\d,]+) calls, \*\*([\d.]+) USD\*\*", text)
+    job = _read_json(work / "halo-writeup" / "realwork-train-job.json")
+    data: dict[str, dict] = {}
+    for led in sorted((work / "halo-train" / "realwork").glob("*/*.ledger.jsonl")):
+        for row in _read_jsonl(led):
+            if row["provider"] == "openai":
+                continue
+            slot = data.setdefault(row["provider"], {"calls": 0, "usd": 0.0})
+            slot["calls"] += 1
+            slot["usd"] += row["usd"]
+    return {
+        "source": "halo-design/dev-run-realwork.md",
+        "sha256": sha,
+        "report": _tail(rep_path, 5),
+        "report_sha256": _sha256(rep_path),
+        "rule": "competition/train/accept-rule-realwork.md",
+        "models": out,
+        "costs": {
+            "train": {
+                "platform": job["platform"],
+                "flavor": job["flavor"],
+                "hours": job["running_secs"] / 3600,
+                "usd": job["running_secs"] / 3600 * job["rate_usd_per_hour"],
+                "basis": "ESTIMATE",
+            },
+            "eval": {"minutes": int(hf.group(1)), "usd": float(hf.group(2)), "basis": "ESTIMATE"},
+            "judge": {
+                "calls": int(judge.group(1).replace(",", "")),
+                "usd": float(judge.group(2)),
+                "basis": "MEASURED",
+            },
+            "data": {
+                k: {"calls": v["calls"], "usd": round(v["usd"], 2), "basis": "MEASURED"} for k, v in data.items()
+            },
+        },
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--run", type=Path, action="append", default=[], help="memeval run directory (report.json)")
@@ -2939,6 +3063,12 @@ def main() -> None:
         type=Path,
         metavar="WORK",
         help="the team folder: the LoCoMo candidates, judge panel, White Circle calibration, RL rounds and HF parity",
+    )
+    ap.add_argument(
+        "--realwork",
+        type=Path,
+        metavar="WORK",
+        help="the team folder: the frozen real-work dev report, its scored JSON, the training job and teacher ledgers",
     )
     ap.add_argument(
         "--locomo",
@@ -3146,6 +3276,7 @@ def main() -> None:
             "q4_final": collect_q4_final(*args.q4_final) if args.q4_final else None,
             "locomo": collect_locomo(*args.locomo) if args.locomo else None,
             "after": collect_after(args.after) if args.after else None,
+            "realwork": collect_realwork(args.realwork) if args.realwork else None,
             "picker": collect_picker(Path(args.picker[0]), Path(args.picker[1]), args.picker[2:])
             if args.picker
             else None,

@@ -457,7 +457,7 @@ function platformsTable() {
         `${R.after.wc.first.leaked[1] + R.after.wc.first.clean[1]} and ` +
         `${R.after.wc.fresh.leaked[1] + R.after.wc.fresh.clean[1]} replies in its two readings`],
     ] : []),
-    ["Hugging Face", "This Space, the model and the dataset", pending("pending upload")],
+    ["Hugging Face", "This Space, the model and the dataset", "Hosted on the free plan's storage"],
   ]);
   document.getElementById("generation-tax").textContent = taxNote(R.generation || {});
   const c = R.train_costs;
@@ -474,6 +474,129 @@ function platformsTable() {
       "come from that ledger and stop at the record" + (R.after.costs ? "; the spend after it is below." :
       "; the jobs after it, on Modal and then on Hugging Face Jobs, are not in them."));
   }
+}
+
+// One row per partner track: what ran on the platform and what it cost, each figure as its source marks it.
+function partnerTable() {
+  const gen = (R.generation || { rows: [] }).rows, after = R.after && R.after.costs ? R.after.costs.entries : [];
+  if (!gen.length || !R.train_costs || !R.eval_costs || !after.length) return;
+  const sum = (rows, f) => rows.reduce((a, r) => a + f(r), 0);
+  const calls = (p) => gen.filter((r) => r.provider === p);
+  const genText = (p) => {
+    const rows = calls(p), models = [...new Set(rows.map((r) => r.model.split("/").pop().replace(/:.*$/, "")))];
+    return [`Synthetic data: ${models.join(", ")}`, `${sum(rows, (r) => r.calls).toLocaleString("en")} calls, ` +
+      `${money(sum(rows, (r) => r.usd))}, estimated from token counts`];
+  };
+  const afterText = (platform, summary) => {
+    const rows = after.filter((e) => e.platform === platform);
+    const measured = sum(rows.filter((e) => e.basis === "MEASURED"), (e) => e.usd[0]);
+    const est = rows.filter((e) => e.basis === "ESTIMATE"), lo = sum(est, (e) => e.usd[0]), hi = sum(est, (e) => e.usd.at(-1));
+    const works = [...new Set(rows.map((e) => e.work.replace(/^other: /, "")))].map((w) => /^[A-Z][a-z]{2}/.test(w) ? w[0].toLowerCase() + w.slice(1) : w);
+    return [`After the record: ${summary || works.join("; ")}`, `${rows.length} item${rows.length === 1 ? "" : "s"}, ${money(measured)} measured` +
+      (est.length ? `, ${lo === hi ? money(lo) : `${money(lo)} to ${money(hi)}`} estimated` : "")];
+  };
+  const modalJobs = R.train_costs.entries.filter((e) => e.platform === "Modal" && e.cost !== null);
+  const bill = R.after.costs.billing.filter((b) => b.platform === "Modal" && b.usd_used !== null).at(-1);
+  const routerRuns = R.runs.filter((r) => r.meta.served.includes("OpenRouter"));
+  const routerGeneral = R.general.filter((g) => String(g.report.base_url).includes("openrouter"));
+  const routerUsd = sum(routerRuns, (r) => usd(r) || 0) +
+    sum(routerGeneral, (g) => g.report.usage.reported_usd ?? g.report.usage.est_usd ?? 0);
+  const rows = [
+    ["Modal", `Training, merge, copy and build jobs up to the record, for ${[...new Set(modalJobs.map((e) =>
+      e.run))].map((r) => RUN_NAME(r).replace(/^The /, "the ").replace(/^Run /, "run ")).join(", ")}`, `${modalJobs.length} jobs, ${money(sum(modalJobs, (e) => e.cost))}, estimated from hours`],
+    ["Modal", "GPU eval up to the record", `${R.eval_costs.apps} jobs, ${R.eval_costs.hours.toFixed(2)} H100 hours, ` +
+      `${money(R.eval_costs.cost)}, estimated`],
+    ["Modal", ...afterText("Modal", "LoCoMo and RL training, merges and dev reads, itemised under Spend after the record")],
+    ["Modal", "Everything on Modal for the competition, from its usage page", bill ? `Measured: ${money(bill.usd_used)} of ${money(bill.of)} in credit ` +
+      `used by ${bill.at}` : null],
+    ["Nebius Token Factory", ...genText("nebius")],
+    ["Nebius Token Factory", ...afterText("Nebius")],
+    ["Baseten", ...genText("baseten")],
+    ["Baseten", ...afterText("Baseten")],
+    ["OpenRouter", ...genText("openrouter")],
+    ["OpenRouter", "Hosted baselines for the eval and the general check", `${routerRuns.length} eval runs and ` +
+      `${routerGeneral.length} general check, ${money(routerUsd)}, measured from what OpenRouter recorded per reply`],
+    ["OpenRouter", ...afterText("OpenRouter")],
+    ...(R.realwork ? ["nebius", "baseten"].map((p) => [PROVIDERS[p], "After the record: teacher traces for the " +
+      "real-work SFT", `${R.realwork.costs.data[p].calls.toLocaleString("en")} calls, ` +
+      `${money(R.realwork.costs.data[p].usd)} measured`]) : []),
+  ];
+  table("partner-table", ["Platform", "What ran there", "How much"], rows);
+  document.getElementById("partner-caption").textContent = "Each figure keeps its source's mark. Generation amounts are " +
+    "recorded tokens times each provider's listed rate, and Nebius's include the 21 percent VAT it bills. Training " +
+    "and eval amounts are hours times the listed GPU rate. The amounts after the record are measured from billing reports and ledgers or " +
+    `estimated as each report says, from ${R.after.costs.source}, sha256 ${R.after.costs.sha256.slice(0, 12)}. ` +
+    "Modal's usage page is the only invoice-side figure here.";
+}
+
+// The real-work SFT from the record, read on dev only: S (the record) against its two checkpoints, E1 and E2.
+function realworkPart() {
+  const rw = R.realwork;
+  if (!rw) return;
+  const pct1 = (v) => `${Number(v).toFixed(1)}%`;
+  const m = rw.models, s = m.s, e1 = m.e1, e2 = m.e2, n = (v) => v.toLocaleString("en");
+  const lo = Math.min(e1.ask.score, e2.ask.score), hi = Math.max(e1.ask.score, e2.ask.score);
+  const pass = (c) => c[3];
+  const failed = (e) => e.conditions.filter((c) => !pass(c)).map((c) => c[0].split(" ")[0]);
+  const both = failed(e1).filter((k) => failed(e2).includes(k));
+  const quote = e1.conditions.find((c) => c[0].startsWith("4c"));
+  document.getElementById("realwork-intro").textContent = `A real-work SFT raised dev Ask from ${s.ask.score} to ` +
+    `${lo}–${hi} of ${s.ask.questions} but failed our own quote bar, so it was not tested against Sonnet. The real ` +
+    "work is the three tasks of a memory system, Cicada. Ask answers a question by searching a memory bank, the " +
+    "picker picks evidence from search hits, and Sleep writes memory from chats. An SFT from the record on " +
+    "teacher traces for the three tasks gave two checkpoints, E1 and E2. A rule fixed before the reading said " +
+    "which of them, if any, would be read once on a test against Claude Sonnet.";
+  const sl = (x) => x.sleep.unjudged_chunks ? `${pct1(x.sleep.precision_judged)} on ${x.sleep.judged_chunks} judged ` +
+    `chunks; ${pct1(x.sleep.precision)} with ${x.sleep.unjudged_chunks} unjudged chunks counted as unsupported`
+    : pct1(x.sleep.precision);
+  const rows = [
+    ["Ask: score (right answers plus correct refusals)", (x) => `${x.ask.score} of ${x.ask.questions}`],
+    ["Ask: right / wrong / wrong refusal", (x) => `${x.ask.right} / ${x.ask.wrong} / ${x.ask.wrong_refusal}`],
+    ["Ask: correct refusal / invented answer", (x) => `${x.ask.correct_refusal} / ${x.ask.invented}`],
+    ["Ask: tool calls per question", (x) => x.ask.tool_calls_per_q.toFixed(2)],
+    ["Picker: dev-200 right", (x) => `${x.picker.dev200_right} of 200`],
+    ["Picker: synthetic questions with no answer, abstained", (x) => pct1(x.picker.synth_nulls_abstained)],
+    ["Picker: verbatim quotes", (x) => `${pct1(x.picker.verbatim)} of ${n(x.picker.picks)} picks`],
+    [`Sleep: fact recall (${s.sleep.gold_facts} gold facts, ${s.sleep.conversations} chats)`, (x) => pct1(x.sleep.recall)],
+    ["Sleep: precision, statements supported by the chunk", sl],
+  ];
+  table("realwork-table", ["Dev measure", "S, the record", "E1", "E2"], rows.map(([k, f]) => [k, f(s), f(e1), f(e2)]));
+  document.getElementById("realwork-caption").textContent = "Dev sets only, one reading each, seed 0. Ask has " +
+    `${s.ask.questions} questions from LoCoMo and LongMemEval_S; answers and Sleep precision are judged by ` +
+    "gpt-5-mini, and the verbatim count is Cicada's quote check, with no judge. Measured. Sources: " +
+    `${rw.source}, sha256 ${rw.sha256.slice(0, 12)}; ${rw.report}, sha256 ${rw.report_sha256.slice(0, 12)}.`;
+  const sign = (t) => t.replace(/\.$/, "").replace(">=", "≥").replace("<=", "≤");
+  const show = (c) => {
+    const v = typeof c[1] === "number" && c[1] < 1 && /reply|replies/.test(c[0]) ? pct1(c[1] * 100) : c[1];
+    return `${v} ${pass(c) ? "pass" : "FAIL"}`;
+  };
+  const showE2 = (c) => {
+    const unjudged = c[0].startsWith("5b") && e2.sleep.unjudged_chunks;
+    return show(c) + (unjudged && !pass(c) ? ` as scored, unfinished: ${e2.sleep.unjudged_chunks} chunks unjudged` : "");
+  };
+  const bar = (c) => typeof c[2] === "number" && c[2] < 1 && /reply|replies/.test(c[0]) ? pct1(c[2] * 100)
+    : typeof c[2] === "number" ? String(Math.round(c[2] * 10) / 10) : c[2];
+  table("realwork-rule", ["Condition of the rule, against S", "Bar", "E1", "E2"],
+    e1.conditions.map((c, i) => [sign(c[0]), bar(c), show(c), showE2(e2.conditions[i])])
+      .concat([["Eligible", "all hold", e1.eligible ? "yes" : "no", e2.eligible ? "yes" : "no"]]));
+  const q2 = e2.conditions.find((c) => c[0].startsWith("4c"));
+  const p5 = e2.conditions.find((c) => c[0].startsWith("5b"));
+  document.getElementById("realwork-verdict").textContent = `No checkpoint is eligible under the rule fixed ` +
+    `before the reading (${rw.rule}), so nothing was read on the test and nothing changed. Both fail ` +
+    `${both.join(" and ")}, verbatim quotes: ` + (quote[1] === q2[1] ? `${pct1(quote[1])} each` : `${pct1(quote[1])} ` +
+    `and ${pct1(q2[1])}`) + ` against a bar of ${pct1(quote[2])}, S's ${pct1(s.picker.verbatim)} less two points. ` +
+    "Most of the missed picks quote exact text from the hits but point at a neighbouring turn. Every Ask condition " +
+    "passes by a wide margin." + (p5 && !pass(p5) ? ` E2's Sleep precision is ` +
+    `unfinished: ${e2.sleep.unjudged_chunks} chunks were left unjudged when the judge's budget ran out. On the ` +
+    `${e2.sleep.judged_chunks} judged chunks it is ${pct1(e2.sleep.precision_judged)}. Its quote failure decides ` +
+    "on its own." : "");
+  const c = rw.costs, d = c.data;
+  document.getElementById("realwork-cost").textContent = `Training took ${c.train.hours.toFixed(2)} hours on one ` +
+    `${c.train.flavor.toUpperCase()} on ${c.train.platform}, about ${money(c.train.usd)}, estimated from the job's ` +
+    `running time. The teacher traces cost ${money(d.nebius.usd)} for ${n(d.nebius.calls)} calls on Nebius Token ` +
+    `Factory and ${money(d.baseten.usd)} for ${n(d.baseten.calls)} calls on Baseten, from the call ledgers. The ` +
+    `dev readings took ${c.eval.minutes} minutes on Hugging Face Jobs, an estimated ${money(c.eval.usd)}, and the ` +
+    `judge's ${n(c.judge.calls)} calls cost a measured ${money(c.judge.usd)}.`;
 }
 
 // How long the full runs trained and what that cost, from halo-train's ledger.
@@ -856,6 +979,20 @@ function methodPart() {
   }
   document.getElementById("method-train").textContent = words + ` (measured; ${t.source})` +
     (heldout("tuned") ? `. The model shown as Tuned is ${heldout("tuned").model.split("/").pop()}.` : ".");
+}
+
+// Languages: the memory sources the model trained on, and the frozen held-out split it was scored on.
+function languageLimit() {
+  const t = R.sft, s = R.split, host = document.getElementById("limit-language");
+  if (!t || !t.languages || !s) return;
+  const list = (pairs) => {
+    const parts = pairs.map(([l, n]) => `${n.toLocaleString("en")} in ${l}`);
+    return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts.join("");
+  };
+  const total = t.languages.reduce((n, [, c]) => n + c, 0);
+  host.textContent = `Mostly English. Of the ${total.toLocaleString("en")} memory sources the model trained on, ` +
+    `${list(t.languages)}. Of the ${s.rows} held-out rows, ${list(s.languages)}: too few to score any language ` +
+    "but English. Measured from the training export and the frozen held-out file.";
 }
 
 // A known fault of the frozen gold: notes whose text states a date but whose due is empty.
@@ -2941,6 +3078,7 @@ replayShare();
 lostPart();
 tunedGeneralPart();
 undatedNotes();
+languageLimit();
 methodPart();
 trainTime();
 ablationPart();
@@ -2958,6 +3096,7 @@ ggufPart();
 q4FinalPart();
 locomoPart();
 afterPart();
+realworkPart();
 overlapPart();
 anyMentionPart();
 compareExtras();
@@ -2969,6 +3108,7 @@ nameSheetLimit();
 labelAudits();
 heldoutTables();
 platformsTable();
+partnerTable();
 platformSwitch();
 costsAfter();
 materials();
