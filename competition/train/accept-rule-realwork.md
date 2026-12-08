@@ -74,3 +74,52 @@ Among eligible points, the higher Ask-dev score wins; on a tie, E1. If none is e
 
 ## Dates
 Nothing is picked after **2026-12-09 18:00 CET**. If the pick is not in by then, no test reading happens under this rule.
+
+## Note, 8 Dec 2026 15:42 CET: the dev harness, fixed before the first dev reading
+
+**Harness:** the tree of commit `a5a82b683abf0216318767930a0bd434de20a2a3` on `work`, and nothing else. Every dev reading under this rule (S, W(0.7), E1, E2) runs from `git archive a5a82b683abf0216318767930a0bd434de20a2a3 competition`, not from a live checkout. Each reading's `summary.json` carries the sha256 of every file it ran (`realwork_dev.py shas`); a reading whose map differs from this commit's is not a reading under this rule. The harness does not change after this note.
+
+**Files:** `competition/eval/realwork_dev.py` (the job), `competition/eval/realwork_score.py` (judging and the pick conditions), `competition/eval/tests/test_realwork.py`, the `realwork` lane of `competition/train/hf_jobs.sh`, and `chain_core.serve(context=)`. It imports, unchanged, `gen.ask_loop` and `gen.ask_sim` (realwork-ask's loop driver and tool simulator), `gen.ask_banks.lme_question` for the LongMemEval banks, `gen.sleep_stage1` and `gen.sleep_sources` (realwork-sleep's Stage 1 builders and renderer), and `blend_sweep.read` for the picker.
+
+**Dev sets** (fixed by seed 0 before any reading, `halo-eval/realwork/MANIFEST.md`, sha256 first 12):
+- Ask-dev: `ask-dev.jsonl` 3bed9a601a51 (200 rows: 140 LoCoMo conv-44/47/48/49/50 with 100 answerable and 40 adversarial; 60 LongMemEval_S held-out with both abstention questions; 158 answerable, 42 unanswerable). Banks `ask-dev.banks.jsonl` 2b9253d311b2 (65 banks).
+- Picker-dev: `picker-dev200.jsonl` 3e4404295deb, `picker-synth.jsonl` ba7ac1255fed (the blend lane's).
+- Sleep-dev: `sleep-dev.jsonl` 0210fb1b30a1 (20 chats, 258 gold facts). Stage 1 input `sleep-dev.rendered.jsonl` 8885e56e8a08 (115 chunks). `sleep-dev.people.json` 5318c9ef96b5.
+
+**Serving:** each model's merged bucket folder in bf16 under SGLang 0.5.22 (the Halo SGLang image), context 16,384, random seed 0, no tool-call parser, on one HF H200. One job per reading, one model after another.
+
+**Ask:** Cicada's loop (system prompt 9b755084d4cf, single prompt e92b3067799e) with 6 model calls, 10 tool calls, 3 per step, 6,000 characters per result and 48,000 in all, over the simulator of `cicada_search_conversations` and `cicada_sources` on each question's bank. Temperature 0, seed 0, JSON mode, max_tokens unset, so each reply is capped by what the 16k context leaves. 16 questions at a time. A loop that ends after two unreadable replies is answered by the single prompt, as Cicada does; a loop out of calls with no answer has an empty answer.
+- LoCoMo banks follow Cicada's LoCoMo layout as the dev-200 hits show it: speaker_a is "person", speaker_b "other", source "import", " [shares a photo: <caption>]", "With: <speaker_b>.".
+- "Today" is the last session's date for LoCoMo and `question_date` for LongMemEval_S.
+
+**Picker:** `blend_sweep.read`, as in the blend lane: dev-200 one question at a time at temperature 0 in JSON mode; synthetic dev 16 at once at temperature 0.05, top_p 1.0, seed 0; max_tokens 2048. Served at 16k here (32k in the blend lane).
+
+**Sleep:** Stage 1 prompt b8ee03b7806d, schema adc401ca8c8a and Cicada's owner block 16aaed640771 with the chat's owner, through `gen.sleep_stage1`'s builders: Cicada's chunk spans (12,000 characters, 500 overlap), Cicada's date note with the chat's own date as today. Temperature 0, seed 0, JSON mode, max_tokens unset, 16 chunks at a time.
+- AI chats are rendered by the training renderer (`gen.sleep_sources`).
+- The 10 human chats are all group chats or email, which that renderer leaves out. They go in as their export text with no source note. This differs from training's two-person layout, and is fixed here before any reading.
+
+**Judging:** gpt-5-mini through `gen.llm`'s ledger, under a hard budget; judgments are cached by their full prompt.
+- **Ask:**
+  - On an answerable question, the team's J prompt (Mem0's, as in halo-eval's LoCoMo grader) decides right; a wrong answer is then labelled REFUSAL or ANSWER by a fixed refusal prompt, giving wrong refusal or wrong.
+  - On an unanswerable question, a REFUSAL is right and an ANSWER is invented.
+  - An empty answer is a loss of its own kind.
+  - Score = right + correct refusals, out of 200.
+  - Reply format comes from the loop's own parse, Cicada's: mixed, and unparsed (unreadable), over every loop model call including retries. Single-prompt replies are counted apart.
+  - Calls per question: model calls and tool calls, means.
+- **Picker:** dev-200 right by the J judge (a null answer is wrong); verbatim quotes as Cicada's check_picks; synthetic nulls abstained as `picker.score.summary`. A self-check on the blend lane's stored S reading gives 79 right, 71 nulls, 81.8% and 99.5% verbatim, with no judge call (MEASURED), equal to `dev-run-blend.md`.
+- **Sleep:**
+  - Each chunk's reply is parsed, schema-checked and stripped of quotes not in its chunk.
+  - Fact recall: the judge marks which gold facts the chat's statements state (statements are the entities' key facts and dated history, the relationships and the values).
+  - Precision: per chunk, the judge marks which of the chunk's statements the chunk supports.
+  - Dated: history entries plus values with an ISO date.
+  - Entity-type agreement: of the entities named after the generator's people, the share typed person. Fused names are counted too.
+- **The pick conditions** (rule items 1–5) are computed against S with their thresholds; the paired bootstrap uses 2,000 resamples of the 200 questions with Random(0) and a 95% percentile interval.
+
+**Smoke** (S, first 5 rows of each set; HF job 6b181505126924c4c8502fba, 5 min, ~0.42 USD ESTIMATE; an earlier launch 6b1814656c85904311512278 failed at image pull with ECR Public's 429 and never ran):
+- 0 server errors.
+- Ask: 5 questions, 13 loop replies, 0 mixed, 0 unparsed.
+- Picker: 10 rows.
+- Sleep: 30 chunks, 2 cut at the 16k context, 7 failing the schema.
+- Smoke judging: 0.053 USD. These five-row numbers decide nothing.
+
+**Anchors next:** S (`checkpoints/sft-final-e3-merged`) and W(0.7) (`checkpoints/sft-interp-a070-merged`), each read once, in one job, after this note is stamped.
