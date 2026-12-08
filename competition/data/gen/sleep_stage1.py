@@ -313,11 +313,31 @@ def strip_nulls(out, schema):
     return out, n
 
 
+# Relationship fields the prompt still describes but Cicada's schema (adc401ca8c8a) does not list: Cicada says
+# relationships carry no start or end, so they are taken out of the target before the check (orchestrator, 8 Dec).
+UNLISTED_REL_FIELDS = ("starts", "ends")
+
+
+def strip_rel_times(out, schema):
+    """A copy of `out` without starts/ends on relationships unless the schema lists them, and how many went."""
+    out = copy.deepcopy(out)
+    listed = schema.get("properties", {}).get("relationships", {}).get("items", {}).get("properties", {})
+    n = 0
+    for rel in out.get("relationships") or []:
+        if isinstance(rel, dict):
+            for k in UNLISTED_REL_FIELDS:
+                if k in rel and k not in listed:
+                    del rel[k]
+                    n += 1
+    return out, n
+
+
 def judge(out, chunk, schema):
     """(target with unfound quotes removed, drop reasons, stats, dropped quotes). Kept when the reasons are empty."""
     if not isinstance(out, dict):
         return None, ["not_object"], {}, []
     out, nulls = strip_nulls(out, schema)
+    out, times = strip_rel_times(out, schema)
     errors = validate(out, schema)
     if errors:
         return None, ["schema"], {"schema_errors": errors[:5]}, []
@@ -329,6 +349,7 @@ def judge(out, chunk, schema):
     st = stats(target)
     st["quotes_dropped"] = len(dropped)
     st["nulls_stripped"] = nulls
+    st["rel_times_stripped"] = times
     st["chunk_has_date"] = has_date(chunk)
     if st["chunk_has_date"] and not (st["dated_history"] or st["dated_values"]):
         reasons.append("no_dated_item")

@@ -250,7 +250,7 @@ class Script(unittest.TestCase):
         tools = [t for t, _, _ in trace["results"]]
         self.assertIn("cicada_sources", tools)
 
-    def test_null_searches_three_times_and_opens_one(self):
+    def test_null_searches_at_least_three_times_and_opens_one(self):
         q = toy_question(null=True)
         trace, _ = ask_script.build(q)
         self.assertIsNotNone(trace)
@@ -262,6 +262,72 @@ class Script(unittest.TestCase):
         qs = ask_script.queries(toy_question())
         self.assertEqual(len(qs), len(set(qs)))
         self.assertIn("boat called", qs)
+
+
+KAYAK = "which colour did I paint the old wooden kayak paddle for the boat last summer?"
+
+
+def null_traces(n=48, question=KAYAK):
+    """Script-built null traces for `n` question ids on the toy bank (their shapes and sentences differ by id)."""
+    out = []
+    for i in range(n):
+        q = toy_question(null=True) | {"qid": f"toy-null-{i}", "question": question}
+        trace, _ = ask_script.build(q)
+        if trace is not None:
+            out.append((q, trace))
+    return out
+
+
+def mention_claims(answer):
+    """The quoted words of a "doesn't mention" sentence ([] for other sentences)."""
+    quoted = re.findall(r"\u201c([^\u201d]+)\u201d", answer)
+    return quoted if re.search(r"mention|nothing about|talks about", answer) else []
+
+
+class ScriptRefusals(unittest.TestCase):
+    def test_no_false_doesnt_mention_claim(self):
+        traces = null_traces()
+        claims = 0
+        for _, trace in traces:
+            seen = " ".join(text for _, _, text in trace["results"]).lower()
+            for word in mention_claims(trace["answer"]["answer"]):
+                claims += 1
+                self.assertIsNone(re.search(r"\b" + re.escape(word.lower()), seen), trace["answer"]["answer"])
+        self.assertGreater(claims, 0)  # the toy question has words the bank lacks, so some sentences name them
+
+    def test_a_word_in_the_results_is_never_named_as_absent(self):
+        q = toy_question(null=True) | {"question": KAYAK}
+        for i in range(60):
+            qi = q | {"qid": f"toy-null-{i}"}
+            text = ask_script.refusal_text(
+                qi, ["kayak paddle", "colour"], ["- ep_x · turn 1 · the kayak paddle, colour"]
+            )
+            self.assertFalse({"kayak", "paddle", "colour", "paint"} & set(mention_claims(text)), text)
+        self.assertEqual(ask_script.absent_topic(q, ["she painted it"]), ["colour", "wooden"])
+        self.assertEqual(ask_script.absent_topic(q, ["paint the colour and the wooden kayak, a paddle; summer"]), [])
+
+    def test_searched_sentences_claim_no_absence(self):
+        for t in ask_script.SEARCHED:
+            self.assertIsNone(re.search(r"mention|nothing about|talks about", t), t)
+        self.assertEqual(len(ask_script.REFUSALS), 14)
+
+    def test_search_count_before_a_refusal_varies(self):
+        traces = null_traces()
+        counts = [len(set(ask_teacher.searches(t))) for _, t in traces]
+        self.assertEqual(set(counts), {3, 4, 5, 6})
+        self.assertLess(max(counts.count(k) for k in set(counts)) / len(counts), 0.5)
+        for q, t in traces:
+            self.assertEqual(ask_teacher.faults(t, "correct_refusal"), [])
+            self.assertLessEqual(t["model_calls"], ask_loop.LIMITS.model_calls)
+            self.assertEqual(len(set(ask_teacher.searches(t))), sum(ask_script.null_shape(q, 99)[0]))
+
+    def test_answers_speak_to_the_person(self):
+        q = {"source": "lme", "kind": "temporal-reasoning", "answer": "I started taking ukulele lessons with Rachel."}
+        self.assertEqual(ask_script.answer_text(q), "You started taking ukulele lessons with Rachel.")
+        self.assertEqual(ask_script.answer_text(q | {"answer": "under my bed"}), "under your bed")
+        mine = q | {"kind": "single-session-assistant", "answer": "I suggested 'Heron'."}
+        self.assertEqual(ask_script.answer_text(mine), "I suggested 'Heron'.")
+        self.assertEqual(ask_script.second_person("First, I'm in. Then my turn."), "First, you're in. Then your turn.")
 
 
 class Keep(unittest.TestCase):
@@ -314,6 +380,25 @@ class Keep(unittest.TestCase):
         single = ask_teacher.single_row(rec, q | {"owner": None, "friend": None})
         self.assertTrue(single["messages"][1]["content"].startswith("QUESTION:\nwhat is my boat called?\n\n"))
         self.assertIn(ask_loop.OTHER_HEADER, single["messages"][1]["content"])
+
+
+class Rows(unittest.TestCase):
+    def test_a_trace_with_a_long_row_is_dropped_whole(self):
+        short = {"messages": [{"role": "user", "content": "x"}]}
+        long = {"messages": [{"role": "user", "content": "x" * (ask_teacher.MAX_ROW_CHARS + 1)}]}
+        self.assertFalse(ask_teacher.too_long([short, short]))
+        self.assertTrue(ask_teacher.too_long([short, long]))
+
+    def test_drop_list(self):
+        import tempfile  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "drop.json"
+            p.write_text(json.dumps({"leak_question_ids": ["a", "b_abs"], "false_refusal_trace_ids": ["script-c"]}))
+            self.assertEqual(ask_teacher.drop_list(p), {"a", "b_abs"})
+            p.write_text(json.dumps(["x"]))
+            self.assertEqual(ask_teacher.drop_list(p), {"x"})
+        self.assertEqual(ask_teacher.drop_list(None), set())
 
 
 class Split(unittest.TestCase):

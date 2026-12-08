@@ -295,6 +295,17 @@ class JudgeTests(unittest.TestCase):
         out["entities"][0]["name"] = None  # required: stays, and the schema refuses it
         self.assertEqual(s1.judge(out, CHUNK, SCHEMA)[1], ["schema"])
 
+    def test_relationship_starts_ends_stripped_unless_listed(self):
+        out = good_output()
+        out["relationships"][0].update(starts="2026-03-03", ends="2026-09-01", at="Acme Corp")
+        target, reasons, st, _ = s1.judge(out, CHUNK, SCHEMA)
+        self.assertEqual((reasons, st["rel_times_stripped"]), ([], 2))
+        self.assertNotIn("starts", target["relationships"][0])
+        self.assertEqual(target["relationships"][0]["at"], "Acme Corp")
+        listed = json.loads(json.dumps(SCHEMA))
+        listed["properties"]["relationships"]["items"]["properties"]["starts"] = {"type": "string"}
+        self.assertIn("starts", s1.judge(out, CHUNK, listed)[0]["relationships"][0])
+
     def test_schema_and_fused_reasons(self):
         self.assertEqual(s1.judge({"entities": []}, CHUNK, SCHEMA)[1], ["schema"])
         out = good_output()

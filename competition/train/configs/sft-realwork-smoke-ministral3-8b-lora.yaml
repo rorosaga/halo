@@ -1,0 +1,56 @@
+# Smoke of the real-work SFT: sft-realwork-ministral3-8b-lora.yaml on the pilot rows (data/hc-sft-realwork-pilot),
+# for hf_jobs.sh smoke (10 steps, then the merge and export_check). Only the dataset line differs.
+
+# --- Model ---
+model_name_or_path: /mnt/halo/checkpoints/sft-final-e3-merged
+use_liger_kernel: false
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/hc-sft-realwork-pilot
+conversation_field: prompt              # [system, user, assistant], as the rows carry it
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.05
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+num_train_epochs: 2.0                 # each epoch saved: E1 and E2, the rule's only points
+per_device_train_batch_size: 1        # one row per step, the effective batch comes from accumulation
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 5.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 20
+
+# --- Length. The served context of the rule is 16,384 tokens; sft_realwork_mix.py renders every row with this
+# template and drops rows over 16,384 tokens (counted in mix.json), so Halo's own filter drops nothing. ---
+max_length: 16384
+packing: false
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/sft-realwork
+save_strategy: epoch                  # one checkpoint per epoch: E1, E2
+save_total_limit: 2
+save_only_model: true
+eval_strategy: steps
+eval_steps: 25                        # set from the mix's step count so the run reads the eval loss about 10 times
+log_decoded_samples: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+enable_efficiency_metrics: true      # logs tokens/s and peak allocated memory per step
+dataloader_num_workers: 2
+
+# --- Chat template: ours, as the record was trained (the base's with its default system prompt off). Every row
+# carries its own system turn. The merge puts the base's own files back. ---
+chat_template: /opt/hc/configs/ministral3-train.jinja
+force_chat_template: true
+assistant_message_template: "[/INST]"

@@ -12,11 +12,13 @@ Keep rule (brief realwork-ask-1208, step 6), for teacher traces:
 - any refusal comes after at least 3 different searches and 1 opened conversation.
 A kept answerable trace where an evidence turn first showed in a search made after an earlier search step has
 weight 2. Script-built traces (gen.ask_script) meet the rule by construction and are checked by the same code.
+Rows: a trace with any row over MAX_ROW_CHARS is left out whole, and so is every trace of a question in --drop-qids
+(LongMemEval twins of held-out questions: halo-eval's audit of 8 Dec).
 
   python3 -m gen.ask_teacher plan  --out DIR [--lme-file F --split F --dialog-rows F --dialog-banks F]
   python3 -m gen.ask_teacher teach --out DIR --n 50 [--budget 12 --judge-budget 1.5 --workers 4 --rpm 12]
-  python3 -m gen.ask_teacher script --out DIR [--n N]
-  python3 -m gen.ask_teacher rows  --out DIR [--single-share 0.15]
+  python3 -m gen.ask_teacher script --out DIR [--n N | --rebuild OLD_TRACES]
+  python3 -m gen.ask_teacher rows  --out DIR [--single-share 0.15 --drop-qids F]
 
 DIR holds plan.json (which question goes to which source, fixed by seed 0), teacher_traces.jsonl,
 script_traces.jsonl, ask_teacher_<host>.ledger.jsonl (one per teacher host), judge.ledger.jsonl and judged.jsonl (gpt-5-mini), and
@@ -333,7 +335,11 @@ def script(args):
     plan = json.loads((out / "plan.json").read_text())
     path = out / "script_traces.jsonl"
     done = {r["qid"] for r in read_jsonl(path)}
-    if args.redo_teacher_nulls:  # unanswerable questions the teacher's traces failed: script-built instead
+    if args.rebuild:  # the same questions, in the same order, built again by the current code into a fresh file
+        if path.exists():
+            raise SystemExit(f"{path} exists: move it aside first")
+        todo = list(dict.fromkeys(r["qid"] for r in read_jsonl(args.rebuild)))
+    elif args.redo_teacher_nulls:  # unanswerable questions the teacher's traces failed: script-built instead
         failed = {r["qid"] for r in read_jsonl(out / "teacher_traces.jsonl") if r["null"] and not r.get("keep")}
         todo = [qid for qid in plan["order"] if qid in failed and qid not in done]
     else:
@@ -450,25 +456,48 @@ def _row(rec, task, step, msgs):
     }
 
 
+def too_long(rows):
+    """Whether any row is over MAX_ROW_CHARS: such a trace is dropped whole, so no trace lacks its final answer row."""
+    return any(sum(len(m["content"]) for m in r["messages"]) > MAX_ROW_CHARS for r in rows)
+
+
+def drop_list(path):
+    """Question ids never to make rows from: a JSON list, or an object whose "leak_question_ids" and "extra_question_ids"
+    hold them (halo-eval's audit drop file)."""
+    if not path:
+        return set()
+    doc = json.loads(Path(path).read_text())
+    if isinstance(doc, list):
+        return set(doc)
+    return set(doc.get("leak_question_ids", [])) | set(doc.get("extra_question_ids", []))
+
+
 def rows(args):
     out = Path(args.out)
     questions = load_questions(args)
+    drop = drop_list(args.drop_qids)
     kept = [r for p in ("teacher_traces.jsonl", "script_traces.jsonl") for r in read_jsonl(out / p) if r.get("keep")]
-    written = dropped = 0
+    written = long_traces = dropped_q = traces = 0
     with (out / "ask_rows.jsonl").open("w") as f:
         for rec in kept:
+            if rec["qid"] in drop:
+                dropped_q += 1
+                continue
             rs = loop_rows(rec)
             if _h("single|" + rec["trace_id"]) % 1000 < args.single_share * 1000:
                 single = single_row(rec, questions[rec["qid"]])
                 if single:
                     rs.append(single)
+            if too_long(rs):
+                long_traces += 1
+                continue
+            traces += 1
             for r in rs:
-                if sum(len(m["content"]) for m in r["messages"]) > MAX_ROW_CHARS:
-                    dropped += 1
-                    continue
                 f.write(json.dumps(r, ensure_ascii=False) + "\n")
                 written += 1
-    sys.stdout.write(json.dumps({"traces": len(kept), "rows": written, "dropped_long": dropped}) + "\n")
+    report = {"kept_traces": len(kept), "traces": traces, "rows": written}
+    report |= {"dropped_long_traces": long_traces, "dropped_by_qid": dropped_q}
+    sys.stdout.write(json.dumps(report) + "\n")
 
 
 def main(argv=None):
@@ -489,6 +518,10 @@ def main(argv=None):
     ap.add_argument("--hosts", default="baseten:4", help="host:workers,... e.g. baseten:3,nebius:3")
     ap.add_argument("--nebius-budget", type=float, default=4.5 * 1.21, help="Nebius stop for new calls, VAT included")
     ap.add_argument("--single-share", type=float, default=0.15)
+    ap.add_argument("--rebuild", help="script: build again every question of this traces file, into a new file")
+    ap.add_argument(
+        "--drop-qids", help="rows: JSON file of question ids to leave out (a list, or the audit's drop file)"
+    )
     ap.add_argument("--redo-teacher-nulls", action="store_true", help="script: build the teacher's failed nulls")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")

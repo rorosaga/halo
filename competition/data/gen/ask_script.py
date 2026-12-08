@@ -6,11 +6,12 @@ A ScriptPolicy plays the model's part in gen.ask_loop.run_loop for one question 
   and rarest words), one or two a step, until every evidence turn shows in a search result; then it opens each
   evidence conversation around those turns with cicada_sources; then it answers with the gold answer, citing the
   evidence conversations. If the evidence cannot be reached within the loop's limits, there is no trajectory.
-- Null: at least three different searches and one opened conversation (around the best hit), then a short refusal
-  sentence saying the memory does not hold it.
+- Null: three to six different searches over two to four steps and one opened conversation (around the first hit),
+  then a short refusal sentence. It says only what was searched and that nothing found answers the question, or that
+  no conversation mentions a word of the question when no result in the trace and no turn in the bank holds it.
 
-Which choices a trajectory takes (two searches in one step or not, a search limit, the window opened) is fixed by a
-hash of the question id, so a rebuild gives the same rows.
+Which choices a trajectory takes (two searches in one step or not, a search limit, the number of searches before a
+refusal, the window opened, the refusal sentence) is fixed by a hash of the question id, so a rebuild gives the same rows.
 """
 
 import hashlib
@@ -115,25 +116,53 @@ SYNONYMS = {
     "painting": "paint",
     "paint": "painting",
 }
-# Refusal sentences for script-built nulls: {topic} is the question's two rarest words, quoted; {q1} to {q3} the
-# searches made.
-REFUSALS = (
-    "The memory does not hold this: I searched for {q1} and {q2} and found no mention of it.",
-    "I can't find this in the memory: no conversation I searched mentions {topic}.",
-    "Nothing in the stored conversations answers this; searches for {q1}, {q2} and {q3} turned up nothing relevant.",
-    "The memory does not say: none of the conversations mention {topic}.",
+# Refusal sentences for script-built nulls. SEARCHED ones claim only what was searched and that nothing found answers
+# the question: {q1}, {q2}, {q3} are the first, second and last searches, {qs} all of them, {n} their number. ABSENT ones
+# say no conversation mentions {topic}, and are used only when every topic word is absent from every tool result in the
+# trace and from the whole bank (gen.ask_script.absent_topic).
+SEARCHED = (
+    "The memory does not hold this: I searched for {q1} and {q2} and found nothing that answers it.",
+    "Nothing in the stored conversations answers this; searches for {qs} turned up nothing relevant.",
     "I searched the conversations several ways ({q1}, {q2}) and none of them records this.",
-    "There is no record of this in the memory: nothing about {topic} comes up in the conversations.",
-    "The stored conversations don't mention {topic}, so the memory can't answer this.",
     "I couldn't find this: searching for {q1} and {q3} found no conversation that says it.",
-    "No conversation in the memory mentions {topic}; I can't answer this from what is stored.",
-    "The memory holds nothing on this. I looked for {q1}, {q2} and {q3} and read the closest conversation, and none of "
-    "it answers the question.",
+    "The memory holds nothing on this. I looked for {qs} and read the closest conversation, and none of it answers the "
+    "question.",
     "This isn't in the memory: the searches for {q2} and {q3} came back without anything that answers it.",
-    "I don't have this in the memory; no stored conversation talks about {topic}.",
-    "Nothing stored answers this. The conversations I found don't mention {topic}.",
-    "The memory does not record this; I found no mention of {topic} in any conversation.",
+    "I ran {n} searches ({qs}) and opened the closest conversation; none of it answers this, so the memory doesn't hold "
+    "it.",
+    "The memory doesn't have the answer. I searched for {q1}, {q2} and more, and nothing I found says this.",
+    "I can't answer this from the memory: {n} searches, {q1} and {q3} among them, found nothing that answers it.",
 )
+ABSENT = (
+    "I can't find this in the memory: no conversation I searched mentions {topic}.",
+    "The stored conversations don't mention {topic}, so the memory can't answer this.",
+    "No conversation in the memory mentions {topic}; I can't answer this from what is stored.",
+    "The memory does not record this; I found no mention of {topic} in any conversation.",
+    "Nothing stored answers this. The conversations I found don't mention {topic}.",
+)
+REFUSALS = SEARCHED + ABSENT
+# Words too plain to name as what the memory lacks ("no conversation mentions “go”").
+GENERIC = frozenset(
+    "about after again ago also any back before being called change could day days each else even ever every "
+    "first from going good got have instead just keep know last later like long made make many more most much need "
+    "never next number often once only other over part place plan put really right same save should since some "
+    "something start started still such sure take than that their them then there these thing things think this time "
+    "times today total trip used want week weeks well went were what when where which while with would year years "
+    "yesterday".split()
+)
+NUMBERS = {2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine", 10: "ten"}
+# First person to second, for LongMemEval golds written in the person's voice ("I started ...", "my sister").
+SECOND_PERSON = {
+    "i": "you",
+    "me": "you",
+    "my": "your",
+    "mine": "yours",
+    "myself": "yourself",
+    "i'm": "you're",
+    "i've": "you've",
+    "i'd": "you'd",
+    "i'll": "you'll",
+}
 
 
 def _h(text):
@@ -176,26 +205,94 @@ def queries(q):
 
 
 def answer_text(q):
-    """The gold answer as a reply: LongMemEval's grader notes ("... is also acceptable") are dropped."""
+    """The gold answer as a reply: LongMemEval's grader notes ("... is also acceptable") are dropped, and a gold in the
+    person's own voice is said to them ("I started ..." becomes "You started ..."), except where the question is about
+    what the assistant itself said."""
     text = q["answer"].strip()
     parts = re.split(r"(?<=[.!?])\s+", text)
     kept = [p for p in parts if "acceptable" not in p.lower()]
-    return " ".join(kept).strip() or text
+    text = " ".join(kept).strip() or text
+    if q["source"] == "lme" and q.get("kind") != "single-session-assistant":
+        text = second_person(text)
+    return text
 
 
-def refusal_text(q, searched=()):
-    """A short sentence saying the memory does not hold the answer, chosen by the question id from REFUSALS and filled
-    with what was searched; LongMemEval's own abstention answers ("You did not mention ...") are kept as they are."""
+def second_person(text):
+    """`text` with first-person words (I, me, my, mine, myself, I'm ...) turned to the second person; a sentence's
+    first word is capitalised."""
+
+    def swap(m):
+        w = m.group(0)
+        out = SECOND_PERSON[w.lower().replace("\u2019", "'")]
+        start = m.start() == 0 or re.search(r"[.!?]\s+$", text[: m.start()])
+        return out[0].upper() + out[1:] if start else out
+
+    return re.sub(r"\b(?:I['\u2019](?:m|ve|d|ll)|I|me|my|mine|myself)\b", swap, text, flags=re.I)
+
+
+def _stem_seen(word, texts):
+    """Whether a word starting like `word` (its first len-2 letters, at least 4) is in any of `texts`: "garden" is seen
+    in "gardening", "planted" in "plants"."""
+    stem = word[: max(4, len(word) - 2)]
+    pat = re.compile(r"\b" + re.escape(stem), re.I)
+    return any(pat.search(t) for t in texts)
+
+
+def absent_topic(q, result_texts):
+    """Up to two of the question's own words that no tool result in the trace and no turn in the bank contains (by
+    _stem_seen), longest first, as they stand in the question; [] when there are none. Names count; plain words
+    (GENERIC), numbers and words under 4 letters do not."""
+    bank_texts = [t.text for e in q["bank"].episodes for t in e.turns]
+    out = []
+    for w in dict.fromkeys(content_words(q["question"])):
+        if len(w) < 4 or not w.isalpha() or w in GENERIC:
+            continue
+        if _stem_seen(w, result_texts) or _stem_seen(w, bank_texts):
+            continue
+        out.append(w)
+    keep = set(sorted(out, key=lambda w: -len(w))[:2])
+    return [w for w in out if w in keep]
+
+
+def _quoted_list(qs):
+    return qs[0] if len(qs) == 1 else ", ".join(qs[:-1]) + " and " + qs[-1]
+
+
+def refusal_text(q, searched=(), result_texts=()):
+    """A short sentence saying the memory does not hold the answer, chosen by the question id and filled with what was
+    searched. An ABSENT sentence ("no conversation mentions “kayak”") only when absent_topic finds words that neither
+    the trace's results (`result_texts`) nor the bank hold; otherwise a SEARCHED one. LongMemEval's own abstention
+    answers ("You did not mention ...") are kept as they are."""
     if q["source"] == "lme" and q.get("gold_text", "").startswith("You did not mention"):
         return q["gold_text"].strip()
-    content = content_words(q["question"])
-    names = {n.lower() for n in q.get("names", [])}
-    idf = q["bank"]._bm25.idf
-    rare = sorted(dict.fromkeys(w for w in content if w not in names), key=lambda w: -idf.get(w, 0.0))[:2]
-    topic = " or ".join(f"\u201c{w}\u201d" for w in rare) or "it"
-    qs = [f"\u201c{x}\u201d" for x in dict.fromkeys(searched)] or [f"\u201c{topic}\u201d"]
+    topic_words = absent_topic(q, list(result_texts))
+    qs = [f"\u201c{x}\u201d" for x in dict.fromkeys(searched)] or ["\u201cthe question\u2019s words\u201d"]
     qs += [qs[-1]] * (3 - len(qs))
-    return REFUSALS[_h("refusal|" + q["qid"]) % len(REFUSALS)].format(topic=topic, q1=qs[0], q2=qs[1], q3=qs[2])
+    h = _h("refusal|" + q["qid"])
+    pool = REFUSALS if topic_words else SEARCHED
+    template = pool[h % len(pool)]
+    topic = " or ".join(f"\u201c{w}\u201d" for w in topic_words)
+    n = len(dict.fromkeys(searched))
+    return template.format(
+        topic=topic, q1=qs[0], q2=qs[1], q3=qs[-1], qs=_quoted_list(qs[:n] or qs[:1]), n=NUMBERS.get(n, str(n))
+    )
+
+
+def null_shape(q, n_queries):
+    """How a null trace searches, fixed by a hash of the question id: (sizes, open_at). sizes[k] is the number of
+    searches in tool step k, 3 to 6 in all (at most `n_queries`), one or two a step over 2 to 4 steps; the closest
+    conversation is opened in step `open_at` (1 to len(sizes); len(sizes) is a step of its own after the searches).
+    sizes is [] when fewer than 3 distinct queries can be made."""
+    h = _h("null|" + q["qid"])
+    n = min(3 + h % 4, n_queries)
+    if n < 3:  # too few distinct searches for a refusal: no trajectory
+        return [], 1
+    lo, hi = max(2, -(-n // 2)), min(n, 4)
+    k = lo + (h >> 8) % (hi - lo + 1)
+    sizes = [1] * k
+    for i in sorted(range(k), key=lambda i: _h(f"null-step|{q['qid']}|{i}"))[: n - k]:
+        sizes[i] = 2
+    return sizes, 1 + (h >> 16) % k
 
 
 class ScriptPolicy:
@@ -214,7 +311,7 @@ class ScriptPolicy:
         h = _h("shape|" + q["qid"])
         self.pair_first = h % 3 == 0  # two searches in the first step
         self.limit = (None, None, 10, 15)[(h >> 4) % 4]
-        self.need = 3 if q["null"] else 1
+        self.sizes, self.open_at = null_shape(q, len(self.queries)) if q["null"] else ([], 0)
 
     # the loop cuts long results; the policy sees what the loop's next user message will show
     def tools(self, tool, args):
@@ -301,45 +398,39 @@ class ScriptPolicy:
         return self._reply(calls=calls)
 
     def _null_step(self, last_call):
-        searches = sum(1 for t, _, _ in self.results if t == "cicada_search_conversations")
-        if searches >= 3 and self.opened:
+        """Search as null_shape says, open the closest conversation around the first hit, then refuse."""
+        searches = [a["query"] for t, a, _ in self.results if t == "cicada_search_conversations"]
+        if self.opened and len(searches) >= sum(self.sizes):
             return self._reply(
                 answer={
-                    "answer": refusal_text(
-                        self.q, [a["query"] for t, a, _ in self.results if t == "cicada_search_conversations"]
-                    ),
+                    "answer": refusal_text(self.q, searches, [text for _, _, text in self.results]),
                     "confidence": round(0.2 + (_h("conf|" + self.q["qid"]) % 21) / 100, 2),
                     "used_entities": [],
                     "used_conversations": [],
                     "gaps": [f"No conversation answers: {self.q['question']}"],
                 }
             )
-        if last_call:
+        if last_call or sum(self.sizes) < 3:
             self.ok = False
             return self._reply(answer={"answer": "", "confidence": 0.0})
-        if searches >= 2 and not self.opened:
+        step = self.steps
+        calls = self._search(self.sizes[step]) if step < len(self.sizes) else []
+        if not self.opened and step >= self.open_at:
             top = self._top_hit()
-            if top is None:
-                if searches >= 3:
-                    self.ok = False
-                    return self._reply(answer={"answer": "", "confidence": 0.0})
-                return self._reply(calls=self._search(1))
-            self.opened = True
-            eid, turn = top
-            n = len(self.q["bank"].episode(eid).turns)
-            calls = [
-                {
-                    "tool": "cicada_sources",
-                    "args": {"entity_id": eid, "from_turn": max(1, turn - 2), "to_turn": min(n, turn + 2)},
-                }
-            ]
-            if searches < 3:
-                calls = self._search(1) + calls
-            return self._reply(calls=calls)
-        if self.searched >= len(self.queries):
+            if top is not None:
+                self.opened = True
+                eid, turn = top
+                n = len(self.q["bank"].episode(eid).turns)
+                calls.append(
+                    {
+                        "tool": "cicada_sources",
+                        "args": {"entity_id": eid, "from_turn": max(1, turn - 2), "to_turn": min(n, turn + 2)},
+                    }
+                )
+        if not calls:
             self.ok = False
             return self._reply(answer={"answer": "", "confidence": 0.0})
-        return self._reply(calls=self._search(2 if self.steps == 0 and self.pair_first else 1))
+        return self._reply(calls=calls)
 
     def _top_hit(self):
         for t, _, text in self.results:
