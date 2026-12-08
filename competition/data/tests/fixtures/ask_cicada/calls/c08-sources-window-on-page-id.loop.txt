@@ -1,0 +1,3 @@
+<result n="1" tool="cicada_sources" args="{\"entity_id\": \"bob-example\", \"from_turn\": 1}">
+Invalid arguments: `from_turn` and `to_turn` read a conversation's turns: pass an episode id (ep_<date>_<n>) as `entity_id`.
+</result>

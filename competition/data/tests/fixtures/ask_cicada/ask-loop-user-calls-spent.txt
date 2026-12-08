@@ -1,0 +1,65 @@
+Today is 2026-12-08 (Tuesday).
+
+Message: When is my cello lesson with Bob Example?
+
+<result n="1" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"cello lesson\"}">
+1 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+<result n="2" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"cello lesson\"}">
+1 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+<result n="3" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"cello lesson\"}">
+1 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+<result n="4" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"cello lesson\"}">
+1 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+<result n="5" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"cello lesson\"}">
+1 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+<result n="6" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"cello lesson\"}">
+1 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+<result n="7" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"cello lesson\"}">
+1 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+<result n="8" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"cello lesson\"}">
+1 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+<result n="9" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"cello lesson\"}">
+1 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+<result n="10" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"cello lesson\"}">
+1 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+No more tool calls: the limit of 10 calls is spent. Answer now from what the results above hold, as the answer object (reply 2).

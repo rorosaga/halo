@@ -1,0 +1,12 @@
+Today is 2026-12-08 (Tuesday).
+
+Message: When is my cello lesson with Bob Example?
+
+<result n="1" tool="cicada_search_conversations" args="{\"limit\": 2, \"query\": \"cello lesson\"}">
+2 turn(s), best first.
+- ep_2026-11-02_001 · turn 1 · 2026-11-02 · import · person: Bob Example moved my cello lesson to Thursday evenings.
+- ep_2026-10-05_001 · turn 1 · 2026-10-05 · import · person: I started cello lessons with Bob Example. He teaches at the Riverside studio.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+No more tool calls: the time for this answer is up. Answer now from what the results above hold, as the answer object (reply 2).

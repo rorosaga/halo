@@ -30,6 +30,11 @@
 #       stage 1 of the RL blend (competition/eval/blend_sweep.py): each model of PLAN built in the job from S and the
 #       RL adapters, served and read on the picker dev sets as the Modal dev reads did, into bucket eval/blend/NAME;
 #       PLAN's inputs are local files, uploaded with the job (their sha256 printed first)
+#   CICADA_SHARE=DIR bash competition/train/hf_jobs.sh realwork PLAN NAME MINUTES [--dry-run]
+#       the real-work dev reading (competition/eval/realwork_dev.py, accept-rule-realwork.md): each model of PLAN, a
+#       merged folder in the bucket, served at 16k and read on Ask-dev (realwork-ask's loop and simulator), the picker
+#       dev sets and Sleep-dev, into bucket eval/realwork/NAME; PLAN's inputs are local files and DIR Cicada's shared
+#       prompt folder, uploaded with the job (sha256 printed first; the job checks the prompts' against the rule)
 #   bash competition/train/hf_jobs.sh gguf MERGED NAME CASES MINUTES [--dry-run]
 #       gguf_build.py on one CPU job (cpu-upgrade; JOB_FLAVOR overrides): llama.cpp at gguf_build.LLAMA_COMMIT, built in
 #       the job, converts the merged folder MERGED in the bucket to bf16 (kept in the job only) and Q4_K_M, into bucket
@@ -110,7 +115,7 @@ launch() {
 # The eval folder and the extraction prompt it loads, where modal_eval.py's images put them.
 EVAL_MOUNTS=(-v ./competition/eval:/opt/hc/competition/eval -v ./competition/data/gen:/opt/hc/competition/data/gen)
 
-case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, gguf, fetch or logs} in
+case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, realwork, gguf, fetch or logs} in
   setup)
     "${hf[@]}" buckets create halo-runs --private --exist-ok
     ;;
@@ -233,6 +238,38 @@ PY
       "$SGLANG_IMAGE" \
       bash -c "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; df -h /tmp | tail -1; \
         python3 /opt/hc/competition/eval/blend_sweep.py run /opt/hc/blend/plan.json /mnt/halo/eval/blend/$name"
+    ;;
+  realwork)
+    plan=${2:?PLAN file} name=${3:?NAME} minutes=${4:?MINUTES} dry=${5:-}
+    share=${CICADA_SHARE:?set CICADA_SHARE to the folder of the shared Cicada prompt files}
+    [[ $name =~ ^[a-z0-9][a-z0-9-]{0,36}$ ]] || { echo "NAME: lowercase letters, digits and dashes, 37 at most" >&2; exit 1; }
+    reads=$(python3 competition/eval/realwork_dev.py check "$plan") # exits on a plan the job would refuse
+    for p in $reads; do
+      bucket_has "$p/DONE" || { echo "no DONE in the bucket for $p" >&2; exit 1; }
+    done
+    ! bucket_has "eval/realwork/$name" || { echo "eval/realwork/$name exists: one reading per run" >&2; exit 1; }
+    need_storage "$GB_SMALL" 1
+    stage=$(mktemp -d)
+    mkdir -p "$stage/share/format-check"
+    python3 - "$plan" "$stage" "$share" <<'PY'
+import hashlib, json, shutil, sys
+plan, stage, share = json.load(open(sys.argv[1])), sys.argv[2], sys.argv[3]
+for reading, path in plan["inputs"].items():
+    shutil.copy(path, f"{stage}/{reading}.jsonl")
+    print(reading, hashlib.sha256(open(path, "rb").read()).hexdigest()[:12], path)
+    plan["inputs"][reading] = f"/opt/hc/realwork/{reading}.jsonl"
+for f in ("ask-loop-system-prompt.txt", "ask-loop-tool-schemas.json", "ask-single-prompt-system.txt",
+          "stage1-extraction-system-prompt.txt", "stage1-extraction-schema.json",
+          "format-check/stage1-system-owner-block.txt"):
+    shutil.copy(f"{share}/{f}", f"{stage}/share/{f}")
+    print("share", hashlib.sha256(open(f"{share}/{f}", "rb").read()).hexdigest()[:12], f)
+plan["share"] = "/opt/hc/realwork/share"
+json.dump(plan, open(f"{stage}/plan.json", "w"), indent=1)
+PY
+    job hc-realwork "${minutes}m" "$dry" --secrets HF_TOKEN "${EVAL_MOUNTS[@]}" -v "$stage:/opt/hc/realwork" \
+      "$SGLANG_IMAGE" \
+      bash -c "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; \
+        python3 /opt/hc/competition/eval/realwork_dev.py run /opt/hc/realwork/plan.json /mnt/halo/eval/realwork/$name"
     ;;
   gguf)
     merged=${2:?MERGED folder in the bucket} name=${3:?NAME} cases=${4:?CASES file} minutes=${5:?MINUTES} dry=${6:-}

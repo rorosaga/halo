@@ -1,0 +1,17 @@
+{
+  "note": "made-up bank; system = ask-loop-system-prompt.txt, sent with every step",
+  "steps": [
+    {
+      "user": "Today is 2026-12-07 (Monday).\n\nMessage: what is my boat called?\n",
+      "reply": "{\"calls\": [{\"tool\": \"cicada_search_conversations\", \"args\": {\"query\": \"sailboat name\"}}]}"
+    },
+    {
+      "user": "Today is 2026-12-07 (Monday).\n\nMessage: what is my boat called?\n\n<result n=\"1\" tool=\"cicada_search_conversations\" args=\"{\\\"query\\\": \\\"sailboat name\\\"}\">\n3 turn(s), best first.\n- ep_2026-11-02_001 \u00b7 turn 1 \u00b7 2026-11-02 \u00b7 claude_code \u00b7 person: what should we name the boat\n- ep_2026-11-02_001 \u00b7 turn 2 \u00b7 2026-11-02 \u00b7 claude_code \u00b7 agent: some ideas for the boat name: Heron, Kestrel\n- ep_2026-11-02_001 \u00b7 turn 3 \u00b7 2026-11-02 \u00b7 claude_code \u00b7 person: I decided the sailboat is called Kestrel, final answer\n_Read around a hit: `cicada_sources(entity_id=\"<id>\", from_turn=<turn - 2>, to_turn=<turn + 2>)`._\n</result>\n",
+      "reply": "{\"calls\": [{\"tool\": \"cicada_sources\", \"args\": {\"entity_id\": \"ep_2026-11-02_001\", \"from_turn\": 2, \"to_turn\": 3}}]}"
+    },
+    {
+      "user": "Today is 2026-12-07 (Monday).\n\nMessage: what is my boat called?\n\n<result n=\"1\" tool=\"cicada_search_conversations\" args=\"{\\\"query\\\": \\\"sailboat name\\\"}\">\n3 turn(s), best first.\n- ep_2026-11-02_001 \u00b7 turn 1 \u00b7 2026-11-02 \u00b7 claude_code \u00b7 person: what should we name the boat\n- ep_2026-11-02_001 \u00b7 turn 2 \u00b7 2026-11-02 \u00b7 claude_code \u00b7 agent: some ideas for the boat name: Heron, Kestrel\n- ep_2026-11-02_001 \u00b7 turn 3 \u00b7 2026-11-02 \u00b7 claude_code \u00b7 person: I decided the sailboat is called Kestrel, final answer\n_Read around a hit: `cicada_sources(entity_id=\"<id>\", from_turn=<turn - 2>, to_turn=<turn + 2>)`._\n</result>\n\n<result n=\"2\" tool=\"cicada_sources\" args=\"{\\\"entity_id\\\": \\\"ep_2026-11-02_001\\\", \\\"from_turn\\\": 2, \\\"to_turn\\\": 3}\">\n**Conversation `ep_2026-11-02_001`** \u00b7 2026-11-02 \u00b7 Naming the boat\nWith: nobody else is named on this record (the person's own capture).\nTurns 2\u20133 of 3.\n\n[2] agent \u00b7 2026-11-02: some ideas for the boat name: Heron, Kestrel\n[3] person \u00b7 2026-11-02: I decided the sailboat is called Kestrel, final answer\n</result>\n",
+      "reply": "{\"answer\": \"Kestrel\", \"confidence\": 0.9, \"used_entities\": [], \"used_conversations\": [\"ep_2026-11-02_001\"], \"gaps\": []}"
+    }
+  ]
+}

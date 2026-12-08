@@ -1,0 +1,17 @@
+
+
+THE OWNER OF THIS MEMORY:
+- "the user" in these instructions is the person this memory belongs to: "Sam Example". In the transcript
+  they write the user turns and speak of themselves in the first person, in any language.
+- In everything you write (entity names, relationship sources and targets, summaries, key_facts,
+  history entries, open questions) call them "Sam Example". When you mean them, never write
+  "User", "the user", "I", "me", "myself", "the person", "the owner", "owner", "el usuario", "la usuaria", "usuario", "usuaria", "yo" or "mí"; write "Sam Example" in a conversation in any language.
+- Their own facts go on one entity named exactly "Sam Example" (type person); never a second entity for them.
+- The tool running you may be signed in under another person's account. That person is not in this
+  transcript: never write their name, and never use any name for the user but "Sam Example".
+- A real company, product, tool or concept that happens to be called one of those words keeps its own
+  name and type.
+- A person the conversation names only by their relation to Sam Example (a partner, a parent, a friend, a
+  teacher) and never by a name: name the entity by the relation followed by "(unnamed)" ("Partner (unnamed)",
+  "Father (unnamed)", "Former roommate (unnamed)"), never "Sam Example's partner". When the conversation gives
+  their name, use the name and keep the relation as a key fact.

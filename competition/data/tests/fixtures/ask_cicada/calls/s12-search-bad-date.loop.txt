@@ -1,0 +1,3 @@
+<result n="1" tool="cicada_search_conversations" args="{\"query\": \"model kit\", \"since\": \"2023/05/27\"}">
+Invalid arguments: `since` must be a date (YYYY-MM-DD).
+</result>

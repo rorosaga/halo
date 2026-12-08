@@ -196,11 +196,23 @@ def is_offline(e):
     return isinstance(e, (OSError, http.client.HTTPException)) and not isinstance(e, urllib.error.HTTPError)
 
 
-def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purpose="", retries=4, timeout=300):
+def chat(
+    ledger,
+    provider,
+    model,
+    messages,
+    *,
+    max_tokens,
+    temperature=0.9,
+    purpose="",
+    retries=4,
+    timeout=300,
+    response_format=None,
+):
     """One chat completion; returns the message text. Waits out a dead connection on the same host for up to
     OFFLINE_PATIENCE seconds of awake time, retries transient HTTP errors with backoff, sends a call its host refuses
     with an OVERFLOW_CODES status to the OVERFLOW host, and raises TruncatedError at once. Only an answered call is
-    written to the ledger."""
+    written to the ledger. `response_format` (e.g. {"type": "json_object"}) is sent as given."""
     if model in REASONING_HEADROOM:
         max_tokens += REASONING_HEADROOM[model]
     attempt = 0
@@ -217,6 +229,8 @@ def chat(ledger, provider, model, messages, *, max_tokens, temperature=0.9, purp
             "temperature": temperature,
             **EXTRA.get(model, {}),
         }
+        if response_format:
+            body["response_format"] = response_format
         if model in COMPLETION_TOKENS_ONLY:
             body["max_completion_tokens"] = body.pop("max_tokens")
             del body["temperature"]

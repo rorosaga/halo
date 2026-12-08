@@ -1,0 +1,26 @@
+QUESTION:
+When is my cello lesson with Bob Example?
+
+CURRENT LOCAL DAY: 2026-12-08
+RETRIEVED MEMORY CONTEXT (2 entities):
+
+### entity_id: sam-example
+name: Sam Example
+type: person
+this is the page of the person this memory belongs to
+summary: Sam Example: this bank's owner.
+claim: {"id": "clm_sam-example_takes-lessons-from_803365df", "current": true, "validity": "current", "valid_from": "2026-10-05", "valid_to": null, "observer": "sam-example", "context": "general", "source_trust": "user_stated", "text": "sam-example takes-lessons-from bob-example"}
+
+### entity_id: bob-example
+name: bob-example
+type: concept
+summary: Bob-example teaches at riverside-studio.
+claim: {"id": "clm_bob-example_gives-cello-lesson-on_2eb01dea", "current": true, "validity": "current", "valid_from": "2026-11-02", "valid_to": null, "observer": "agent", "context": "general", "source_trust": "agent_extracted", "text": "bob-example gives-cello-lesson-on thursday-evenings"}
+claim: {"id": "clm_bob-example_teaches-at_a0c7c33b", "current": true, "validity": "current", "valid_from": "2026-10-05", "valid_to": null, "observer": "agent", "context": "general", "source_trust": "agent_extracted", "text": "bob-example teaches-at riverside-studio"}
+
+WHAT WAS SAID (word for word, from the conversations the claims and lines above cite; oldest first):
+- 2026-10-05, not yet read by Sleep, Sam Example (the person this memory belongs to): "I started cello lessons with Bob Example. He teaches at the Riverside studio."
+- 2026-11-02, not yet read by Sleep, Sam Example (the person this memory belongs to): "Bob Example moved my cello lesson to Thursday evenings."
+
+OTHER CONVERSATIONS (word for word, found by searching every conversation for the question's words; no page above cites these lines, so they may be about something else; each names its conversation's id; oldest first, so the last line on a subject is the latest said):
+- 2026-11-20 [ep_2026-11-20_001], not yet read by Sleep, Sam Example (the person this memory belongs to): "The strap on my cello case broke on the way to the lesson."

@@ -1,0 +1,8 @@
+[Cicada's date note, not part of the conversation and nobody's words: this conversation is dated 2026-12-01; today is 2026-12-08, so it took place 7 days before today.]
+
+user: I moved the alpha-project kickoff to Friday. Bob Example is joining as the reviewer.
+assistant: Noted. Do you want a checklist for Friday?
+
+- agenda
+- who takes notes
+user: Yes. Also I started using TypeScript for the dashboard.

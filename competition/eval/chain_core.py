@@ -164,10 +164,11 @@ def run_general_argv(out: str, limit: int = 0) -> list[str]:
     return argv
 
 
-def serve_argv(model: str, key: str, tool_parser: bool = True) -> list[str]:
+def serve_argv(model: str, key: str, tool_parser: bool = True, context: int = 32768) -> list[str]:
     """SGLang's flags; ``key`` "" serves without SGLang's own key (on HF the jobs proxy asks for an HF token instead,
     and SGLang prints its key into server.log, where an HF token must never go). ``tool_parser`` False drops Ministral's
-    tool-call parser, as the picker dev reads did (blend_sweep.py)."""
+    tool-call parser, as the picker dev reads did (blend_sweep.py). ``context`` is the context length (the real-work
+    dev reads serve at 16,384, as Cicada's trial plans for)."""
     return [
         "python3",
         "-m",
@@ -181,7 +182,7 @@ def serve_argv(model: str, key: str, tool_parser: bool = True) -> list[str]:
         "--port",
         str(GENERAL_PORT),
         "--context-length",
-        "32768",
+        str(context),
         "--dtype",
         "bfloat16",
         "--random-seed",
@@ -191,9 +192,9 @@ def serve_argv(model: str, key: str, tool_parser: bool = True) -> list[str]:
     ]
 
 
-def serve(model: str, key: str, log, tool_parser: bool = True) -> subprocess.Popen:
+def serve(model: str, key: str, log, tool_parser: bool = True, context: int = 32768) -> subprocess.Popen:
     """SGLang on ``model`` with Ministral's tool-call parser and an API key; returns once it answers."""
-    server = subprocess.Popen(serve_argv(model, key, tool_parser), stdout=log, stderr=subprocess.STDOUT)
+    server = subprocess.Popen(serve_argv(model, key, tool_parser, context), stdout=log, stderr=subprocess.STDOUT)
     request = urllib.request.Request(
         f"http://{LOOPBACK}:{GENERAL_PORT}/v1/models", headers={"Authorization": f"Bearer {key}"}
     )

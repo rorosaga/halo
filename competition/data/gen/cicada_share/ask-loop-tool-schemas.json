@@ -1,0 +1,89 @@
+{
+  "cicada_search_conversations": {
+    "type": "object",
+    "required": [
+      "query"
+    ],
+    "properties": {
+      "query": {
+        "type": "string"
+      },
+      "since": {
+        "type": "string",
+        "description": "YYYY-MM-DD"
+      },
+      "until": {
+        "type": "string",
+        "description": "YYYY-MM-DD"
+      },
+      "speaker": {
+        "type": "string",
+        "enum": [
+          "person",
+          "agent",
+          "other"
+        ]
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50
+      }
+    }
+  },
+  "cicada_sources": {
+    "type": "object",
+    "required": [
+      "entity_id"
+    ],
+    "properties": {
+      "entity_id": {
+        "type": "string"
+      },
+      "from_turn": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "to_turn": {
+        "type": "integer",
+        "minimum": 1
+      }
+    }
+  },
+  "cicada_recall": {
+    "type": "object",
+    "required": [
+      "query"
+    ],
+    "properties": {
+      "query": {
+        "type": "string"
+      }
+    }
+  },
+  "cicada_recall_detail": {
+    "type": "object",
+    "required": [
+      "entity_id"
+    ],
+    "properties": {
+      "entity_id": {
+        "type": "string"
+      },
+      "start": {
+        "type": "integer"
+      }
+    }
+  },
+  "cicada_ask": {
+    "type": "object",
+    "required": [
+      "query"
+    ],
+    "properties": {
+      "query": {
+        "type": "string"
+      }
+    }
+  }
+}

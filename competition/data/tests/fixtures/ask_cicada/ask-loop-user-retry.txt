@@ -1,0 +1,12 @@
+Today is 2026-12-08 (Tuesday).
+
+Message: When is my cello lesson with Bob Example?
+
+<result n="1" tool="cicada_search_conversations" args="{\"limit\": 1, \"query\": \"caf\u00e9 waltz\"}">
+1 turn(s), best first.
+- ep_2026-11-25_001 · turn 1 · 2026-11-25 · import · person: Practice log entry 1: I played the scale in D major slowly with the metronome and counted bar 1 out loud, because my bow arm rushes at the café-style waltz.
+_Read around a hit: `cicada_sources(entity_id="<id>", from_turn=<turn - 2>, to_turn=<turn + 2>)`._
+</result>
+
+
+Your last reply was not one JSON object of the two kinds. Reply again with one JSON object only.
