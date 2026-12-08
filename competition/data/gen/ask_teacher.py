@@ -333,7 +333,11 @@ def script(args):
     plan = json.loads((out / "plan.json").read_text())
     path = out / "script_traces.jsonl"
     done = {r["qid"] for r in read_jsonl(path)}
-    todo = pick(plan, questions, "script", args.n, done, args.null_share, args.lme_share)
+    if args.redo_teacher_nulls:  # unanswerable questions the teacher's traces failed: script-built instead
+        failed = {r["qid"] for r in read_jsonl(out / "teacher_traces.jsonl") if r["null"] and not r.get("keep")}
+        todo = [qid for qid in plan["order"] if qid in failed and qid not in done]
+    else:
+        todo = pick(plan, questions, "script", args.n, done, args.null_share, args.lme_share)
     with path.open("a") as f:
         for qid in todo:
             q = questions[qid]
@@ -485,6 +489,7 @@ def main(argv=None):
     ap.add_argument("--hosts", default="baseten:4", help="host:workers,... e.g. baseten:3,nebius:3")
     ap.add_argument("--nebius-budget", type=float, default=4.5 * 1.21, help="Nebius stop for new calls, VAT included")
     ap.add_argument("--single-share", type=float, default=0.15)
+    ap.add_argument("--redo-teacher-nulls", action="store_true", help="script: build the teacher's failed nulls")
     args = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     if args.cmd == "plan":

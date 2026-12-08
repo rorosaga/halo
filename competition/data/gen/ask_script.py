@@ -115,11 +115,24 @@ SYNONYMS = {
     "painting": "paint",
     "paint": "painting",
 }
+# Refusal sentences for script-built nulls: {topic} is the question's two rarest words, quoted; {q1} to {q3} the
+# searches made.
 REFUSALS = (
-    "The memory does not hold this: I searched the stored conversations several ways and found no mention of it.",
-    "I can't find this in the memory: none of the conversations I searched say it.",
-    "Nothing in the stored conversations answers this; the searches and the conversation I opened do not mention it.",
-    "The memory does not say: no conversation I found mentions it.",
+    "The memory does not hold this: I searched for {q1} and {q2} and found no mention of it.",
+    "I can't find this in the memory: no conversation I searched mentions {topic}.",
+    "Nothing in the stored conversations answers this; searches for {q1}, {q2} and {q3} turned up nothing relevant.",
+    "The memory does not say: none of the conversations mention {topic}.",
+    "I searched the conversations several ways ({q1}, {q2}) and none of them records this.",
+    "There is no record of this in the memory: nothing about {topic} comes up in the conversations.",
+    "The stored conversations don't mention {topic}, so the memory can't answer this.",
+    "I couldn't find this: searching for {q1} and {q3} found no conversation that says it.",
+    "No conversation in the memory mentions {topic}; I can't answer this from what is stored.",
+    "The memory holds nothing on this. I looked for {q1}, {q2} and {q3} and read the closest conversation, and none of "
+    "it answers the question.",
+    "This isn't in the memory: the searches for {q2} and {q3} came back without anything that answers it.",
+    "I don't have this in the memory; no stored conversation talks about {topic}.",
+    "Nothing stored answers this. The conversations I found don't mention {topic}.",
+    "The memory does not record this; I found no mention of {topic} in any conversation.",
 )
 
 
@@ -128,7 +141,7 @@ def _h(text):
 
 
 def content_words(question):
-    return [w for w in words(question) if w not in QUESTION_WORDS]
+    return [w for w in words(question) if w not in QUESTION_WORDS and len(w) > 1]
 
 
 def queries(q):
@@ -145,7 +158,7 @@ def queries(q):
 
     def add(ws):
         s = " ".join(ws).strip()
-        if s and s not in out:
+        if s and s.lower() not in {x.lower() for x in out}:
             out.append(s)
 
     add(content)
@@ -170,10 +183,19 @@ def answer_text(q):
     return " ".join(kept).strip() or text
 
 
-def refusal_text(q):
+def refusal_text(q, searched=()):
+    """A short sentence saying the memory does not hold the answer, chosen by the question id from REFUSALS and filled
+    with what was searched; LongMemEval's own abstention answers ("You did not mention ...") are kept as they are."""
     if q["source"] == "lme" and q.get("gold_text", "").startswith("You did not mention"):
         return q["gold_text"].strip()
-    return REFUSALS[_h("refusal|" + q["qid"]) % len(REFUSALS)]
+    content = content_words(q["question"])
+    names = {n.lower() for n in q.get("names", [])}
+    idf = q["bank"]._bm25.idf
+    rare = sorted(dict.fromkeys(w for w in content if w not in names), key=lambda w: -idf.get(w, 0.0))[:2]
+    topic = " or ".join(f"\u201c{w}\u201d" for w in rare) or "it"
+    qs = [f"\u201c{x}\u201d" for x in dict.fromkeys(searched)] or [f"\u201c{topic}\u201d"]
+    qs += [qs[-1]] * (3 - len(qs))
+    return REFUSALS[_h("refusal|" + q["qid"]) % len(REFUSALS)].format(topic=topic, q1=qs[0], q2=qs[1], q3=qs[2])
 
 
 class ScriptPolicy:
@@ -283,8 +305,10 @@ class ScriptPolicy:
         if searches >= 3 and self.opened:
             return self._reply(
                 answer={
-                    "answer": refusal_text(self.q),
-                    "confidence": 0.3,
+                    "answer": refusal_text(
+                        self.q, [a["query"] for t, a, _ in self.results if t == "cicada_search_conversations"]
+                    ),
+                    "confidence": round(0.2 + (_h("conf|" + self.q["qid"]) % 21) / 100, 2),
                     "used_entities": [],
                     "used_conversations": [],
                     "gaps": [f"No conversation answers: {self.q['question']}"],
