@@ -6,7 +6,7 @@ From the repository root:
 
 ```bash
 bash competition/eval/run.sh MODEL ITEMS [OUT]   # serve or load MODEL, ask it every item, 3 seeds, score
-PYTHONPATH=competition/eval python3 -m unittest discover -s competition/eval/tests   # no network, no GPU
+PYTHONPATH=competition/eval python3 -m pytest -q competition/eval/tests   # needs pytest; no network, no GPU
 PYTHONPATH=competition/eval python3 -m memeval generate --split fresh --seed 7 --n 200 --out /tmp/fresh.jsonl
 PYTHONPATH=competition/eval python3 -m memeval generate --split fresh --seed 7 --n 20 --buckets m l --out /tmp/long.jsonl
 PYTHONPATH=competition/eval python3 -m memeval compare /tmp/memeval/*/report.json
