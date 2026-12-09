@@ -611,6 +611,64 @@ function realworkPart() {
     `judge's ${n(c.judge.calls)} calls cost a measured ${money(c.judge.usd)}.`;
 }
 
+// The public memory benchmarks that lead Results: LoCoMo-200 and LongMemEval_S, from halo-eval/bench (9 Dec).
+const pFmt = (p) => (p < 0.001 ? "< 0.001" : p.toFixed(2));
+const span = (p) => `${sgn(p.diff)} (${sgn(p.low)} to ${sgn(p.high)})`;
+const spanText = (p) => `${sgn(p.diff)}, 95% interval ${sgn(p.low)} to ${sgn(p.high)}`;
+
+function benchPart() {
+  const b = R.bench;
+  if (!b) return;
+  const L = b.locomo, M = b.lme, lm = L.models, mm = M.models, n = (v) => v.toLocaleString("en");
+  const E1 = "E1†", name = { e1: E1, base: "Base Ministral 3 8B", s: "S, the record (Tuned below)",
+    haiku: "Claude Haiku (Cicada's stored run)" };
+  const lp = L.paired, mp = M.paired;
+  const holds = (p) => p.low > 0 || p.high < 0;
+  document.getElementById("bench-intro").textContent = "Two public memory benchmarks come first. E1 is the first " +
+    "checkpoint of the real-work SFT from the record, described under Training for real work below. On " +
+    `LoCoMo-200 it answers ${lm.e1.right} of ${lm.e1.questions} right, against ${lm.haiku.right} for Claude Haiku's ` +
+    `stored run: ${spanText(lp["e1-haiku"])}, ` + (holds(lp["e1-haiku"]) ? "a clear difference. " : "so the two are " +
+    "not told apart. ") + `The base answers ${lm.base.right} and the record ${lm.s.right}. On ` +
+    `${mm.e1.overall.n} held-out LongMemEval_S questions, through our Ask loop, E1 gets ${mm.e1.overall.right}, ` +
+    `the base ${mm.base.overall.right} and the record ${mm.s.overall.right}. Against the base, E1 is ` +
+    `${spanText(lp["e1-base"])}, on LoCoMo-200 and ${spanText(mp["e1-base"])}, on LongMemEval_S` +
+    (holds(lp["e1-base"]) || holds(mp["e1-base"]) ? "." : ": neither gain is clear.") +
+    (holds(lp["e1-s"]) && holds(mp["e1-s"]) ? " Against the record, E1 is clearly ahead on both." : "");
+
+  table("bench-locomo", ["Model", `Right of ${lm.e1.questions}`, "Verbatim quotes", "Null answers"], [
+    [name.haiku, String(lm.haiku.right), "not read here", "not read here"],
+    ...["e1", "base", "s"].map((m) => [name[m], String(lm[m].right),
+      `${pct(lm[m].verbatim_share)} (${n(lm[m].picks_exact)} of ${n(lm[m].picks)} picks)`, String(lm[m].abstained)]),
+  ]);
+  const pairRows = (P, keys, label) => keys.map((k) => [label(k), span(P[k]), `${P[k].only_a} / ${P[k].only_b}`,
+    pFmt(P[k].mcnemar_p)]);
+  const pairName = (k) => k.split("-").map((m) => name[m] ? name[m].split(" (")[0].split(",")[0] : m).join(" minus ");
+  table("bench-locomo-pairs", ["Pair, a minus b", "Difference (95% interval)", "Right only in a / only in b",
+    "McNemar p"], pairRows(lp, ["e1-haiku", "e1-base", "e1-s"], pairName));
+  document.getElementById("bench-locomo-caption").textContent = `${L.method} Intervals: paired bootstrap, 2,000 ` +
+    "resamples; McNemar exact; not corrected for multiple comparisons. E1's 200 answers are the " +
+    `${["first", "second", "third", "fourth"][L.read_number - 1]} reading of LoCoMo-200 (see How often LoCoMo-200 ` +
+    `was read), with 0 unparsed replies and a GPU latency of ${L.latency.p50.toFixed(2)} s at the median. Measured. ` +
+    `Source: ${L.source}, sha256 ${L.sha256.slice(0, 12)}; grader report sha256 ${L.report_sha256.slice(0, 12)}.`;
+
+  const cell = (x) => `${x.right} of ${x.n}`;
+  table("bench-lme", ["Model", `All ${mm.e1.overall.n}`, `${M.parts.dev} read in the dev reading`,
+    `${M.parts.unread} read here first`, `Abstention questions (${mm.e1.abstention.n})`], ["e1", "base", "s"].map((m) =>
+    [name[m], cell(mm[m].overall), cell(mm[m].by_part.dev), cell(mm[m].by_part.unread), cell(mm[m].abstention)]));
+  table("bench-lme-types", ["LongMemEval question type", "Questions", E1, "Base", "S"], Object.keys(M.types).map((t) =>
+    [t, String(M.types[t]), ...["e1", "base", "s"].map((m) => String(mm[m].by_type[t].right))]));
+  table("bench-lme-pairs", ["Pair, a minus b", "Difference (95% interval)", "Right only in a / only in b",
+    "McNemar p"], pairRows(mp, ["e1-base", "e1-s", "s-base"], pairName));
+  document.getElementById("bench-lme-caption").textContent = `${M.method} The abstention questions stay inside ` +
+    `their types in the type table, as LongMemEval counts them. E1 answered ${mm.e1.fallback} questions through the ` +
+    `single-prompt fallback, the base ${mm.base.fallback}, the record ${mm.s.fallback}; none failed. The dev ` +
+    "reading's banks labelled these sources \"chat\"; these banks say \"import\", as the frozen code does, so the " +
+    `dev column is not a re-run of the dev reading. Measured. Source: ${M.source}, sha256 ${M.sha256.slice(0, 12)}; ` +
+    `per-question report sha256 ${M.report_sha256.slice(0, 12)}.`;
+  document.getElementById("bench-label").textContent = `† E1 is ${b.e1_checkpoint}. Wherever it appears as the ` +
+    `tested model it carries this label: ${b.e1_label}.`;
+}
+
 // The one reading on Cicada's frozen test, 10 Dec. collect.py refuses to build without the result file unless asked
 // for a draft, and the draft says so in red where the result goes.
 const tested = () => Boolean(R.cicadatest && !R.cicadatest.pending);
@@ -2715,7 +2773,8 @@ document.body.classList.toggle("schema3", (R.schema_version || 0) >= 3);
 // ---------- after the record: LoCoMo candidates, LoCoMo-200 reads, judge panel, White Circle, RL, HF ----------
 
 const AFTER_NAME = { sftfinale3: "Tuned", base: "the base", a2e3: "run A2", locomo2e2: "run 2 epoch 2",
-  "locomo2-e2": "Run 2 epoch 2", "interp-a070": "W(0.7)", haiku: "Claude Haiku", sonnet: "Claude Sonnet" };
+  "locomo2-e2": "Run 2 epoch 2", "interp-a070": "W(0.7)", haiku: "Claude Haiku", sonnet: "Claude Sonnet",
+  e1: "E1" };
 const JUDGE_NAME = { "gpt-5-mini": "gpt-5-mini (OpenAI)", openrouter: "Gemini 3.5 Flash-Lite (OpenRouter)",
   nebius: "GLM-5.3-Flash (Nebius)" };
 const sgn = (v) => (v > 0 ? "+" : v < 0 || Object.is(v, -0) ? "-" : "") + Math.abs(v);
@@ -2809,7 +2868,9 @@ function afterPart() {
   const reads = A.locomo_reads;
   const names = (r) => listing([...r.models].sort((a, b) => rank(a) - rank(b)).map((m) => AFTER_NAME[m] || m));
   setText("after-reads", `Our models answered LoCoMo-200 in ${reads.length} readings in all: first ${names(reads[0])}, ` +
-    `on 5 December, the result under Use it; then ${names(reads[1])}; then ${names(reads[2])}. Each candidate was ` +
+    `on 5 December, the result under Use it; then ${names(reads[1])}; then ${names(reads[2])}` + (reads[3] ? `; ` +
+    `then ${names(reads[3])}, on 9 December, after its dev reading and the team lead's override, the result that ` +
+    "leads Results" : "") + ". Each candidate was " +
     "read once, after its other conditions were computed, and the set was never used to choose a model, an epoch " +
     "or a blend weight. Run 4, both RL rounds and the RL blend stopped at their pick on the dev sets, so none of " +
     "them was read " +
@@ -3150,6 +3211,7 @@ ggufPart();
 q4FinalPart();
 locomoPart();
 afterPart();
+benchPart();
 realworkPart();
 cicadaTestPart();
 overlapPart();

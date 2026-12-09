@@ -282,11 +282,25 @@
 
 <section id="results">
   <h2>Results</h2>
-  <p class="note" id="results-note"></p>
   <p data-when="draft"><span class="pending">Tuned model: pending the training run. No result of training is shown
     on this page yet.</span></p>
 
+  <h3>Public memory benchmarks</h3>
+  <p id="bench-intro"><span class="pending">PENDING: the public benchmarks, filled from their result files by the
+    page's code.</span></p>
+  <h3>LoCoMo-200</h3>
+  <div class="table-wrap"><table id="bench-locomo"></table></div>
+  <div class="table-wrap"><table id="bench-locomo-pairs"></table></div>
+  <p class="caption" id="bench-locomo-caption"></p>
+  <h3>LongMemEval_S, 100 held-out questions</h3>
+  <div class="table-wrap"><table id="bench-lme"></table></div>
+  <div class="table-wrap"><table id="bench-lme-types"></table></div>
+  <div class="table-wrap"><table id="bench-lme-pairs"></table></div>
+  <p class="caption" id="bench-lme-caption"></p>
+  <p class="caption" id="bench-label"></p>
+
   <h3>Held-out split</h3>
+  <p class="note" id="results-note"></p>
   <p id="heldout-intro"></p>
   <div class="table-wrap"><table id="heldout-table"></table></div>
   <div class="table-wrap"><table id="heldout-bucket"></table></div>
@@ -301,6 +315,23 @@
     <p class="caption" id="any-caption"></p>
     <p id="merge-text"></p>
   </div>
+  <h3>Training for real work</h3>
+  <p id="realwork-intro"><span class="pending">Pending: the real-work training, filled from its result files by the
+    page's code.</span></p>
+  <div class="table-wrap"><table id="realwork-table"></table></div>
+  <p class="caption" id="realwork-caption"></p>
+  <div class="table-wrap"><table id="realwork-rule"></table></div>
+  <p id="realwork-verdict"></p>
+  <p id="realwork-label"></p>
+  <p id="realwork-cost"></p>
+
+  <h3>Tested against Claude Sonnet on Cicada's frozen test (10 Dec)</h3>
+  <p id="cicadatest-intro"><span class="pending">PENDING: the 10 Dec reading on Cicada's frozen test, filled from its
+    result file by the page's code.</span></p>
+  <div class="table-wrap"><table id="cicadatest-table"></table></div>
+  <p class="caption" id="cicadatest-caption"></p>
+  <p id="cicadatest-fixes"></p>
+
   <h3>General ability</h3>
   <p>A short fixed set run before and after training, to catch a drop in skills the task does not use.</p>
   <div class="table-wrap"><table id="general-table"></table></div>
@@ -546,23 +577,6 @@ def to_cicada(output, source, owner):
   <p class="caption" id="after-blend-caption"></p>
   <p id="after-blend-text"></p>
   <p id="after-blend-parity"></p>
-
-  <h3>Training for real work</h3>
-  <p id="realwork-intro"><span class="pending">Pending: the real-work training, filled from its result files by the
-    page's code.</span></p>
-  <div class="table-wrap"><table id="realwork-table"></table></div>
-  <p class="caption" id="realwork-caption"></p>
-  <div class="table-wrap"><table id="realwork-rule"></table></div>
-  <p id="realwork-verdict"></p>
-  <p id="realwork-label"></p>
-  <p id="realwork-cost"></p>
-
-  <h3>Tested against Claude Sonnet on Cicada's frozen test (10 Dec)</h3>
-  <p id="cicadatest-intro"><span class="pending">PENDING: the 10 Dec reading on Cicada's frozen test, filled from its
-    result file by the page's code.</span></p>
-  <div class="table-wrap"><table id="cicadatest-table"></table></div>
-  <p class="caption" id="cicadatest-caption"></p>
-  <p id="cicadatest-fixes"></p>
 </section>
 
 <section id="reproduce">
@@ -596,7 +610,7 @@ python3 competition/writeup/collect.py --run OUT_DIR ...</code></pre>
 modal run competition/train/modal_app.py::merge_adapter --adapter-dir SFT_CHECKPOINT --output-dir SFT_MERGED
 modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
   <p><code>competition/train/RUNBOOK.md</code> holds every step, the measured memory per row length and the costs.
-    Training rows and eval items on Hugging Face: <span class="pending">pending</span>.</p>
+    Training rows and eval items on Hugging Face: <a href="https://huggingface.co/datasets/rorosaga/checkable-memory-data">rorosaga/checkable-memory-data</a>.</p>
 </section>
 
 <section id="materials">

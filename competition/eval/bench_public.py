@@ -356,7 +356,7 @@ def paired(a: dict[str, dict], b: dict[str, dict], resamples: int = 2000, seed: 
         "hi": sums[int(0.975 * resamples) - 1],
         "only_a": only_a,
         "only_b": only_b,
-        "mcnemar_p": round(mcnemar(only_a, only_b), 4),
+        "mcnemar_p": float(f"{mcnemar(only_a, only_b):.3g}"),
     }
 
 

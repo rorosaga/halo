@@ -2678,7 +2678,7 @@ def collect_after(work: Path) -> dict:
     }
     # LoCoMo-200 readings: each graded report adds the models it answered for the first time.
     reads, seen = [], set()
-    for folder in ("graded", "graded-locomo2e2", "graded-interp-a070"):
+    for folder in ("graded", "graded-locomo2e2", "graded-interp-a070", "graded-e1"):
         models = sorted({k.split(":")[0] for k in _read_json(loc / folder / "report.json")["runs"]} - seen)
         seen |= set(models)
         reads.append({"report": folder, "models": models})
@@ -3021,6 +3021,168 @@ def collect_cicada_test(path: Path | None) -> dict:
     return out
 
 
+BENCH_SHAS = {  # halo-eval/bench as posted on 9 Dec: the report in words and the two page files
+    "RESULTS.md": "40bd671c7802",
+    "locomo200.json": "cdc5dd0c1a8c",
+    "longmemeval_s.json": "c6660575929f",
+}
+LME_TYPES = (
+    "single-session-user",
+    "single-session-assistant",
+    "single-session-preference",
+    "multi-session",
+    "knowledge-update",
+    "temporal-reasoning",
+)
+
+
+def _negate(p: dict) -> dict:
+    """A paired comparison a minus b turned into b minus a: the counts swap and the interval flips."""
+    return {
+        **p,
+        "a_right": p["b_right"],
+        "b_right": p["a_right"],
+        "only_a": p["only_b"],
+        "only_b": p["only_a"],
+        "diff": -p["diff"],
+        "low": -p["high"],
+        "high": -p["low"],
+    }
+
+
+def collect_bench(work: Path) -> dict:
+    """The two public memory benchmarks, LoCoMo-200 on Cicada's picker-local arm and LongMemEval_S on 100 held-out
+    questions, from halo-eval/bench's page files. Each figure is checked against the report it names: LoCoMo against
+    the graded reports, LongMemEval recounted from the per-question labels and the question set."""
+    bench, loc = work / "halo-eval" / "bench", work / "halo-eval" / "cicada-locomo"
+    for name, pin in BENCH_SHAS.items():
+        if not _sha256(bench / name).startswith(pin):
+            raise SystemExit(f"bench: {name} is not the file posted on 9 Dec ({_sha256(bench / name)[:12]})")
+    found = re.search(r"\*\*E1\*\* \(`([^`]+)`\)", (bench / "RESULTS.md").read_text())
+    if not found:
+        raise SystemExit("bench: RESULTS.md does not name E1's checkpoint")
+    e1_name = found.group(1)
+
+    lo = _read_json(bench / "locomo200.json")
+    for key, src in lo["sources"].items():
+        if _sha256(work / "halo-eval" / src["file"]) != src["sha256"]:
+            raise SystemExit(f"bench: {src['file']} is not the report locomo200.json read ({key})")
+    g1, g0 = _read_json(loc / "graded-e1" / "report.json"), _read_json(loc / "graded" / "report.json")
+    keys = ("questions", "right", "verbatim_share", "abstained", "picks", "picks_exact")
+    for m, run in (("e1", "e1:arm"), ("base", "base:arm"), ("s", "sftfinale3:arm")):
+        if any(lo["models"][m][k] != g1["runs"][run][k] for k in keys):
+            raise SystemExit(f"bench: LoCoMo-200 {m} differs from graded-e1/report.json")
+        if m != "e1" and lo["models"][m]["right"] != g0["runs"][run]["right"]:
+            raise SystemExit(f"bench: LoCoMo-200 {m} differs from the 5 Dec reading")
+    if (
+        lo["models"]["haiku_stored"]["right"]
+        != g1["haiku"]["right_gpt5mini_judge"]
+        != g0["haiku"]["right_gpt5mini_judge"]
+    ):
+        raise SystemExit("bench: Haiku's LoCoMo-200 count differs between the reports")
+    pr = g1["paired_runs"]
+    expect = {
+        "e1-haiku": g1["paired_vs_haiku"]["e1:arm"],
+        "e1-base": _negate(pr["base:arm - e1:arm"]),
+        "e1-s": _negate(pr["sftfinale3:arm - e1:arm"]),
+    }
+    for k, v in expect.items():
+        if any(lo["paired"][k][f] != v[f] for f in ("a_right", "b_right", "only_a", "only_b", "diff", "low", "high")):
+            raise SystemExit(f"bench: LoCoMo-200 pair {k} differs from graded-e1/report.json")
+    if lo["read"]["number"] != 4 or lo["read"]["models"] != ["e1"]:
+        raise SystemExit("bench: LoCoMo-200's reading is not the 4th, of E1 alone")
+
+    lme = _read_json(bench / "longmemeval_s.json")
+    rep_path = work / "halo-eval" / lme["sources"]["report"]["file"]
+    if _sha256(rep_path) != lme["sources"]["report"]["sha256"]:
+        raise SystemExit("bench: bench/scored/report.json is not the report longmemeval_s.json read")
+    rep = _read_json(rep_path)
+    qs = {r["qid"]: r for r in _read_jsonl(bench / rep["set"])}
+    if _sha256(bench / rep["set"]) != lme["sources"]["set_sha256"] or len(qs) != 100:
+        raise SystemExit("bench: lme100.jsonl is not the 100-question set")
+    if sorted(lme["types"]) != sorted(LME_TYPES) or lme["parts"] != {"dev": 60, "unread": 40}:
+        raise SystemExit("bench: LongMemEval_S types or parts changed")
+    lme_models = {}
+    for m in ("e1", "base", "s"):
+        right = rep["per_question"][m]
+        if set(right) != set(qs):
+            raise SystemExit(f"bench: {m}'s labels are not the 100 questions")
+
+        def count(sel, right=right) -> dict:
+            ids = [q for q in qs if sel(qs[q])]
+            return {"right": sum(right[q] for q in ids), "n": len(ids)}
+
+        got = {
+            "overall": count(lambda r: True),
+            "by_part": {p: count(lambda r, p=p: r["part"] == p) for p in ("dev", "unread")},
+            "by_type": {t: count(lambda r, t=t: r["question_type"] == t) for t in LME_TYPES},
+            "abstention": count(lambda r: r["abstention"]),
+            "answerable": count(lambda r: not r["abstention"]),
+        }
+        mine = lme["models"][m]
+        for k in ("overall", "abstention", "answerable"):
+            if got[k]["right"] != mine[k]["right"] or got[k]["n"] != mine[k]["n"]:
+                raise SystemExit(f"bench: LongMemEval_S {m} {k} does not recount")
+        for k in ("by_part", "by_type"):
+            if any(got[k][x]["right"] != mine[k][x]["right"] or got[k][x]["n"] != mine[k][x]["n"] for x in got[k]):
+                raise SystemExit(f"bench: LongMemEval_S {m} {k} does not recount")
+        got["fallback"] = mine["loop_status"].get("fallback", 0)
+        got["errors"], got["empty"] = mine["errors"], mine["empty_answers"]
+        lme_models[m] = got
+    lme_pairs = {}
+    for k, v in lme["paired"].items():
+        a, b = k.split("-")
+        ra, rb = rep["per_question"][a], rep["per_question"][b]
+        only_a = sum(ra[q] and not rb[q] for q in qs)
+        only_b = sum(rb[q] and not ra[q] for q in qs)
+        if (only_a, only_b, only_a - only_b) != (v["only_a"], v["only_b"], v["diff"]):
+            raise SystemExit(f"bench: LongMemEval_S pair {k} does not recount")
+        lme_pairs[k] = {
+            "diff": v["diff"],
+            "low": v["lo"],
+            "high": v["hi"],
+            "only_a": only_a,
+            "only_b": only_b,
+            "mcnemar_p": v["mcnemar_p"],
+        }
+    return {
+        "e1_checkpoint": e1_name,
+        "e1_label": CICADA_TEST_LABEL,
+        "source": "halo-eval/bench/RESULTS.md",
+        "sha256": _sha256(bench / "RESULTS.md"),
+        "locomo": {
+            "method": lo["method"],
+            "judge": lo["judge"].split("/")[-1],
+            "models": {
+                "haiku": {"right": lo["models"]["haiku_stored"]["right"], "questions": 200},
+                **{m: {k: lo["models"][m][k] for k in keys} for m in ("e1", "base", "s")},
+            },
+            "paired": {
+                k: {f: lo["paired"][k][f] for f in ("diff", "low", "high", "only_a", "only_b", "mcnemar_p")}
+                for k in ("e1-haiku", "e1-base", "e1-s")
+            },
+            "read_number": lo["read"]["number"],
+            "latency": g1["runs"]["e1:arm"]["gpu_latency_s"],
+            "unparsed": g1["runs"]["e1:arm"]["unparsed"],
+            "source": "halo-eval/bench/locomo200.json",
+            "sha256": _sha256(bench / "locomo200.json"),
+            "report_sha256": lo["sources"]["graded-e1"]["sha256"],
+        },
+        "lme": {
+            "method": lme["method"],
+            "judge": lme["judge"],
+            "judge_prompts": lme["judge_prompts"],
+            "types": {t: lme["types"][t] for t in LME_TYPES},
+            "parts": lme["parts"],
+            "models": lme_models,
+            "paired": lme_pairs,
+            "source": "halo-eval/bench/longmemeval_s.json",
+            "sha256": _sha256(bench / "longmemeval_s.json"),
+            "report_sha256": lme["sources"]["report"]["sha256"],
+        },
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--run", type=Path, action="append", default=[], help="memeval run directory (report.json)")
@@ -3178,6 +3340,12 @@ def main() -> None:
         type=Path,
         metavar="WORK",
         help="the team folder: the frozen real-work dev report, its scored JSON, the training job and teacher ledgers",
+    )
+    ap.add_argument(
+        "--bench",
+        type=Path,
+        metavar="WORK",
+        help="the team folder: halo-eval/bench's LoCoMo-200 and LongMemEval_S page files and the reports they read",
     )
     ap.add_argument(
         "--cicada-test",
@@ -3397,6 +3565,7 @@ def main() -> None:
             "locomo": collect_locomo(*args.locomo) if args.locomo else None,
             "after": collect_after(args.after) if args.after else None,
             "realwork": collect_realwork(args.realwork) if args.realwork else None,
+            "bench": collect_bench(args.bench) if args.bench else None,
             "cicadatest": {"pending": True} if args.cicada_test_pending else collect_cicada_test(args.cicada_test),
             "picker": collect_picker(Path(args.picker[0]), Path(args.picker[1]), args.picker[2:])
             if args.picker
