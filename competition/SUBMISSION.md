@@ -54,9 +54,9 @@ MEMEVAL_MODE=chunked bash competition/eval/run.sh rorosaga/ministral-3-8b-checka
 ```
 
 One GPU; measured on an H100. Three seeds take about 27 minutes for the tuned model and at least 83 for the base, an
-estimate from the eval logs that leaves out start-up and the model download. Those numbers come from SGLang:
-run.sh uses it where it can (inside the public SGLang image, or that image through docker on a GPU host) and
-otherwise reads in-process with transformers, the route inside the Halo training image, which has neither SGLang nor
+estimate from the eval logs that leaves out start-up and the model download. Those numbers come from SGLang.
+run.sh uses it where it can: inside the public SGLang image, or that image through docker on a GPU host. Otherwise
+it reads in-process with transformers, the route inside the Halo training image, which has neither SGLang nor
 docker; it is slower. Run it again with `mistralai/Ministral-3-8B-Instruct-2512-BF16` for the base: each model
 writes to its own folder, and the eval refuses a folder that holds another model's replies. Training:
 `modal run --detach competition/train/modal_app.py::sft_lora_capped --run sft-final --save-strategy epoch --config sft-final-ministral3-8b-lora.yaml`,
