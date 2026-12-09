@@ -457,6 +457,9 @@ function platformsTable() {
         `${R.after.wc.first.leaked[1] + R.after.wc.first.clean[1]} and ` +
         `${R.after.wc.fresh.leaked[1] + R.after.wc.fresh.clean[1]} replies in its two readings`],
     ] : []),
+    ...(R.bench ? [["Hugging Face Jobs and OpenAI", "The public benchmarks: E1 and F answering LoCoMo-200 and " +
+      "LongMemEval_S, judged by gpt-5-mini", `${R.bench.spend.hf_jobs} jobs, ${money(R.bench.spend.hf_usd)} from the ` +
+      `credit page; judge ${money(R.bench.spend.openai_usd)} from its ledgers`]] : []),
     ["Hugging Face", "This Space, the model and the dataset", "Hosted on the free plan's storage"],
   ]);
   document.getElementById("generation-tax").textContent = taxNote(R.generation || {});
@@ -517,6 +520,9 @@ function partnerTable() {
     ["OpenRouter", "Hosted baselines for the eval and the general check", `${routerRuns.length} eval runs and ` +
       `${routerGeneral.length} general check, ${money(routerUsd)}, measured from what OpenRouter recorded per reply`],
     ["OpenRouter", ...afterText("OpenRouter")],
+    ...(R.realwork && R.realwork.costs.f_data.baseten ? [[PROVIDERS.baseten, "After the record: agent sessions " +
+      "for F's training rows", `${R.realwork.costs.f_data.baseten.calls.toLocaleString("en")} calls, ` +
+      `${money(R.realwork.costs.f_data.baseten.usd)} measured`]] : []),
     ...(R.realwork ? ["nebius", "baseten"].map((p) => [PROVIDERS[p], "After the record: teacher traces for the " +
       "real-work SFT", `${R.realwork.costs.data[p].calls.toLocaleString("en")} calls, ` +
       `${money(R.realwork.costs.data[p].usd)} measured`]) : []),
@@ -534,20 +540,26 @@ function realworkPart() {
   const rw = R.realwork;
   if (!rw) return;
   const pct1 = (v) => `${Number(v).toFixed(1)}%`;
-  const m = rw.models, s = m.s, e1 = m.e1, e2 = m.e2, n = (v) => v.toLocaleString("en");
-  const lo = Math.min(e1.ask.score, e2.ask.score), hi = Math.max(e1.ask.score, e2.ask.score);
+  const m = rw.models, s = m.s, e1 = m.e1, e2 = m.e2, f = m.f, n = (v) => v.toLocaleString("en");
+  const tuned = [e1, e2, f].filter(Boolean);
+  const lo = Math.min(...tuned.map((x) => x.ask.score)), hi = Math.max(...tuned.map((x) => x.ask.score));
   const pass = (c) => c[3];
   const failed = (e) => e.conditions.filter((c) => !pass(c)).map((c) => c[0].split(" ")[0]);
   const both = failed(e1).filter((k) => failed(e2).includes(k));
   const quote = e1.conditions.find((c) => c[0].startsWith("4c"));
+  const ct = tested() ? R.cicadatest.candidate : null;
   document.getElementById("realwork-intro").textContent = `A real-work SFT raised dev Ask from ${s.ask.score} to ` +
-    `${lo}–${hi} of ${s.ask.questions} but failed our own quote bar` + (tested() ? `. ${R.cicadatest.candidate} was ` +
-    "still tested once against Sonnet, by the team lead's override after the dev reading, below. The real "
-    : ", so it was not tested against Sonnet. The real ") +
+    `${lo}–${hi} of ${s.ask.questions}. Its first two checkpoints, E1 and E2, failed our own quote bar. ` +
+    (f ? "A third, F, is E1 trained further on agent-heavy sessions under a rule stamped before its training. It " +
+      "passed every condition, so F is the checkpoint " + (ct === "F" ? "tested once against Claude Sonnet below. "
+        : "picked for the test against Claude Sonnet below. ") : "") +
+    (ct === "E1" ? "E1 was still tested once against Sonnet, by the team lead's override after the dev reading. " : "") +
+    "The real " +
     "work is the three tasks of a memory system, Cicada. Ask answers a question by searching a memory bank, the " +
     "picker picks evidence from search hits, and Sleep writes memory from chats. An SFT from the record on " +
     "teacher traces for the three tasks gave two checkpoints, E1 and E2. A rule fixed before the reading said " +
-    "which of them, if any, would be read once on a test against Claude Sonnet.";
+    "which of them, if any, would be read once on a test against Claude Sonnet." + (f ? ` F carries this label: ` +
+    `${rw.f_note.label}.` : "");
   const sl = (x) => x.sleep.unjudged_chunks ? `${pct1(x.sleep.precision_judged)} on ${x.sleep.judged_chunks} judged ` +
     `chunks; ${pct1(x.sleep.precision)} with ${x.sleep.unjudged_chunks} unjudged chunks counted as unsupported`
     : pct1(x.sleep.precision);
@@ -562,14 +574,22 @@ function realworkPart() {
     [`Sleep: fact recall (${s.sleep.gold_facts} gold facts, ${s.sleep.conversations} chats)`, (x) => pct1(x.sleep.recall)],
     ["Sleep: precision, statements supported by the chunk", sl],
   ];
-  table("realwork-table", ["Dev measure", "S, the record", "E1", "E2"], rows.map(([k, f]) => [k, f(s), f(e1), f(e2)]));
+  const cols = [s, e1, e2, ...(f ? [f] : [])];
+  table("realwork-table", ["Dev measure", "S, the record", "E1", "E2", ...(f ? ["F"] : [])],
+    rows.map(([k, g]) => [k, ...cols.map(g)]));
   document.getElementById("realwork-caption").textContent = "Dev sets only, one reading each, seed 0. Ask has " +
     `${s.ask.questions} questions from LoCoMo and LongMemEval_S; answers and Sleep precision are judged by ` +
     "gpt-5-mini, and the verbatim count is Cicada's quote check, with no judge. Measured. Sources: " +
-    `${rw.source}, sha256 ${rw.sha256.slice(0, 12)}; ${rw.report}, sha256 ${rw.report_sha256.slice(0, 12)}.`;
+    `${rw.source}, sha256 ${rw.sha256.slice(0, 12)}; ${rw.report}, sha256 ${rw.report_sha256.slice(0, 12)}` +
+    (f ? `; for F, ${rw.f_note.source}, sha256 ${rw.f_note.sha256.slice(0, 12)}, and its report, sha256 ` +
+      `${rw.f_note.report_sha256.slice(0, 12)}. F's scoring counts S's dev-200 picker as ` +
+      `${rw.f_note.s_picker_rejudged[1]}, from three verdicts judged again on 8 December that the frozen report ` +
+      `set aside; the page keeps ${rw.f_note.s_picker_rejudged[0]} and its bar of ` +
+      `${e1.conditions.find((c) => c[0].startsWith("4a"))[2]}, which F passes either way.` : ".");
   const sign = (t) => t.replace(/\.$/, "").replace(">=", "≥").replace("<=", "≤");
   const show = (c) => {
-    const v = typeof c[1] === "number" && c[1] < 1 && /reply|replies/.test(c[0]) ? pct1(c[1] * 100) : c[1];
+    const v = typeof c[1] === "number" && c[1] < 1 && /reply|replies/.test(c[0]) ? pct1(c[1] * 100)
+      : typeof c[1] === "number" && /points|0\.9/.test(c[0]) ? c[1].toFixed(1) : c[1];
     return `${v} ${pass(c) ? "pass" : "FAIL"}`;
   };
   const showE2 = (c) => {
@@ -578,29 +598,55 @@ function realworkPart() {
   };
   const bar = (c) => typeof c[2] === "number" && c[2] < 1 && /reply|replies/.test(c[0]) ? pct1(c[2] * 100)
     : typeof c[2] === "number" ? String(Math.round(c[2] * 10) / 10) : c[2];
-  table("realwork-rule", ["Condition of the rule, against S", "Bar", "E1", "E2"],
-    e1.conditions.map((c, i) => [sign(c[0]), bar(c), show(c), showE2(e2.conditions[i])])
-      .concat([["Eligible", "all hold", e1.eligible ? "yes" : "no", e2.eligible ? "yes" : "no"]]));
+  const at = rw.attrib;
+  table("realwork-rule", ["Condition of the rule, against S", "Bar", "E1", "E2", ...(f ? ["F"] : [])],
+    e1.conditions.map((c, i) => [sign(c[0]), bar(c), show(c), showE2(e2.conditions[i]),
+      ...(f ? [show(f.conditions[i])] : [])])
+      .concat(f ? [["F's rule only: on the attribution check, fewer agent statements recorded as the person's " +
+        "than E1, and relayed decisions not fewer", "both hold", "", "", `${at.models.f.leaks} against ` +
+        `${at.models.e1.leaks}; ${pct1(at.models.f.relayed_recall)} against ${pct1(at.models.e1.relayed_recall)} ` +
+        (at.condition_b.pass ? "pass" : "FAIL")]] : [])
+      .concat([["Eligible", "all hold", e1.eligible ? "yes" : "no", e2.eligible ? "yes" : "no",
+        ...(f ? [f.eligible && at.condition_b.pass ? "yes" : "no"] : [])]]));
   const q2 = e2.conditions.find((c) => c[0].startsWith("4c"));
   const p5 = e2.conditions.find((c) => c[0].startsWith("5b"));
-  document.getElementById("realwork-verdict").textContent = `No checkpoint is eligible under the rule fixed ` +
-    `before the reading (${rw.rule}), so ` + (tested() ? "the rule read nothing on the test and changed " +
-    "nothing; the reading below is the override's. " : "nothing was read on the test and nothing changed. ") + `Both fail ` +
+  document.getElementById("realwork-verdict").textContent = `Neither E1 nor E2 is eligible under the rule fixed ` +
+    `before their reading, in ${rw.rule}. ` + `Both fail ` +
     `${both.join(" and ")}, verbatim quotes: ` + (quote[1] === q2[1] ? `${pct1(quote[1])} each` : `${pct1(quote[1])} ` +
     `and ${pct1(q2[1])}`) + ` against a bar of ${pct1(quote[2])}, S's ${pct1(s.picker.verbatim)} less two points. ` +
     "Most of the missed picks quote exact text from the hits but point at a neighbouring turn. Every Ask condition " +
     "passes by a wide margin." + (p5 && !pass(p5) ? ` E2's Sleep precision is ` +
     `unfinished: ${e2.sleep.unjudged_chunks} chunks were left unjudged when the judge's budget ran out. On the ` +
     `${e2.sleep.judged_chunks} judged chunks it is ${pct1(e2.sleep.precision_judged)}. Its quote failure decides ` +
-    "on its own." : "");
+    "on its own." : "") + (f ? ` F was trained after this reading, under its own rule, stamped on 9 December ` +
+    "before its training in the same file. It holds every condition against S, with verbatim quotes at " +
+    `${pct1(f.picker.verbatim)}, and one more of its own, on the attribution check below. So F is the checkpoint ` +
+    "picked for the test." : "");
+  if (f) {
+    const am = at.models, of = (x, k) => `${x[k + "_found"]} of ${x[k + "_gold"]}, ${pct1(x[k + "_recall"])}`;
+    table("realwork-attrib", ["Attribution check", "E1", "F"], [
+      ["Agent statements recorded as the person's, by a majority of 3 judgments", String(am.e1.leaks),
+        String(am.f.leaks)],
+      ["Decisions the person made that an agent relays, recorded as the person's", of(am.e1, "relayed"),
+        of(am.f, "relayed")],
+      ["The person's own facts and decisions found", of(am.e1, "own"), of(am.f, "own")],
+      ["Statements per chunk", am.e1.statements_per_chunk.toFixed(1), am.f.statements_per_chunk.toFixed(1)],
+    ]);
+    document.getElementById("realwork-attrib-caption").textContent = `The attribution check is ` +
+      `${am.f.sessions} made-up Claude Code sessions in which agents talk to each other and relay what the person ` +
+      "decided. It was frozen on 9 December, before any of F's training rows existed, and kept out of them. Sleep reads " +
+      `each session as Cicada stages one. ${at.judge} judges each chunk ${at.votes} times. Measured. Source: ` +
+      `${at.source}, sha256 ${at.sha256.slice(0, 12)}.`;
+  }
   const ln = rw.label_note;
   if (!ln) document.getElementById("realwork-label").replaceChildren(pending("PENDING: the 9 Dec caveat on the " +
     "banks' source label; rebuild the data."));
   else document.getElementById("realwork-label").textContent = "One caveat, found on 9 Dec after the reading. The dev " +
     `memory banks gave the ${n(ln.lme_episodes)} episodes behind the ${ln.lme_questions} LongMemEval questions the ` +
     `source label "chat", while all ${n(ln.train_lines)} search results in the Ask training rows say "import". ` +
-    "Every model read the same banks, so the comparisons between them stand. On those questions, though, E1 and E2 " +
-    "met a label they had not seen in training, and the size of that effect was not measured. The " +
+    "Every model read the same banks, so the comparisons between them stand. On those questions, though, " +
+    (ln.also_f ? "E1, E2 and F" : "E1 and E2") + " met a label they had not seen in training, and the size of that " +
+    "effect was not measured. The " +
     `${ln.locomo_questions} LoCoMo questions are not affected. Source: ${ln.source}, sha256 ${ln.sha256.slice(0, 12)}.`;
   const c = rw.costs, d = c.data;
   document.getElementById("realwork-cost").textContent = `Training took ${c.train.hours.toFixed(2)} hours on one ` +
@@ -608,7 +654,10 @@ function realworkPart() {
     `running time. The teacher traces cost ${money(d.nebius.usd)} for ${n(d.nebius.calls)} calls on Nebius Token ` +
     `Factory and ${money(d.baseten.usd)} for ${n(d.baseten.calls)} calls on Baseten, from the call ledgers. The ` +
     `dev readings took ${c.eval.minutes} minutes on Hugging Face Jobs, an estimated ${money(c.eval.usd)}, and the ` +
-    `judge's ${n(c.judge.calls)} calls cost a measured ${money(c.judge.usd)}.`;
+    `judge's ${n(c.judge.calls)} calls cost a measured ${money(c.judge.usd)}.` + (f && c.f_data.baseten ? " F's " +
+    `agent sessions were written on Baseten, ${n(c.f_data.baseten.calls)} calls for a measured ` +
+    `${money(c.f_data.baseten.usd)}, and their targets on the Hugging Face router, ${n(c.f_data.hf.calls)} calls ` +
+    `for an estimated ${money(c.f_data.hf.usd)}.` : "");
 }
 
 // The public memory benchmarks that lead Results: LoCoMo-200 and LongMemEval_S, from halo-eval/bench (9 Dec).
@@ -620,53 +669,60 @@ function benchPart() {
   const b = R.bench;
   if (!b) return;
   const L = b.locomo, M = b.lme, lm = L.models, mm = M.models, n = (v) => v.toLocaleString("en");
-  const E1 = "E1†", name = { e1: E1, base: "Base Ministral 3 8B", s: "S, the record (Tuned below)",
+  const name = { e1: "E1†", f: "F‡", base: "Base Ministral 3 8B", s: "S, the record (Tuned below)",
     haiku: "Claude Haiku (Cicada's stored run)" };
+  const short = (m) => name[m].split(" (")[0].split(",")[0];
   const lp = L.paired, mp = M.paired;
   const holds = (p) => p.low > 0 || p.high < 0;
-  document.getElementById("bench-intro").textContent = "Two public memory benchmarks come first. E1 is the first " +
-    "checkpoint of the real-work SFT from the record, described under Training for real work below. On " +
-    `LoCoMo-200 it answers ${lm.e1.right} of ${lm.e1.questions} right, against ${lm.haiku.right} for Claude Haiku's ` +
-    `stored run: ${spanText(lp["e1-haiku"])}, ` + (holds(lp["e1-haiku"]) ? "a clear difference. " : "so the two are " +
-    "not told apart. ") + `The base answers ${lm.base.right} and the record ${lm.s.right}. On ` +
-    `${mm.e1.overall.n} held-out LongMemEval_S questions, through our Ask loop, E1 gets ${mm.e1.overall.right}, ` +
-    `the base ${mm.base.overall.right} and the record ${mm.s.overall.right}. Against the base, E1 is ` +
-    `${spanText(lp["e1-base"])}, on LoCoMo-200 and ${spanText(mp["e1-base"])}, on LongMemEval_S` +
-    (holds(lp["e1-base"]) || holds(mp["e1-base"]) ? "." : ": neither gain is clear.") +
-    (holds(lp["e1-s"]) && holds(mp["e1-s"]) ? " Against the record, E1 is clearly ahead on both." : "");
+  const gains = [lp["f-base"], mp["f-base"], lp["e1-base"], mp["e1-base"]];
+  const ahead = [lp["f-s"], mp["f-s"], lp["e1-s"], mp["e1-s"]];
+  document.getElementById("bench-intro").textContent = "Two public memory benchmarks come first. E1 and F are " +
+    "checkpoints of the real-work SFT from the record, described under Training for real work below. F, E1 " +
+    `trained further, is the one picked for the test against Claude Sonnet. On LoCoMo-200, F answers ` +
+    `${lm.f.right} of ${lm.f.questions} right and E1 ${lm.e1.right}, against ${lm.haiku.right} for Claude Haiku's ` +
+    `stored run: F against Haiku is ${spanText(lp["f-haiku"])}, ` + (holds(lp["f-haiku"]) ? "a clear difference. "
+      : "so the two are not told apart. ") + `The base answers ${lm.base.right} and the record ${lm.s.right}. On ` +
+    `${mm.f.overall.n} held-out LongMemEval_S questions, through our Ask loop, E1 gets ${mm.e1.overall.right}, F ` +
+    `${mm.f.overall.right}, the base ${mm.base.overall.right} and the record ${mm.s.overall.right}. Against the ` +
+    `base, F is ${sgn(lp["f-base"].diff)} on LoCoMo-200 and ${sgn(mp["f-base"].diff)} on LongMemEval_S, and E1 ` +
+    `${sgn(lp["e1-base"].diff)} and ${sgn(mp["e1-base"].diff)}: ` +
+    (gains.some(holds) ? "the intervals are in the tables." : "no 95% interval of these four clears zero.") +
+    (ahead.every(holds) ? " Against the record, both are clearly ahead on both benchmarks." : "");
 
-  table("bench-locomo", ["Model", `Right of ${lm.e1.questions}`, "Verbatim quotes", "Null answers"], [
+  const order = ["f", "e1", "base", "s"];
+  table("bench-locomo", ["Model", `Right of ${lm.f.questions}`, "Verbatim quotes", "Null answers"], [
     [name.haiku, String(lm.haiku.right), "not read here", "not read here"],
-    ...["e1", "base", "s"].map((m) => [name[m], String(lm[m].right),
+    ...order.map((m) => [name[m], String(lm[m].right),
       `${pct(lm[m].verbatim_share)} (${n(lm[m].picks_exact)} of ${n(lm[m].picks)} picks)`, String(lm[m].abstained)]),
   ]);
-  const pairRows = (P, keys, label) => keys.map((k) => [label(k), span(P[k]), `${P[k].only_a} / ${P[k].only_b}`,
-    pFmt(P[k].mcnemar_p)]);
-  const pairName = (k) => k.split("-").map((m) => name[m] ? name[m].split(" (")[0].split(",")[0] : m).join(" minus ");
-  table("bench-locomo-pairs", ["Pair, a minus b", "Difference (95% interval)", "Right only in a / only in b",
-    "McNemar p"], pairRows(lp, ["e1-haiku", "e1-base", "e1-s"], pairName));
+  const pairRows = (P, keys) => keys.map((k) => [k.split("-").map(short).join(" minus "), span(P[k]),
+    `${P[k].only_a} / ${P[k].only_b}`, pFmt(P[k].mcnemar_p)]);
+  const pairHead = ["Pair, a minus b", "Difference (95% interval)", "Right only in a / only in b", "McNemar p"];
+  table("bench-locomo-pairs", pairHead, pairRows(lp, ["f-haiku", "f-e1", "f-base", "f-s", "e1-haiku", "e1-base",
+    "e1-s"]));
+  const nth = (k) => ["first", "second", "third", "fourth", "fifth", "sixth"][L.reads[k] - 1];
+  const lat = (m) => `${L.latency[m].p50.toFixed(2)} s for ${short(m).replace(/[†‡]/, "")}`;
   document.getElementById("bench-locomo-caption").textContent = `${L.method} Intervals: paired bootstrap, 2,000 ` +
-    "resamples; McNemar exact; not corrected for multiple comparisons. E1's 200 answers are the " +
-    `${["first", "second", "third", "fourth"][L.read_number - 1]} reading of LoCoMo-200 (see How often LoCoMo-200 ` +
-    `was read), with 0 unparsed replies and a GPU latency of ${L.latency.p50.toFixed(2)} s at the median. Measured. ` +
-    `Source: ${L.source}, sha256 ${L.sha256.slice(0, 12)}; grader report sha256 ${L.report_sha256.slice(0, 12)}.`;
+    "resamples; McNemar exact; not corrected for multiple comparisons. E1's and F's answers are the " +
+    `${nth("graded-e1")} and ${nth("graded-f")} readings of LoCoMo-200 (see How often LoCoMo-200 was read), with ` +
+    `${L.unparsed} unparsed replies and a median GPU latency of ${lat("e1")} and ${lat("f")}. Measured. Source: ` +
+    `${L.source}, sha256 ${L.sha256.slice(0, 12)}; grader report sha256 ${L.report_sha256.slice(0, 12)}.`;
 
-  const cell = (x) => `${x.right} of ${x.n}`;
-  table("bench-lme", ["Model", `All ${mm.e1.overall.n}`, `${M.parts.dev} read in the dev reading`,
-    `${M.parts.unread} read here first`, `Abstention questions (${mm.e1.abstention.n})`], ["e1", "base", "s"].map((m) =>
+  const cell = (x) => `${x.right} of ${x.n}`, lorder = ["e1", "f", "base", "s"];
+  table("bench-lme", ["Model", `All ${mm.f.overall.n}`, `${M.parts.dev} read in the dev reading`,
+    `${M.parts.unread} read here first`, `Abstention questions (${mm.f.abstention.n})`], lorder.map((m) =>
     [name[m], cell(mm[m].overall), cell(mm[m].by_part.dev), cell(mm[m].by_part.unread), cell(mm[m].abstention)]));
-  table("bench-lme-types", ["LongMemEval question type", "Questions", E1, "Base", "S"], Object.keys(M.types).map((t) =>
-    [t, String(M.types[t]), ...["e1", "base", "s"].map((m) => String(mm[m].by_type[t].right))]));
-  table("bench-lme-pairs", ["Pair, a minus b", "Difference (95% interval)", "Right only in a / only in b",
-    "McNemar p"], pairRows(mp, ["e1-base", "e1-s", "s-base"], pairName));
+  table("bench-lme-types", ["LongMemEval question type", "Questions", name.e1, name.f, "Base", "S"],
+    Object.keys(M.types).map((t) => [t, String(M.types[t]), ...lorder.map((m) => String(mm[m].by_type[t].right))]));
+  table("bench-lme-pairs", pairHead, pairRows(mp, ["e1-f", "f-base", "f-s", "e1-base", "e1-s", "s-base"]));
   document.getElementById("bench-lme-caption").textContent = `${M.method} The abstention questions stay inside ` +
-    `their types in the type table, as LongMemEval counts them. E1 answered ${mm.e1.fallback} questions through the ` +
-    `single-prompt fallback, the base ${mm.base.fallback}, the record ${mm.s.fallback}; none failed. The dev ` +
-    "reading's banks labelled these sources \"chat\"; these banks say \"import\", as the frozen code does, so the " +
-    `dev column is not a re-run of the dev reading. Measured. Source: ${M.source}, sha256 ${M.sha256.slice(0, 12)}; ` +
-    `per-question report sha256 ${M.report_sha256.slice(0, 12)}.`;
-  document.getElementById("bench-label").textContent = `† E1 is ${b.e1_checkpoint}. Wherever it appears as the ` +
-    `tested model it carries this label: ${b.e1_label}.`;
+    `their types in the type table, as LongMemEval counts them. Through the single-prompt fallback E1 answered ` +
+    `${mm.e1.fallback} questions, F ${mm.f.fallback}, the base ${mm.base.fallback} and the record ` +
+    `${mm.s.fallback}; none failed. The dev reading's banks labelled these sources "chat"; these banks say ` +
+    "\"import\", as the frozen code does, so the dev column is not a re-run of the dev reading. Measured. Source: " +
+    `${M.source}, sha256 ${M.sha256.slice(0, 12)}; per-question report sha256 ${M.report_sha256.slice(0, 12)}.`;
+  document.getElementById("bench-label").textContent = `† E1 is ${b.checkpoints.e1}. Wherever it appears as the ` +
+    `tested model it carries this label: ${b.e1_label}. ‡ F is ${b.checkpoints.f}, with this label: ${b.f_label}.`;
 }
 
 // The one reading on Cicada's frozen test, 10 Dec. collect.py refuses to build without the result file unless asked
@@ -2774,7 +2830,7 @@ document.body.classList.toggle("schema3", (R.schema_version || 0) >= 3);
 
 const AFTER_NAME = { sftfinale3: "Tuned", base: "the base", a2e3: "run A2", locomo2e2: "run 2 epoch 2",
   "locomo2-e2": "Run 2 epoch 2", "interp-a070": "W(0.7)", haiku: "Claude Haiku", sonnet: "Claude Sonnet",
-  e1: "E1" };
+  e1: "E1", f: "F" };
 const JUDGE_NAME = { "gpt-5-mini": "gpt-5-mini (OpenAI)", openrouter: "Gemini 3.5 Flash-Lite (OpenRouter)",
   nebius: "GLM-5.3-Flash (Nebius)" };
 const sgn = (v) => (v > 0 ? "+" : v < 0 || Object.is(v, -0) ? "-" : "") + Math.abs(v);
@@ -2868,9 +2924,9 @@ function afterPart() {
   const reads = A.locomo_reads;
   const names = (r) => listing([...r.models].sort((a, b) => rank(a) - rank(b)).map((m) => AFTER_NAME[m] || m));
   setText("after-reads", `Our models answered LoCoMo-200 in ${reads.length} readings in all: first ${names(reads[0])}, ` +
-    `on 5 December, the result under Use it; then ${names(reads[1])}; then ${names(reads[2])}` + (reads[3] ? `; ` +
-    `then ${names(reads[3])}, on 9 December, after its dev reading and the team lead's override, the result that ` +
-    "leads Results" : "") + ". Each candidate was " +
+    `on 5 December, the result under Use it; then ${names(reads[1])}; then ${names(reads[2])}` +
+    ". " + (reads.length > 3 ? `On 9 December came ${reads.slice(3).map(names).join(" and then ")}, each read ` +
+    "once after its dev reading; theirs are the results that lead Results. " : "") + "Each candidate was " +
     "read once, after its other conditions were computed, and the set was never used to choose a model, an epoch " +
     "or a blend weight. Run 4, both RL rounds and the RL blend stopped at their pick on the dev sets, so none of " +
     "them was read " +

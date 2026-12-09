@@ -2678,7 +2678,7 @@ def collect_after(work: Path) -> dict:
     }
     # LoCoMo-200 readings: each graded report adds the models it answered for the first time.
     reads, seen = [], set()
-    for folder in ("graded", "graded-locomo2e2", "graded-interp-a070", "graded-e1"):
+    for folder in ("graded", "graded-locomo2e2", "graded-interp-a070", "graded-e1", "graded-f"):
         models = sorted({k.split(":")[0] for k in _read_json(loc / folder / "report.json")["runs"]} - seen)
         seen |= set(models)
         reads.append({"report": folder, "models": models})
@@ -2795,6 +2795,11 @@ def _write_js(path: Path, name: str, payload: dict) -> None:
 
 REALWORK_MD_SHA = "e8476feb977c"  # halo-design/dev-run-realwork.md as frozen on 8 Dec
 REALWORK_LABEL_NOTE_SHA = "3debe8ebc1ff"  # halo-eval/bench/NOTE-lme-source-label.md, 9 Dec
+REALWORK_F_SHAS = {  # halo-train/realwork/attrib/fdev: F's dev reading, its verdict and the attribution check
+    "VERDICT.md": "42c7439f703b",
+    "scored/report.json": "a69c87075ebd",
+    "attrib-scored/report.json": "ce5385567ee0",
+}
 REALWORK_MODELS = (
     "s",
     "e1",
@@ -2812,6 +2817,97 @@ def _md_row(text: str, label: str) -> list[str]:
     if not rows:
         raise SystemExit(f"realwork: no row {label!r} in the frozen report")
     return [c.replace("**", "").strip() for c in rows[-1].split("|")[1:-1]]
+
+
+def _realwork_f(work: Path, e1e2: dict, e1_out: dict) -> tuple[dict, dict, dict]:
+    """F, E1 continued on agent-heavy sessions under its own rule (stamped 9 Dec), from its dev reading: the same
+    measures as S, E1 and E2, its pick conditions, and the attribution check beside E1. F's report scores S and E1
+    again from the judge cache; they must equal the frozen E1/E2 report, except S's dev-200 picker count, which F's
+    scoring took from the three verdicts re-judged on 8 Dec (79 to 76) that the frozen report set aside."""
+    fdev = work / "halo-train" / "realwork" / "attrib" / "fdev"
+    for name, pin in REALWORK_F_SHAS.items():
+        if not _sha256(fdev / name).startswith(pin):
+            raise SystemExit(f"realwork F: {name} is not the file of F's verdict ({_sha256(fdev / name)[:12]})")
+    rep = _read_json(fdev / "scored" / "report.json")["models"]
+    verdict = (fdev / "VERDICT.md").read_text()
+    ask, vb = _md_row(verdict, "Ask-dev score (of 200)"), _md_row(verdict, "4c verbatim %, stamped (bar 97.5)")
+    if int(ask[3]) != rep["f"]["ask"]["score"] or float(vb[3].split()[0]) != rep["f"]["picker"]["verbatim"]:
+        raise SystemExit("realwork F: VERDICT.md and its report disagree on F")
+    if "F passes (a) and (b), so F is picked over E1" not in verdict:
+        raise SystemExit("realwork F: VERDICT.md no longer picks F")
+    rejudged = {}
+    for m in ("s", "e1"):
+        for task in ("ask", "picker", "sleep"):
+            for k, v in e1e2[m][task].items():
+                if k in rep[m][task] and rep[m][task][k] != v:
+                    rejudged[f"{m}.{task}.{k}"] = [v, rep[m][task][k]]
+    if rejudged != {"s.picker.dev200_right": [79, 76]}:
+        raise SystemExit(
+            f"realwork F: F's report differs from the frozen report beyond S's re-judged picker: {rejudged}"
+        )
+    a, p, s, pick = rep["f"]["ask"], rep["f"]["picker"], rep["f"]["sleep"], rep["f"]["pick"]
+    names = [c[0] for c in e1_out["conditions"]]
+    if list(pick["conditions"]) != names:
+        raise SystemExit("realwork F: F's conditions are not E1's")
+    conds = []
+    for (name, value, bar, ok), e1c in zip(
+        ([k, *v] for k, v in pick["conditions"].items()), e1_out["conditions"], strict=True
+    ):
+        if name.startswith("4a"):  # judged against the frozen bar, S's 79 less 3, not the re-judged 76 less 3
+            if bar != 73 or e1c[2] != 76:
+                raise SystemExit("realwork F: the 4a bars are not 73 and 76")
+            bar, ok = e1c[2], value >= e1c[2]
+        conds.append([name, value, bar, ok])
+    f = {
+        "ask": {k: a[k] for k in e1_out["ask"]},
+        "picker": {k: p[k] for k in e1_out["picker"]},
+        "sleep": {
+            "recall": s["recall"],
+            "gold_facts": s["gold_facts"],
+            "conversations": s["conversations"],
+            "precision": s["precision"],
+            "precision_judged": s["precision"],
+            "bounds": None,
+            "judged_chunks": s["chunks"],
+            "unjudged_chunks": 0,
+        },
+        "conditions": conds,
+        "bootstrap": pick["bootstrap"],
+        "eligible": all(c[3] for c in conds) and pick["eligible"],
+    }
+    at = _read_json(fdev / "attrib-scored" / "report.json")
+    keep = (
+        "sessions",
+        "chunks",
+        "relayed_found",
+        "relayed_gold",
+        "relayed_recall",
+        "own_found",
+        "own_gold",
+        "own_recall",
+        "leaks",
+        "statements",
+        "statements_per_chunk",
+    )
+    attrib = {
+        "models": {m: {k: at["models"][m][k] for k in keep} for m in ("e1", "f")},
+        "condition_b": at["condition_b"],
+        "judge": at["judge"].split("/")[-1],
+        "votes": 3,
+        "source": "halo-train/realwork/attrib/fdev/attrib-scored/report.json",
+        "sha256": _sha256(fdev / "attrib-scored" / "report.json"),
+    }
+    if not attrib["condition_b"]["pass"]:
+        raise SystemExit("realwork F: the attribution condition does not pass")
+    note = {
+        "source": "halo-train/realwork/attrib/fdev/VERDICT.md",
+        "sha256": _sha256(fdev / "VERDICT.md"),
+        "report_sha256": _sha256(fdev / "scored" / "report.json"),
+        "s_picker_rejudged": rejudged["s.picker.dev200_right"],
+        "checkpoint": "sft-attrib-f-merged-183-rebuild",
+        "label": F_LABEL,
+    }
+    return f, attrib, note
 
 
 def collect_realwork(work: Path) -> dict:
@@ -2874,6 +2970,7 @@ def collect_realwork(work: Path) -> dict:
             out[m]["conditions"] = [[k, *v] for k, v in pick["conditions"].items()]
             out[m]["bootstrap"] = pick["bootstrap"]
             out[m]["eligible"] = pick["eligible"]
+    out["f"], attrib, f_note = _realwork_f(work, models, out["e1"])
     label_path = work / "halo-eval" / "bench" / "NOTE-lme-source-label.md"
     label_sha = _sha256(label_path)
     if not label_sha.startswith(REALWORK_LABEL_NOTE_SHA):
@@ -2894,6 +2991,13 @@ def collect_realwork(work: Path) -> dict:
         "source": "halo-eval/bench/NOTE-lme-source-label.md",
         "sha256": label_sha,
     }
+    # F's dev reading read the same banks file, so F met the same label; F's Ask rows replay E1's ("import").
+    banks_sha = re.search(r"sha256 `([0-9a-f]{12})`", note).group(1)
+    plan_f = _read_json(work / "halo-train" / "realwork" / "attrib" / "fdev" / "plan-f.json")
+    banks = Path(plan_f["inputs"]["banks"])
+    label["also_f"] = banks.name == "ask-dev.banks.jsonl" and _sha256(banks).startswith(banks_sha)
+    if not label["also_f"]:
+        raise SystemExit("realwork: F's dev reading did not read the banks the label note names")
     if label["lme_questions"] + label["locomo_questions"] != models["s"]["ask"]["questions"]:
         raise SystemExit("realwork: the label note's question counts do not add up to Ask-dev")
     if "The paired comparisons stand" not in note or "The size of the effect is not measured" not in note:
@@ -2902,7 +3006,14 @@ def collect_realwork(work: Path) -> dict:
     judge = re.search(r"([\d,]+) calls, \*\*([\d.]+) USD\*\*", text)
     job = _read_json(work / "halo-writeup" / "realwork-train-job.json")
     data: dict[str, dict] = {}
+    f_data: dict[str, dict] = {}
     for led in sorted((work / "halo-train" / "realwork").glob("*/*.ledger.jsonl")):
+        if led.parent.name == "attrib":  # F's own data: agent sessions and their targets, counted apart below
+            for row in _read_jsonl(led):
+                slot = f_data.setdefault(row["provider"], {"calls": 0, "usd": 0.0})
+                slot["calls"] += 1
+                slot["usd"] += row["usd"]
+            continue
         for row in _read_jsonl(led):
             if row["provider"] == "openai":
                 continue
@@ -2917,6 +3028,8 @@ def collect_realwork(work: Path) -> dict:
         "rule": "competition/train/accept-rule-realwork.md",
         "models": out,
         "label_note": label,
+        "attrib": attrib,
+        "f_note": f_note,
         "costs": {
             "train": {
                 "platform": job["platform"],
@@ -2934,6 +3047,15 @@ def collect_realwork(work: Path) -> dict:
             "data": {
                 k: {"calls": v["calls"], "usd": round(v["usd"], 2), "basis": "MEASURED"} for k, v in data.items()
             },
+            # Baseten's figure is its ledger's; the HF router's is our price table times the tokens (the rule's note)
+            "f_data": {
+                k: {
+                    "calls": v["calls"],
+                    "usd": round(v["usd"], 2),
+                    "basis": "MEASURED" if k == "baseten" else "ESTIMATE",
+                }
+                for k, v in f_data.items()
+            },
         },
     }
 
@@ -2942,6 +3064,10 @@ CICADA_TEST_SCHEMA = "halo-cicada-test/1"
 CICADA_TEST_LABEL = (
     "E1 failed our stamped quote condition (96.8 vs 97.5, quote in the named hit) and passed it under Cicada's own "
     "definition (99.0); tested by owner override after the dev reading"
+)
+F_LABEL = (
+    "F: E1 continued on agent-heavy sessions to keep agents' words out of the person's facts; picked under its rule "
+    "stamped 9 Dec before training"
 )
 CICADA_TEST_ARMS = ("candidate", "sonnet")  # the W(0.7) trial of 7 Dec is not an arm here and stays off the page
 CICADA_TEST_COUNTS = ("right", "answerable", "invented", "unanswerable")
@@ -2974,10 +3100,8 @@ def collect_cicada_test(path: Path | None) -> dict:
     need(raw.get("schema") == CICADA_TEST_SCHEMA, f"schema is not {CICADA_TEST_SCHEMA}")
     need(raw.get("candidate") in ("E1", "F"), "candidate is neither E1 nor F")
     need(isinstance(raw.get("label"), str) and raw["label"].strip(), "no label")
-    if raw["candidate"] == "E1":
-        need(raw["label"] == CICADA_TEST_LABEL, "E1's label is not the override label, verbatim")
-    else:
-        raise SystemExit("cicada test: candidate F has no dev reading on the page yet; add it before its test result")
+    want = CICADA_TEST_LABEL if raw["candidate"] == "E1" else F_LABEL
+    need(raw["label"] == want, f"{raw['candidate']}'s label is not its label on the page, verbatim")
     need(isinstance(raw.get("publish_counts"), bool), "publish_counts is not true or false")
     need(re.fullmatch(r"[0-9a-f]{64}", str(raw.get("model_sha256", ""))) is not None, "model_sha256 is not a sha256")
     out: dict = {"candidate": raw["candidate"], "label": raw["label"], "ran": str(raw.get("ran", ""))}
@@ -3021,10 +3145,10 @@ def collect_cicada_test(path: Path | None) -> dict:
     return out
 
 
-BENCH_SHAS = {  # halo-eval/bench as posted on 9 Dec: the report in words and the two page files
-    "RESULTS.md": "40bd671c7802",
-    "locomo200.json": "cdc5dd0c1a8c",
-    "longmemeval_s.json": "c6660575929f",
+BENCH_SHAS = {  # halo-eval/bench as posted on 9 Dec with F added at 20:10: the report in words and the two page files
+    "RESULTS.md": "098a5773833d",
+    "locomo200.json": "9f94b225148a",
+    "longmemeval_s.json": "9e094c6a8ab4",
 }
 LME_TYPES = (
     "single-session-user",
@@ -3034,6 +3158,10 @@ LME_TYPES = (
     "knowledge-update",
     "temporal-reasoning",
 )
+BENCH_TUNED = ("e1", "f")  # the real-work checkpoints read on the public benchmarks; S and the base are the references
+LOCOMO_RUN = {"e1": "e1:arm", "f": "f:arm", "base": "base:arm", "s": "sftfinale3:arm"}
+LOCOMO_PAIRS = ("f-haiku", "f-e1", "f-base", "f-s", "e1-haiku", "e1-base", "e1-s")
+LME_PAIRS = ("e1-f", "f-base", "f-s", "e1-base", "e1-s", "s-base")
 
 
 def _negate(p: dict) -> dict:
@@ -3050,47 +3178,67 @@ def _negate(p: dict) -> dict:
     }
 
 
+def _bench_spend(text: str) -> dict:
+    """The benchmark readings' spend from RESULTS.md's Cost section: Hugging Face from the credit page, the judge's
+    from its ledgers."""
+    hf = [float(x) for x in re.findall(r"HF Jobs(?:, F)?: \*\*([\d.]+) USD\*\* \(credit page", text)]
+    oa = [float(x) for x in re.findall(r"OpenAI judge, [^:]+: \*\*([\d.]+) USD\*\*", text)]
+    if len(hf) != 2 or len(oa) != 2:
+        raise SystemExit("bench: RESULTS.md's Cost section no longer gives two HF jobs and two judge figures")
+    return {"hf_usd": round(sum(hf), 2), "hf_jobs": len(hf), "openai_usd": round(sum(oa), 2), "basis": "MEASURED"}
+
+
 def collect_bench(work: Path) -> dict:
     """The two public memory benchmarks, LoCoMo-200 on Cicada's picker-local arm and LongMemEval_S on 100 held-out
-    questions, from halo-eval/bench's page files. Each figure is checked against the report it names: LoCoMo against
-    the graded reports, LongMemEval recounted from the per-question labels and the question set."""
+    questions, from halo-eval/bench's page files, for E1 and F beside the base and S. Each figure is checked against
+    the report it names: LoCoMo against the graded reports, LongMemEval recounted from the per-question labels and the
+    question set."""
     bench, loc = work / "halo-eval" / "bench", work / "halo-eval" / "cicada-locomo"
     for name, pin in BENCH_SHAS.items():
         if not _sha256(bench / name).startswith(pin):
             raise SystemExit(f"bench: {name} is not the file posted on 9 Dec ({_sha256(bench / name)[:12]})")
-    found = re.search(r"\*\*E1\*\* \(`([^`]+)`\)", (bench / "RESULTS.md").read_text())
-    if not found:
-        raise SystemExit("bench: RESULTS.md does not name E1's checkpoint")
-    e1_name = found.group(1)
+    results = (bench / "RESULTS.md").read_text()
+    ckpt = {}
+    for m, tag in (("e1", "E1"), ("f", "F")):
+        found = re.search(rf"\*\*{tag}\*\* \(`([^`]+)`", results)
+        if not found:
+            raise SystemExit(f"bench: RESULTS.md does not name {tag}'s checkpoint")
+        ckpt[m] = found.group(1)
 
     lo = _read_json(bench / "locomo200.json")
     for key, src in lo["sources"].items():
         if _sha256(work / "halo-eval" / src["file"]) != src["sha256"]:
             raise SystemExit(f"bench: {src['file']} is not the report locomo200.json read ({key})")
-    g1, g0 = _read_json(loc / "graded-e1" / "report.json"), _read_json(loc / "graded" / "report.json")
+    g0 = _read_json(loc / "graded" / "report.json")
+    g1 = _read_json(loc / "graded-e1" / "report.json")
+    gf = _read_json(loc / "graded-f" / "report.json")
     keys = ("questions", "right", "verbatim_share", "abstained", "picks", "picks_exact")
-    for m, run in (("e1", "e1:arm"), ("base", "base:arm"), ("s", "sftfinale3:arm")):
-        if any(lo["models"][m][k] != g1["runs"][run][k] for k in keys):
-            raise SystemExit(f"bench: LoCoMo-200 {m} differs from graded-e1/report.json")
-        if m != "e1" and lo["models"][m]["right"] != g0["runs"][run]["right"]:
+    for m, run in LOCOMO_RUN.items():
+        if any(lo["models"][m][k] != gf["runs"][run][k] for k in keys):
+            raise SystemExit(f"bench: LoCoMo-200 {m} differs from graded-f/report.json")
+        if m != "f" and any(g1["runs"][run][k] != gf["runs"][run][k] for k in keys):
+            raise SystemExit(f"bench: LoCoMo-200 {m} differs between graded-e1 and graded-f")
+        if m in ("base", "s") and lo["models"][m]["right"] != g0["runs"][run]["right"]:
             raise SystemExit(f"bench: LoCoMo-200 {m} differs from the 5 Dec reading")
-    if (
-        lo["models"]["haiku_stored"]["right"]
-        != g1["haiku"]["right_gpt5mini_judge"]
-        != g0["haiku"]["right_gpt5mini_judge"]
-    ):
+    haiku = {g["haiku"]["right_gpt5mini_judge"] for g in (g0, g1, gf)}
+    if haiku != {lo["models"]["haiku_stored"]["right"]}:
         raise SystemExit("bench: Haiku's LoCoMo-200 count differs between the reports")
-    pr = g1["paired_runs"]
-    expect = {
-        "e1-haiku": g1["paired_vs_haiku"]["e1:arm"],
-        "e1-base": _negate(pr["base:arm - e1:arm"]),
-        "e1-s": _negate(pr["sftfinale3:arm - e1:arm"]),
-    }
-    for k, v in expect.items():
-        if any(lo["paired"][k][f] != v[f] for f in ("a_right", "b_right", "only_a", "only_b", "diff", "low", "high")):
-            raise SystemExit(f"bench: LoCoMo-200 pair {k} differs from graded-e1/report.json")
-    if lo["read"]["number"] != 4 or lo["read"]["models"] != ["e1"]:
-        raise SystemExit("bench: LoCoMo-200's reading is not the 4th, of E1 alone")
+    pr = gf["paired_runs"]
+
+    def expect(k: str) -> dict:
+        a, b = k.split("-")
+        if b == "haiku":
+            return gf["paired_vs_haiku"][LOCOMO_RUN[a]]
+        fwd = f"{LOCOMO_RUN[a]} - {LOCOMO_RUN[b]}"
+        return pr[fwd] if fwd in pr else _negate(pr[f"{LOCOMO_RUN[b]} - {LOCOMO_RUN[a]}"])
+
+    fields = ("a_right", "b_right", "only_a", "only_b", "diff", "low", "high", "mcnemar_p")
+    for k in LOCOMO_PAIRS:
+        if any(lo["paired"][k][f] != expect(k)[f] for f in fields):
+            raise SystemExit(f"bench: LoCoMo-200 pair {k} differs from graded-f/report.json")
+    reads = sorted((r["number"], r["report"], tuple(r["models"])) for r in lo["reads"])
+    if reads != [(4, "graded-e1", ("e1",)), (5, "graded-f", ("f",))]:
+        raise SystemExit("bench: LoCoMo-200's readings are not E1's 4th and F's 5th")
 
     lme = _read_json(bench / "longmemeval_s.json")
     rep_path = work / "halo-eval" / lme["sources"]["report"]["file"]
@@ -3103,7 +3251,7 @@ def collect_bench(work: Path) -> dict:
     if sorted(lme["types"]) != sorted(LME_TYPES) or lme["parts"] != {"dev": 60, "unread": 40}:
         raise SystemExit("bench: LongMemEval_S types or parts changed")
     lme_models = {}
-    for m in ("e1", "base", "s"):
+    for m in (*BENCH_TUNED, "base", "s"):
         right = rep["per_question"][m]
         if set(right) != set(qs):
             raise SystemExit(f"bench: {m}'s labels are not the 100 questions")
@@ -3130,43 +3278,51 @@ def collect_bench(work: Path) -> dict:
         got["errors"], got["empty"] = mine["errors"], mine["empty_answers"]
         lme_models[m] = got
     lme_pairs = {}
-    for k, v in lme["paired"].items():
+    for k in LME_PAIRS:
         a, b = k.split("-")
+        if k in lme["paired"]:
+            v = {**lme["paired"][k], "low": lme["paired"][k]["lo"], "high": lme["paired"][k]["hi"]}
+        else:
+            w = lme["paired"][f"{b}-{a}"]
+            v = {"diff": -w["diff"], "low": -w["hi"], "high": -w["lo"], "mcnemar_p": w["mcnemar_p"]}
         ra, rb = rep["per_question"][a], rep["per_question"][b]
         only_a = sum(ra[q] and not rb[q] for q in qs)
         only_b = sum(rb[q] and not ra[q] for q in qs)
-        if (only_a, only_b, only_a - only_b) != (v["only_a"], v["only_b"], v["diff"]):
+        if only_a - only_b != v["diff"]:
             raise SystemExit(f"bench: LongMemEval_S pair {k} does not recount")
         lme_pairs[k] = {
             "diff": v["diff"],
-            "low": v["lo"],
-            "high": v["hi"],
+            "low": v["low"],
+            "high": v["high"],
             "only_a": only_a,
             "only_b": only_b,
             "mcnemar_p": v["mcnemar_p"],
         }
     return {
-        "e1_checkpoint": e1_name,
+        "checkpoints": ckpt,
+        "e1_checkpoint": ckpt["e1"],
         "e1_label": CICADA_TEST_LABEL,
+        "f_label": F_LABEL,
         "source": "halo-eval/bench/RESULTS.md",
         "sha256": _sha256(bench / "RESULTS.md"),
+        "spend": _bench_spend(results),
         "locomo": {
             "method": lo["method"],
             "judge": lo["judge"].split("/")[-1],
             "models": {
                 "haiku": {"right": lo["models"]["haiku_stored"]["right"], "questions": 200},
-                **{m: {k: lo["models"][m][k] for k in keys} for m in ("e1", "base", "s")},
+                **{m: {k: lo["models"][m][k] for k in keys} for m in (*BENCH_TUNED, "base", "s")},
             },
             "paired": {
                 k: {f: lo["paired"][k][f] for f in ("diff", "low", "high", "only_a", "only_b", "mcnemar_p")}
-                for k in ("e1-haiku", "e1-base", "e1-s")
+                for k in LOCOMO_PAIRS
             },
-            "read_number": lo["read"]["number"],
-            "latency": g1["runs"]["e1:arm"]["gpu_latency_s"],
-            "unparsed": g1["runs"]["e1:arm"]["unparsed"],
+            "reads": {r["report"]: r["number"] for r in lo["reads"]},
+            "latency": {m: gf["runs"][LOCOMO_RUN[m]]["gpu_latency_s"] for m in BENCH_TUNED},
+            "unparsed": sum(gf["runs"][LOCOMO_RUN[m]]["unparsed"] for m in BENCH_TUNED),
             "source": "halo-eval/bench/locomo200.json",
             "sha256": _sha256(bench / "locomo200.json"),
-            "report_sha256": lo["sources"]["graded-e1"]["sha256"],
+            "report_sha256": lo["sources"]["graded-f"]["sha256"],
         },
         "lme": {
             "method": lme["method"],
