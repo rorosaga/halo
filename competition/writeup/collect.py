@@ -2819,6 +2819,58 @@ def _md_row(text: str, label: str) -> list[str]:
     return [c.replace("**", "").strip() for c in rows[-1].split("|")[1:-1]]
 
 
+REALWORK_FEVAL_SHAS = {
+    "VERDICT.md": "89f0e964a3f9",
+    "out/f-heldout/report.json": "923d3b42e89e",
+    "out/full-base-vs-f/compare_general.json": "4773a40cb629",
+}
+
+
+def _realwork_feval(work: Path) -> dict:
+    """F through the competition's own eval and the general check, under the submission switch rule: every figure from
+    the held-out report and the general comparison, each checked against the verdict that read them."""
+    folder = work / "halo-train" / "realwork" / "attrib" / "feval"
+    for name, pin in REALWORK_FEVAL_SHAS.items():
+        if not _sha256(folder / name).startswith(pin):
+            raise SystemExit(f"realwork: {name} of F's eval is not the one pinned ({pin})")
+    verdict = (folder / "VERDICT.md").read_text()
+    rep = _read_json(folder / "out" / "f-heldout" / "report.json")
+    gen = _read_json(folder / "out" / "full-base-vs-f" / "compare_general.json")
+    acr, boot = rep["across_seeds"], rep["bootstrap"]
+    if rep["items_sha256"][:12] != "a4c9498066ad" or rep["mode"] != "chunked" or rep["sampling"]["seeds"] != [0, 1, 2]:
+        raise SystemExit("realwork: F's held-out run is not S's split, mode and seeds")
+    score, leak = acr["score"]["mean"], acr["leak_rate"]["mean"]
+    bar_score = float(re.search(r"mean of 3 seeds >= ([\d.]+)", verdict).group(1))
+    bar_leak = float(re.search(r"leak rate <= ([\d.]+)%", verdict).group(1))
+    if f"**{score:.2f}**" not in verdict or f"**{100 * leak:.2f}%**" not in verdict:
+        raise SystemExit("realwork: F's held-out score or leak rate differs from its verdict")
+    if "S stays the submission" not in verdict or gen["passes"] or score >= bar_score or 100 * leak <= bar_leak:
+        raise SystemExit("realwork: F's eval verdict does not read as the report says")
+    for part, x in gen["parts"].items():
+        if f"| {x['n']} | {x['base']} | {x['tuned']} |" not in verdict:
+            raise SystemExit(f"realwork: F's general part {part} differs from its verdict")
+    return {
+        "source": "halo-train/realwork/attrib/feval/VERDICT.md",
+        "sha256": _sha256(folder / "VERDICT.md"),
+        "report_sha256": _sha256(folder / "out" / "f-heldout" / "report.json"),
+        "general_sha256": _sha256(folder / "out" / "full-base-vs-f" / "compare_general.json"),
+        "served": rep["served"],
+        "seeds": len(rep["sampling"]["seeds"]),
+        "score": score,
+        "score_std": acr["score"]["std"],
+        "score_low": boot["score"]["low"],
+        "score_high": boot["score"]["high"],
+        "recall": acr["recall"]["mean"],
+        "precision": acr["precision"]["mean"],
+        "leak_rate": leak,
+        "truncated_rate": acr["truncated_rate"]["mean"],
+        "bars": {"score": bar_score, "leak_pct": bar_leak},
+        "general": gen["parts"],
+        "general_passes": gen["passes"],
+        "basis": "MEASURED",
+    }
+
+
 def _realwork_f(work: Path, e1e2: dict, e1_out: dict) -> tuple[dict, dict, dict]:
     """F, E1 continued on agent-heavy sessions under its own rule (stamped 9 Dec), from its dev reading: the same
     measures as S, E1 and E2, its pick conditions, and the attribution check beside E1. F's report scores S and E1
@@ -3046,6 +3098,7 @@ def collect_realwork(work: Path) -> dict:
         "label_note": label,
         "attrib": attrib,
         "f_note": f_note,
+        "f_eval": _realwork_feval(work),
         "costs": {
             "train": {
                 "platform": job["platform"],

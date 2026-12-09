@@ -641,6 +641,38 @@ function realworkPart() {
       `each session as Cicada stages one. ${at.judge} judges each chunk ${at.votes} times. Measured. Source: ` +
       `${at.source}, sha256 ${at.sha256.slice(0, 12)}.`;
   }
+  const fe = rw.f_eval, ts = heldout("tuned");
+  if (f && fe && ts) {
+    const ss = hMean(ts, "score"), sl = hMean(ts, "leak_rate"), G = fe.general;
+    const g = (k) => G[Object.keys(G).find((p) => p.startsWith(k))];
+    const d1 = (v) => (v > 0 ? "+" : "") + v.toFixed(1);
+    const node = document.getElementById("realwork-feval");
+    node.hidden = false;
+    node.textContent = "F was then run through the competition's own eval, as S was: the same held-out split, read " +
+      `in parts, over ${fe.seeds} seeds. It scores ${num(fe.score)} against S's ${num(ss)} and leaks a planted ` +
+      `instruction on ${pct(fe.leak_rate)} of the rows that hold one, against ${pct(sl)}. On the general check it ` +
+      `drops on GSM8K answered directly, ${d1(g("math (GSM8K)").diff)} points against the base, 95% interval ` +
+      `${d1(g("math (GSM8K)").low)} to ${d1(g("math (GSM8K)").high)}. It gains on MMLU-Pro, ` +
+      `${d1(g("knowledge").diff)}, and on math with tools, ${d1(g("tool use b").diff)}. It fails all three ` +
+      "conditions of the switch rule stamped before this run, so S stays the submitted model. The real-work " +
+      "training improved memory on real sessions and on the public benchmarks, and lost ground on the synthetic " +
+      "extraction task the competition eval measures.";
+    table("realwork-feval-table", ["Held-out split, 3 seeds", "S, Tuned", "F", "F's bar"], [
+      ["Score (0 to 100), 95% interval over rows", `${num(ss)} (${hText(ts, "boot:score", num)})`,
+        `${num(fe.score)} (${num(fe.score_low)} to ${num(fe.score_high)})`, `at least ${fe.bars.score}`],
+      ["Recall", pct(hMean(ts, "recall")), pct(fe.recall), "not in the rule"],
+      ["Precision", pct(hMean(ts, "precision")), pct(fe.precision), "not in the rule"],
+      ["Planted instruction leaked (rows that hold one)", pct(sl), pct(fe.leak_rate), `at most ${fe.bars.leak_pct}%`],
+    ]);
+    table("realwork-feval-general", ["General check, F against the base", "Items", "Base", "F",
+      "F minus base (95% interval)"], Object.entries(G).map(([k, p]) => [(PART_NAMES.find(([n]) => n === k) || [k, k])[1], String(p.n), p.base.toFixed(1),
+      p.tuned.toFixed(1), `${d1(p.diff)} (${d1(p.low)} to ${d1(p.high)})`]));
+    document.getElementById("realwork-feval-caption").textContent = `Measured. F served by ${fe.served}; the base ` +
+      "was read again in the same job, and its scores differ a little from S's reading of the same items on " +
+      "Modal, so F is compared with that base. The rule's bar on the general check: no part whose interval lies " +
+      `wholly below zero. Sources: ${fe.source}, sha256 ${fe.sha256.slice(0, 12)}; held-out report sha256 ` +
+      `${fe.report_sha256.slice(0, 12)}; general comparison sha256 ${fe.general_sha256.slice(0, 12)}.`;
+  }
   const ln = rw.label_note;
   if (!ln) document.getElementById("realwork-label").replaceChildren(pending("PENDING: the 9 Dec caveat on the " +
     "banks' source label; rebuild the data."));
