@@ -64,6 +64,11 @@ GB_SMALL=1         # a dataset folder, a samples file or one adapter checkpoint
 GB_GGUF=6          # one Q4_K_M of the 8B (5.2 GB) and its report
 
 # bucket_has PATH: PATH (/mnt/halo/... or bucket-relative) is a file or a non-empty folder in the bucket.
+# The job id in `hf jobs run`'s output: "id: X" from the current hf CLI, "id=X" from older ones.
+job_id() {
+  { grep -oE '(^|[[:space:]])id[=:][[:space:]]*[0-9a-f]{24}' | grep -oE '[0-9a-f]{24}' | head -1; } || true # none: empty
+}
+
 bucket_has() {
   [[ -n $("${hf[@]}" buckets ls "$NS/halo-runs/${1#/mnt/halo/}" -q 2>/dev/null) ]]
 }
@@ -196,7 +201,7 @@ case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, 
         python3 /opt/hc/competition/eval/hf_chain.py run /mnt/halo/eval/chains/plans/$name.json $name")
     echo "$launched"
     if [[ $needs == *general=1* ]]; then # Halo's eval_env.py, from the Halo image, as modal_eval's general_halo_client
-      gpu_job=$(sed -n 's/^id=\([0-9a-f]*\).*/\1/p' <<<"$launched")
+      gpu_job=$(job_id <<<"$launched")
       [[ -n $gpu_job || -n $dry ]] || { echo "no GPU job id in the launch output" >&2; exit 1; }
       JOB_FLAVOR=cpu-upgrade job hc-chain-halo "${minutes}m" "$dry" \
         --secrets HF_TOKEN -e CHAIN_GPU_JOB="${gpu_job:-DRY-RUN}" "${EVAL_MOUNTS[@]}" \

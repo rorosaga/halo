@@ -72,6 +72,9 @@ def _read_done(path: Path) -> dict:
 def collect(jobs: list[tuple], ask, out_path: Path, model: str, concurrency: int) -> dict:
     """Run ``ask(payload)`` for each (id, payload) whose reply is missing, failed or stale; append each reply to
     ``out_path`` and return all replies by id."""
+    from memeval.runner import check_one_model  # noqa: PLC0415  memeval sits one folder up (sys.path above)
+
+    check_one_model(out_path, model)
     done = _read_done(out_path)
     todo = [(jid, payload) for jid, payload in jobs if done.get(jid, {}).get("request_sha") != _sha(payload)]
     lock = threading.Lock()

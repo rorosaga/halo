@@ -32,7 +32,13 @@ from memeval.match import (  # noqa: E402
     statement_ok,
 )
 from memeval.prompt import build_messages  # noqa: E402
-from memeval.runner import Budget, generate_replies, resolve_reply_mode, score_replies  # noqa: E402
+from memeval.runner import (  # noqa: E402
+    Budget,
+    check_one_model,
+    generate_replies,
+    resolve_reply_mode,
+    score_replies,
+)
 from memeval.runner import run as run_memeval  # noqa: E402
 from memeval.schema import parse_output  # noqa: E402
 from memeval.score import across_seeds, aggregate, bootstrap_intervals, breakdown, score_item  # noqa: E402
@@ -532,6 +538,38 @@ class RunnerTests(unittest.TestCase):
             generate_replies(items, fake, 0, out, **kwargs)
             self.assertEqual(fake.calls, [len(items), 0])
             self.assertEqual(len(out.read_text().splitlines()), len(items))
+
+    def test_a_second_model_in_the_same_folder_is_refused_not_scored_on_the_first_ones_replies(self):
+        items = list(ITEMS.values())
+        kwargs = {
+            "temperature": 0,
+            "top_p": 1,
+            "max_tokens": 8,
+            "json_mode": False,
+            "concurrency": 1,
+            "budget": Budget(None, None, None),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "replies_seed0.jsonl"
+            generate_replies(items, _BatchedFake(), 0, out, **kwargs)
+            before = out.read_text()
+            other = _BatchedFake()
+            other.model = "another/model"
+            with self.assertRaises(SystemExit) as caught:
+                generate_replies(items, other, 0, out, **kwargs)
+            self.assertIn("another/model", str(caught.exception))
+            self.assertIn("own output folder", str(caught.exception))
+            self.assertEqual(other.calls, [])  # nothing asked, nothing appended
+            self.assertEqual(out.read_text(), before)
+
+    def test_check_one_model_ignores_rows_without_a_model_and_a_missing_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "replies.jsonl"
+            check_one_model(path, "m")
+            path.write_text(json.dumps({"id": "a"}) + "\n" + json.dumps({"id": "b", "model": "m"}) + "\n\n")
+            check_one_model(path, "m")
+            with self.assertRaises(SystemExit):
+                check_one_model(path, "n")
 
 
 class _RefusingFake:

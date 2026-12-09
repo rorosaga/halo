@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from memeval.client import ChatClient
+from memeval.runner import check_one_model
 from picker.rows import load_rows
 from picker.score import breakdown, score_row
 
@@ -31,6 +32,7 @@ def _replies(path: Path) -> dict[str, dict]:
 
 
 def _ask(rows: list[dict], client: ChatClient, seed: int, path: Path, args) -> dict[str, dict]:
+    check_one_model(path, args.model)
     done = {k: v for k, v in _replies(path).items() if v.get("error") is None}
     todo = [r for r in rows if r["id"] not in done]
     params = {"temperature": args.temperature, "top_p": 1.0, "max_tokens": args.max_tokens, "seed": seed}

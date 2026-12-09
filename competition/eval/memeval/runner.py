@@ -33,6 +33,24 @@ def _prompt_sha(messages: list[dict]) -> str:
     return hashlib.sha256(json.dumps(messages, sort_keys=True).encode()).hexdigest()[:16]
 
 
+def check_one_model(path: Path, model: str) -> None:
+    """Refuse a replies file that holds another model's replies. A reply is reused by item id and prompt only, so a
+    second model run into the same folder would be scored on the first model's replies without asking it at all."""
+    if not path.exists():
+        return
+    others = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.strip() and (got := json.loads(line).get("model")) is not None and got != model:
+            others.add(got)
+    if others:
+        raise SystemExit(
+            f"{path} holds replies of {', '.join(sorted(others))}, not of {model}. Replies are reused by item id and "
+            "prompt, not by model, so this run would score the other model's replies. Give each model its own "
+            "output folder (run.sh's default, <HALO_SCRATCH or TMPDIR>/memeval/<model name>, does), or remove this "
+            "file."
+        )
+
+
 def _read_done(path: Path) -> dict[str, dict]:
     done = {}
     if path.exists():
@@ -129,6 +147,7 @@ def generate_replies(
         )
         return _prompt_sha(key)
 
+    check_one_model(out_path, client.model)
     done = _read_done(out_path)
     todo = [it for it in items if it["id"] not in done or done[it["id"]].get("prompt_sha") != sha(it)]
     by_id = {it["id"]: it for it in todo}

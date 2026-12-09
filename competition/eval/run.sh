@@ -22,8 +22,9 @@
 #                 waits for its longest reply, so a model that loops to MAX_TOKENS takes hours on the held-out split
 #   sglang        SGLang in this interpreter (inside the SGLang image): the route our held-out numbers come from
 #   docker        the public SGLang image, started through docker: the same, from a host with no torch
-# auto takes url when MEMEVAL_BASE_URL is set, else transformers where torch and transformers import, else docker.
-# Our held-out numbers: MEMEVAL_BACKEND=docker from a GPU host with docker, or MEMEVAL_BACKEND=sglang inside the image.
+# auto takes url when MEMEVAL_BASE_URL is set, else sglang where it imports (inside the SGLang image), else docker
+# where it runs (a GPU host), else transformers where torch and transformers import (inside the Halo training image,
+# which has neither SGLang nor a docker CLI). Our held-out numbers come from SGLang: docker or sglang.
 #
 # SGLang, not vLLM: SGLang 0.5.22 applies Ministral 3's llama-4 query scale from position 16,384 to the Hub release
 # and to a merged Halo export alike, while vLLM 0.32 applies it only on the params.json route, which an export lacks.
@@ -59,13 +60,21 @@ if [[ $ITEMS == https://* ]]; then
 fi
 ITEMS=$("$PY" -c "import os,sys; print(os.path.abspath(sys.argv[1]))" "$ITEMS")
 
-BACKEND=${MEMEVAL_BACKEND:-auto}
-if [[ $BACKEND == auto ]]; then
-  if [[ -n ${MEMEVAL_BASE_URL:-} ]]; then BACKEND=url
-  elif "$PY" -c "import torch, transformers" 2>/dev/null; then BACKEND=transformers
-  elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then BACKEND=docker
-  else echo "no way to run $MODEL here: no server URL, no torch and transformers, no docker" >&2; exit 2
+# The backend for MEMEVAL_BACKEND=auto, in the order the header gives: the SGLang routes our numbers come from first.
+pick_backend() {
+  if [[ -n ${MEMEVAL_BASE_URL:-} ]]; then echo url
+  elif "$PY" -c "import sglang" 2>/dev/null; then echo sglang
+  elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then echo docker
+  elif "$PY" -c "import torch, transformers" 2>/dev/null; then echo transformers
+  else echo "no way to run $MODEL here: no server URL, no SGLang, no docker, no torch and transformers" >&2; return 2
   fi
+}
+BACKEND=${MEMEVAL_BACKEND:-auto}
+[[ $BACKEND != auto ]] || BACKEND=$(pick_backend) || exit 2
+if [[ $BACKEND == docker ]] && ! command -v docker >/dev/null 2>&1; then
+  echo "MEMEVAL_BACKEND=docker needs a docker CLI, and this machine has none (the Halo image has none): leave" \
+    "MEMEVAL_BACKEND unset, or use sglang inside the SGLang image" >&2
+  exit 2
 fi
 echo "backend: $BACKEND   items: $ITEMS   out: $OUT" >&2
 
