@@ -35,6 +35,9 @@
 #       merged folder in the bucket, served at 16k and read on Ask-dev (realwork-ask's loop and simulator), the picker
 #       dev sets and Sleep-dev, into bucket eval/realwork/NAME; PLAN's inputs are local files and DIR Cicada's shared
 #       prompt folder, uploaded with the job (sha256 printed first; the job checks the prompts' against the rule)
+#   CICADA_SHARE=DIR STAMPED=TREE bash competition/train/hf_jobs.sh fdev PLAN ATTRIB_PLAN NAME MINUTES [--dry-run]
+#       F's dev reading: the stamped harness of TREE on PLAN (as the realwork lane), then attrib_dev.py's attribution
+#       reading of ATTRIB_PLAN's models with that same harness, in one job, into bucket eval/realwork/NAME
 #   bash competition/train/hf_jobs.sh gguf MERGED NAME CASES MINUTES [--dry-run]
 #       gguf_build.py on one CPU job (cpu-upgrade; JOB_FLAVOR overrides): llama.cpp at gguf_build.LLAMA_COMMIT, built in
 #       the job, converts the merged folder MERGED in the bucket to bf16 (kept in the job only) and Q4_K_M, into bucket
@@ -115,7 +118,7 @@ launch() {
 # The eval folder and the extraction prompt it loads, where modal_eval.py's images put them.
 EVAL_MOUNTS=(-v ./competition/eval:/opt/hc/competition/eval -v ./competition/data/gen:/opt/hc/competition/data/gen)
 
-case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, realwork, gguf, fetch or logs} in
+case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, realwork, fdev, gguf, fetch or logs} in
   setup)
     "${hf[@]}" buckets create halo-runs --private --exist-ok
     ;;
@@ -270,6 +273,55 @@ PY
       "$SGLANG_IMAGE" \
       bash -c "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; \
         python3 /opt/hc/competition/eval/realwork_dev.py run /opt/hc/realwork/plan.json /mnt/halo/eval/realwork/$name"
+    ;;
+  fdev)
+    # F's dev reading (accept-rule-realwork.md, note of 9 Dec): the stamped harness on PLAN (every set), then the
+    # attribution check (attrib_dev.py) on ATTRIB_PLAN's models, in one job. STAMPED is the stamped tree's folder
+    # (launch_watch.sh's trees/<commit>, overlay applied): its competition/eval and competition/data/gen are what the
+    # job runs for both readings; only attrib_dev.py comes from this checkout.
+    plan=${2:?PLAN file} aplan=${3:?ATTRIB_PLAN file} name=${4:?NAME} minutes=${5:?MINUTES} dry=${6:-}
+    share=${CICADA_SHARE:?set CICADA_SHARE to the folder of the shared Cicada prompt files}
+    stamped=${STAMPED:?set STAMPED to the stamped tree folder}
+    [[ $name =~ ^[a-z0-9][a-z0-9-]{0,36}$ ]] || { echo "NAME: lowercase letters, digits and dashes, 37 at most" >&2; exit 1; }
+    reads=$(python3 "$stamped/competition/eval/realwork_dev.py" check "$plan")
+    areads=$(python3 -c 'import json,sys; print(*[m["path"].removeprefix("/mnt/halo/") for m in json.load(open(sys.argv[1]))["models"]])' "$aplan")
+    for p in $reads $areads; do
+      bucket_has "$p/DONE" || { echo "no DONE in the bucket for $p" >&2; exit 1; }
+    done
+    ! bucket_has "eval/realwork/$name" || { echo "eval/realwork/$name exists: one reading per run" >&2; exit 1; }
+    need_storage "$GB_SMALL" 1
+    stage=$(mktemp -d)
+    mkdir -p "$stage/share/format-check"
+    cp competition/eval/attrib_dev.py "$stage/attrib_dev.py"
+    python3 - "$plan" "$aplan" "$stage" "$share" <<'PY'
+import hashlib, json, shutil, sys
+plan, aplan, stage, share = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])), sys.argv[3], sys.argv[4]
+sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()[:12]
+for reading, path in plan["inputs"].items():
+    shutil.copy(path, f"{stage}/{reading}.jsonl")
+    print(reading, sha(path), path)
+    plan["inputs"][reading] = f"/opt/hc/realwork/{reading}.jsonl"
+for f in ("ask-loop-system-prompt.txt", "ask-loop-tool-schemas.json", "ask-single-prompt-system.txt",
+          "stage1-extraction-system-prompt.txt", "stage1-extraction-schema.json",
+          "format-check/stage1-system-owner-block.txt"):
+    shutil.copy(f"{share}/{f}", f"{stage}/share/{f}")
+    print("share", sha(f"{share}/{f}"), f)
+plan["share"] = aplan["share"] = "/opt/hc/realwork/share"
+shutil.copy(aplan["attrib"], f"{stage}/attrib.jsonl")
+print("attrib", sha(aplan["attrib"]), aplan["attrib"])
+aplan["attrib"] = "/opt/hc/realwork/attrib.jsonl"
+print("attrib_dev.py", sha(f"{stage}/attrib_dev.py"))
+json.dump(plan, open(f"{stage}/plan.json", "w"), indent=1)
+json.dump(aplan, open(f"{stage}/attrib-plan.json", "w"), indent=1)
+PY
+    out=/mnt/halo/eval/realwork/$name
+    job hc-fdev "${minutes}m" "$dry" --secrets HF_TOKEN \
+      -v "$stamped/competition/eval:/opt/hc/competition/eval" -v "$stamped/competition/data/gen:/opt/hc/competition/data/gen" \
+      -v "$stage:/opt/hc/realwork" "$SGLANG_IMAGE" \
+      bash -c "nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; \
+        python3 /opt/hc/competition/eval/realwork_dev.py run /opt/hc/realwork/plan.json $out; a=\$?; \
+        python3 /opt/hc/realwork/attrib_dev.py run /opt/hc/competition/eval /opt/hc/realwork/attrib-plan.json $out; b=\$?; \
+        exit \$((a || b))"
     ;;
   gguf)
     merged=${2:?MERGED folder in the bucket} name=${3:?NAME} cases=${4:?CASES file} minutes=${5:?MINUTES} dry=${6:-}

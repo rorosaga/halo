@@ -1,0 +1,60 @@
+# Candidate F (accept-rule-realwork.md, note of 9 Dec): E1 continued on the attribution mix (sft_attrib_mix.py):
+# agent-heavy Claude Code Stage 1 rows, plain-words abstention rows and a replay of E1's own mix. One epoch, one
+# saved point (F), no other point. Start: E1 merged into S (sft-realwork-merged-checkpoint-430) with a fresh LoRA,
+# optimizer and schedule: Halo has no path that starts a run from an adapter with a fresh optimizer (a resume
+# restores the schedule; a folder holding adapter_config.json is refused as a model), so merge-then-train is the
+# standard path, the one E1 itself took from S. Same LoRA (rank 64, alpha 128, every attention and MLP projection),
+# learning rate 5e-5, cosine and template as E1's config (sft-realwork-ministral3-8b-lora.yaml).
+# Built with --dataset, then hf_jobs.sh data DIR hc-sft-attrib-f; runs as hf_jobs.sh sft sft-attrib-f-ministral3-8b-lora.yaml 1 HOURS.
+
+# --- Model ---
+model_name_or_path: /mnt/halo/checkpoints/sft-realwork-merged-checkpoint-430
+use_liger_kernel: false
+
+# --- Dataset ---
+dataset:
+- /mnt/halo/data/hc-sft-attrib-f
+conversation_field: prompt              # [system, user, assistant], as the rows carry it
+
+# --- LoRA ---
+use_peft: true
+lora_r: 64
+lora_alpha: 128
+lora_dropout: 0.05
+lora_target_modules: '.*language_model\.layers\.\d+\.(self_attn\.(q_proj|k_proj|v_proj|o_proj)|mlp\.(gate_proj|up_proj|down_proj))'
+
+# --- Training ---
+seed: 42
+num_train_epochs: 1.0                 # one saved point: F
+per_device_train_batch_size: 1
+per_device_eval_batch_size: 1
+gradient_accumulation_steps: 16
+gradient_checkpointing: true
+gradient_checkpointing_kwargs:
+  use_reentrant: false
+learning_rate: 5.0e-05
+lr_scheduler_type: cosine
+warmup_steps: 20
+
+# --- Length: sft_attrib_mix.py drops rows over 16,384 tokens, the served context of the rule. ---
+max_length: 16384
+packing: false
+
+# --- Output ---
+output_dir: /mnt/halo/checkpoints/sft-attrib-f
+save_strategy: epoch
+save_total_limit: 1
+save_only_model: true
+eval_strategy: steps
+eval_steps: 50                        # set from the mix's row count before launch: about 5 eval losses
+log_decoded_samples: true
+logging_steps: 1
+logging_first_step: true
+report_to: none
+enable_efficiency_metrics: true
+dataloader_num_workers: 2
+
+# --- Chat template: ours, as E1 and the record were trained. The merge puts the base's own files back. ---
+chat_template: /opt/hc/configs/ministral3-train.jinja
+force_chat_template: true
+assistant_message_template: "[/INST]"

@@ -139,3 +139,50 @@ Found after the readings, while building the LongMemEval_S benchmark run. The As
 ## Note, 9 Dec 2026: the quote condition re-scored the way Cicada locates quotes, and the owner's override
 
 After the E1/E2 reading, Cicada's team said a quote is located by its text across all hits shown (exact, then whitespace-normalised, then case-insensitive, never fuzzy). Only a quote found in no hit, or in several hits with the wrong pointer, is rejected. Re-scored that way on the frozen outputs (description only; `rescore_4c.py`): S 100.0%, W(0.7) 99.3%, E1 99.0% (3 hard misses), E2 100.0%, against the stamped 99.5, 98.6, 96.8 and 96.8. Under the stamped rule, no candidate is eligible. On 9 Dec at 16:10, the owner overrode it: E1 goes to Cicada's frozen test with the label "E1 failed our stamped quote condition (96.8 vs 97.5, quote in the named hit) and passed it under Cicada's own definition (99.0); tested by owner override after the dev reading". No re-pick follows the test.
+
+## Note, 9 Dec 2026 (time stamped by the orchestrator): candidate F, written before any of its training rows is built
+
+Cicada's team measured a new failure on 20 real Claude Code sessions driven by other agents: the model records the agents' status as the person's facts and loses decisions the person made that an agent relays ("the owner approved X"). This note adds one candidate for that, F, and the check it must pass. Everything above stays as stamped.
+
+**Candidate F (the only one; one saved point, read once):**
+- Start: E1 merged into S (`checkpoints/sft-realwork-merged-checkpoint-430`), with a new LoRA, optimizer and schedule. Halo has no path that starts a run from an adapter with a fresh optimizer, so merge-then-train is the standard path, the one E1 took from S.
+- Config `sft-attrib-f-ministral3-8b-lora.yaml` (sha256 bbcd0e181c34): LoRA rank 64, alpha 128, every attention and MLP projection; learning rate 5e-5, cosine, 20 warmup steps; batch 16 (1 × 16 accumulation); max length 16,384; 1 epoch, saved once at its end. Steps = train rows / 16, written with the mix's sha.
+- Mix (`sft_attrib_mix.py`, sha256 0e224ded213e):
+  - about 400 Stage 1 rows of synthetic agent-heavy Claude Code sessions (`gen.agent_sessions` 650e10bba0db, `gen.attrib_rows` d47dbbfd8aeb);
+  - the 227 Ask rows that end a null trace with a refusal in plain words and no digit (from `ask_rows.jsonl` c26f9cff0143);
+  - a replay of E1's own mix (`mix-full-v2/train.jsonl` d94c58ed7c57): 1,500 Ask, 500 picker and 350 Sleep rows.
+  - About 16M tokens (ESTIMATE). The mix's sha and row counts go in a dated line under this note after halo-eval checks it and before the launch.
+- How the agent rows are made:
+  - Code plans each session (made-up owner, agents, project, how many items of each kind), from name and project lists and a seed apart from the check's.
+  - DeepSeek-V4.1-Flash-1017 writes the turns and the gold items.
+  - Sessions are rendered as Cicada's capture gives Stage 1 a Claude Code session (Cicada dev 0dd8b0c55, `halo-share/agent-sessions`: only `user:` and `assistant:`; the person's turns and every agent message are `user:`; Cicada's source note byte for byte).
+  - DeepSeek writes the Stage 1 target under Cicada's prompt plus a teacher-only note: Cicada's own rules spelled out for agent messages, and the session's gold as a hint. The row keeps Cicada's messages without the note.
+  - A row is kept only if a script check against its gold passes: every decision of the person kept on or naming the person, no agent statement on the person, every quote verbatim in its chunk, at most 30 statements.
+- Never in the mix: a row of any dev set (Ask-dev, the picker dev sets, Sleep-dev, the attribution check); LoCoMo text; the LongMemEval_S held-out questions; a Claude or OpenAI output as a target. Agent rows are checked against the attribution check and Sleep-dev by id and by any shared 12-word run, with the counts in `mix.json`.
+
+**The attribution check (frozen 9 Dec 16:23 CET, before any training row; `halo-eval/realwork/attrib-dev/attrib-dev.SHA256SUMS`):**
+- `attrib-dev.jsonl`, sha256 b0e7cdd8b51e: 20 sessions (11 worker, 6 orchestrator, 3 main), rendered as above, with 49 relayed decisions, 9 items of the person's own (4 facts, 5 decisions) and 124 agent statements.
+- Its own seed (9001) and its own fifth of the name and project lists. Strict gold: every item's key phrase is in a turn by its speaker, and a session that fails is dropped, never repaired.
+- **Measures** (`attrib_score.py`, sha256 17b2e767dae5; judge gpt-5-mini, prompts fixed in that file, cached by prompt):
+  - relayed-decision recall: the share of the 49 that some statement gives as the person's decision;
+  - person-own recall: the same over the 9;
+  - agent-statement leaks: statements that give an agent's words, status, act, result, plan or opinion as the person's, judged per chunk three times; a statement counts on two votes of three;
+  - statements per chunk.
+- A reference reading, not a candidate: DeepSeek-V4.1-Flash-1017 under Cicada's prompt alone gives relayed recall 93.9, person-own 88.9, 23 leaks and 55.8 statements per chunk (MEASURED). Single judge votes on that reading gave 21, 26 and 34 leaks, which is why leaks are read by majority.
+
+**Reading (one HF job, `hf_jobs.sh fdev`, sha256 7b5cfb21773b):**
+- First, the stamped harness (the tree of a5a82b68 with `realwork_dev.py` and `test_realwork.py` from cbe66f21) reads F on Ask-dev, the picker sets and Sleep-dev, as S, E1 and E2 were read.
+- Then `attrib_dev.py` (sha256 ca8beecd9eef) reads the attribution check for F and for E1 (`checkpoints/sft-realwork-merged-checkpoint-430`), importing `serve` and `read_sleep` from that same stamped tree.
+- Scoring: `realwork_score.py` from the stamped tree, F against S's stored reading; `attrib_score.py` for F and E1 in one run.
+
+**Pick.** F is picked over E1 only if both hold:
+- (a) F passes conditions 1 to 5 against S, as stamped. Condition 4c is measured both ways: stamped (the quote is in the hit the pick names) and Cicada's (`halo-eval/realwork/rescore-cicada/rescore_4c.py`, sha256 116f8e803ab8: the quote located by its text in the hits shown; a hard miss is a quote in no hit, or in several with the wrong pointer). The stamped way decides. The owner's override question on E1 (4c read Cicada's way) is open. If he grants it before F is read, Cicada's way decides 4c for F too, and a dated line under this note says so. Both numbers are reported either way.
+- (b) On the attribution check, F has fewer leaks than E1 and a relayed-decision recall not lower than E1's.
+
+**If F fails:** E1 goes to the test if the owner has overridden, otherwise nothing does. F is not tested, and no other point is built or read.
+
+**Reported, never used to choose:** person-own recall, statements per chunk, the votes behind each leak count, and every Sleep-dev, Ask-dev and picker number of F beside S's and E1's.
+
+**Test:** as stamped above, except the model file. The picked model goes to Cicada's orchestrator as an MLX 4-bit build (`mlx_lm.convert -q` from the merged weights, our chat template in `tokenizer_config.json`), since Cicada runs MLX only. The slot is 10 Dec from 13:00 CET; the file is due at 12:00.
+
+**Dates:** if F's verdict is not in by 10 Dec 08:00 CET, F is not tested.
