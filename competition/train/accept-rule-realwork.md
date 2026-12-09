@@ -202,3 +202,5 @@ Cicada's team measured a new failure on 20 real Claude Code sessions driven by o
   - Abstention rows share at most 14 words with the held-out evidence (LongMemEval's stock chat lines, below halo-eval's 20-word leak bar; no answer turn) and 8 with LoCoMo and Sleep-dev. No LoCoMo row.
   - Replay rows are E1's audited rows, checked here against the attribution check only.
 - Ledgers: only DeepSeek-V4.1-Flash-1017 wrote sessions and targets. No Claude or OpenAI output is a target.
+
+**Pick, 9 Dec 2026, 19:50 CET (orchestrator).** Under this note's rule, F is picked over E1. It passes conditions 1 to 5 against S, with 4c 99.0% the stamped way and 99.7% Cicada's way. On the attribution check it records 20 agent statements as the person's against E1's 68, and keeps 93.9% of relayed decisions against 71.4%. Full table: the fdev reading's `VERDICT.md` (sha256 prefix 42c7439f703b); reports `scored/report.json` a69c87075ebd and `attrib-scored/report.json` ce5385567ee0. F goes to Cicada's frozen test on 10 Dec in place of E1, as an MLX 4-bit build. F needs no override label: it passed its own stamped rule. No re-pick follows the test.
