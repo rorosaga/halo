@@ -2910,6 +2910,19 @@ def _realwork_f(work: Path, e1e2: dict, e1_out: dict) -> tuple[dict, dict, dict]
     return f, attrib, note
 
 
+def _realwork_f_jobs(work: Path) -> list[dict]:
+    """F's three HF jobs; each figure's quote must stand verbatim in the report it names, with its basis."""
+    jobs = _read_json(work / "halo-writeup" / "realwork-f-jobs.json")["jobs"]
+    for j in jobs:
+        text = (work / j["source"]).read_text()
+        need = j["quote"] in text and j["job"] in text and f"{j['usd']:.2f}".rstrip("0").rstrip(".") in j["quote"]
+        if not need or j["basis"] not in j["quote"] or j["basis"] not in ("MEASURED", "ESTIMATE"):
+            raise SystemExit(f"realwork: F's job {j['job']}: its figure, basis or quote is not in {j['source']}")
+    if [j["job"][-6:] for j in jobs] != ["70170d", "702423", "7025a9"]:
+        raise SystemExit("realwork: F's jobs are not the SFT, the merge and the dev reading")
+    return [{k: j[k] for k in ("job", "item", "flavor", "usd", "basis", "how")} for j in jobs]
+
+
 def collect_realwork(work: Path) -> dict:
     """The real-work SFT on dev, from the frozen report halo-design/dev-run-realwork.md and the scored report it names.
     The figures come from the JSON; the frozen report's own tables must agree with them, and the costs come from the
@@ -3005,6 +3018,9 @@ def collect_realwork(work: Path) -> dict:
     hf = re.search(r"= (\d+) min, about \*\*([\d.]+) USD\*\* \(ESTIMATE\)", text)
     judge = re.search(r"([\d,]+) calls, \*\*([\d.]+) USD\*\*", text)
     job = _read_json(work / "halo-writeup" / "realwork-train-job.json")
+    f_jobs = _realwork_f_jobs(work)
+    fdev = work / "halo-train" / "realwork" / "attrib" / "fdev"
+    f_judge = [r for led in ("scored", "attrib-scored") for r in _read_jsonl(fdev / led / "judge.ledger.jsonl")]
     data: dict[str, dict] = {}
     f_data: dict[str, dict] = {}
     for led in sorted((work / "halo-train" / "realwork").glob("*/*.ledger.jsonl")):
@@ -3047,6 +3063,8 @@ def collect_realwork(work: Path) -> dict:
             "data": {
                 k: {"calls": v["calls"], "usd": round(v["usd"], 2), "basis": "MEASURED"} for k, v in data.items()
             },
+            "f_jobs": f_jobs,
+            "f_judge": {"calls": len(f_judge), "usd": round(sum(r["usd"] for r in f_judge), 2), "basis": "MEASURED"},
             # Baseten's figure is its ledger's; the HF router's is our price table times the tokens (the rule's note)
             "f_data": {
                 k: {

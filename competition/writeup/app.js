@@ -361,7 +361,8 @@ function generalTable() {
   table("general-table", ["Check", ...cols], rows);
   document.getElementById("general-caption").textContent =
     "Measured, 1 seed, served by " + [...new Set(R.general.map((g) => g.report.base_url))].join(", ") +
-    ". A first smoke check of the base models; the full check, knowledge and math included, follows.";
+    (R.general_tuned ? ". A first smoke check of the base model, run before training." :
+      ". A first smoke check of the base models; the full check, knowledge and math included, follows.");
 }
 
 function cicadaTable() {
@@ -657,7 +658,11 @@ function realworkPart() {
     `judge's ${n(c.judge.calls)} calls cost a measured ${money(c.judge.usd)}.` + (f && c.f_data.baseten ? " F's " +
     `agent sessions were written on Baseten, ${n(c.f_data.baseten.calls)} calls for a measured ` +
     `${money(c.f_data.baseten.usd)}, and their targets on the Hugging Face router, ${n(c.f_data.hf.calls)} calls ` +
-    `for an estimated ${money(c.f_data.hf.usd)}.` : "");
+    `for an estimated ${money(c.f_data.hf.usd)}.` : "") + (f && c.f_jobs ? ` On Hugging Face Jobs, F's SFT cost ` +
+    `${money(c.f_jobs[0].usd)}, measured on the credit page before and after it; merging its weights again cost ` +
+    `an estimated ${money(c.f_jobs[1].usd)}, and its dev reading with the attribution check an estimated ` +
+    `${money(c.f_jobs[2].usd)}. The judge's ${n(c.f_judge.calls)} calls for F's reading cost a measured ` +
+    `${money(c.f_judge.usd)}.` : "");
 }
 
 // The public memory benchmarks that lead Results: LoCoMo-200 and LongMemEval_S, from halo-eval/bench (9 Dec).
