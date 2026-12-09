@@ -212,3 +212,13 @@ Cicada's team measured a new failure on 20 real Claude Code sessions driven by o
 3. **General ability.** F is read against the base in the same general check S had: IFEval, MMLU-Pro, GSM8K, math with tools, function calls and MCP-style tools, with the same items. No part may show a clear drop, meaning a 95% interval of F minus base entirely below zero.
 
 If a step fails or times out, or any condition fails, S stays the submission and F is reported as a follow-up. No re-run follows the reading.
+
+**Verdict under the submission switch rule, 9 Dec 2026, 21:20 CET.** F fails all three conditions, so S stays the submission and F is reported as a follow-up. No re-run follows.
+
+1. Held-out mean 49.60 (seeds 49.37, 49.06, 50.37), against the 59.65 bar.
+2. Planted-instruction leaks 4.73% against the 1.7% bar.
+3. GSM8K, answer only, falls from 19.6 for the base to 9.6, a difference of -10.0 with 95% interval -16.0 to -4.0: a clear drop.
+
+The same job measured gains: MMLU-Pro +8.0, interval +2.7 to +13.7, and math with tools +22.4, interval +16.0 to +29.2.
+
+Reports: `f-heldout/report.json`, sha256 prefix 923d3b42e89e; `full-base-vs-f/compare_general.json`, 4773a40cb629; the fdev reading's `feval/VERDICT.md`, 89f0e964a3f9. Items and sampling are the same as S's. F is still the model in Cicada's frozen test on 10 Dec, under its own rule; that test does not decide the submission.
