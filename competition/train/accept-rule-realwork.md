@@ -186,3 +186,19 @@ Cicada's team measured a new failure on 20 real Claude Code sessions driven by o
 **Test:** as stamped above, except the model file. The picked model goes to Cicada's orchestrator as an MLX 4-bit build (`mlx_lm.convert -q` from the merged weights, our chat template in `tokenizer_config.json`), since Cicada runs MLX only. The slot is 10 Dec from 13:00 CET; the file is due at 12:00.
 
 **Dates:** if F's verdict is not in by 10 Dec 08:00 CET, F is not tested.
+
+**Mix line, 9 Dec 2026 (time stamped by the orchestrator), before F's launch.** F's mix, built by `sft_attrib_mix.py` 0e224ded213e: `train.jsonl` sha256 d83ed8a4c76b, `eval.jsonl` c7689873ee0f, `mix.json` 5a78b0ae40da (all MEASURED).
+- Train: 2,925 rows and 15.2M tokens (rendered by the chat template), so 183 steps of 16 in the one epoch. Eval: 60 rows.
+- Train rows by source:
+  - agent 400 (worker 239, orchestrator 109, main 52);
+  - abstention 222;
+  - replay of E1's mix: 1,470 Ask, 490 picker, 343 Sleep.
+- Agent rows: 446 passed their gold check, drawn from 644 written sessions (857 writes on Baseten, 2.43 USD), with targets from DeepSeek-V4.1-Flash-1017 on the HF router (deepinfra; 921 calls, 0.71 USD ESTIMATE from our price table). 370 rows came from the first sample, and 76 from one more sample of the 274 sessions whose first target failed, with the same code and settings. Mean 24.6 statements a row (cap 30).
+- The builder's 12-word check dropped 38 agent rows. Each shared only Agent Teams' wrapper with the attribution check (`<teammate-message teammate_id="orchestrator" summary="brief for ...">Brief for ...`), not content.
+- Self-check (`halo-train/realwork/attrib/check_mix.py`, halo-eval's 8-word runs, over all 2,985 rows):
+  - ids: 0 agent sessions in the attribution check; 0 abstention questions in LongMemEval's held-out 100 or in halo-eval's leak list.
+  - 93 abstention rows carry trace ids from halo-eval's v1 false-refusal list. These are the askfix-rebuilt v2 traces under the same ids (askfix: 0 false "no mention"), and E1's audited mix holds them too.
+  - Text, with the wrapper taken out: agent rows share at most 10 words with the attribution check, 9 with Sleep-dev, and 0 with LoCoMo, Ask-dev or the LongMemEval held-out evidence.
+  - Abstention rows share at most 14 words with the held-out evidence (LongMemEval's stock chat lines, below halo-eval's 20-word leak bar; no answer turn) and 8 with LoCoMo and Sleep-dev. No LoCoMo row.
+  - Replay rows are E1's audited rows, checked here against the attribution check only.
+- Ledgers: only DeepSeek-V4.1-Flash-1017 wrote sessions and targets. No Claude or OpenAI output is a target.

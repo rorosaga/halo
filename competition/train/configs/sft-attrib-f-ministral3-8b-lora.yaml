@@ -46,7 +46,7 @@ save_strategy: epoch
 save_total_limit: 1
 save_only_model: true
 eval_strategy: steps
-eval_steps: 50                        # set from the mix's row count before launch: about 5 eval losses
+eval_steps: 36                        # 183 steps (2,925 rows, batch 16): 5 eval losses, at 36, 72, 108, 144, 180
 log_decoded_samples: true
 logging_steps: 1
 logging_first_step: true
