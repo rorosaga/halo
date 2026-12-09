@@ -11,7 +11,7 @@ update this file in the same commit as the manifest, and state no number here th
 - Writeup: https://huggingface.co/spaces/rorosaga/checkable-memory
 - Best-use tracks: modal, nebius, baseten, openrouter
 - Team lead: @rorosaga
-- Branch of the public fork that holds the final code: PENDING-BRANCH
+- Branch of the public fork that holds the final code: `work`
 
 ## What changed and why
 

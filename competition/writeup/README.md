@@ -23,5 +23,7 @@ python3 competition/writeup/collect.py --baselines competition/eval/baselines.js
     --rows ROWS.jsonl --examples ID,ID --ledger ROWS.jsonl.ledger.jsonl
 ```
 
+The 10 Dec section needs Cicada's result file, `--cicada-test RESULT` (its format is in `collect_cicada_test`); without it the build stops, and `--cicada-test-pending` builds a draft that shows a pending notice instead.
+
 A run directory is what `competition/eval/run.sh` writes: `report.json`, `replies_seed<N>.jsonl` and
 `scores_seed<N>.jsonl`. The page shows a DRAFT banner until a run with role `tuned` is collected.

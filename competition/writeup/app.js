@@ -541,7 +541,9 @@ function realworkPart() {
   const both = failed(e1).filter((k) => failed(e2).includes(k));
   const quote = e1.conditions.find((c) => c[0].startsWith("4c"));
   document.getElementById("realwork-intro").textContent = `A real-work SFT raised dev Ask from ${s.ask.score} to ` +
-    `${lo}–${hi} of ${s.ask.questions} but failed our own quote bar, so it was not tested against Sonnet. The real ` +
+    `${lo}–${hi} of ${s.ask.questions} but failed our own quote bar` + (tested() ? `. ${R.cicadatest.candidate} was ` +
+    "still tested once against Sonnet, by the team lead's override after the dev reading, below. The real "
+    : ", so it was not tested against Sonnet. The real ") +
     "work is the three tasks of a memory system, Cicada. Ask answers a question by searching a memory bank, the " +
     "picker picks evidence from search hits, and Sleep writes memory from chats. An SFT from the record on " +
     "teacher traces for the three tasks gave two checkpoints, E1 and E2. A rule fixed before the reading said " +
@@ -582,7 +584,8 @@ function realworkPart() {
   const q2 = e2.conditions.find((c) => c[0].startsWith("4c"));
   const p5 = e2.conditions.find((c) => c[0].startsWith("5b"));
   document.getElementById("realwork-verdict").textContent = `No checkpoint is eligible under the rule fixed ` +
-    `before the reading (${rw.rule}), so nothing was read on the test and nothing changed. Both fail ` +
+    `before the reading (${rw.rule}), so ` + (tested() ? "the rule read nothing on the test and changed " +
+    "nothing; the reading below is the override's. " : "nothing was read on the test and nothing changed. ") + `Both fail ` +
     `${both.join(" and ")}, verbatim quotes: ` + (quote[1] === q2[1] ? `${pct1(quote[1])} each` : `${pct1(quote[1])} ` +
     `and ${pct1(q2[1])}`) + ` against a bar of ${pct1(quote[2])}, S's ${pct1(s.picker.verbatim)} less two points. ` +
     "Most of the missed picks quote exact text from the hits but point at a neighbouring turn. Every Ask condition " +
@@ -597,6 +600,48 @@ function realworkPart() {
     `Factory and ${money(d.baseten.usd)} for ${n(d.baseten.calls)} calls on Baseten, from the call ledgers. The ` +
     `dev readings took ${c.eval.minutes} minutes on Hugging Face Jobs, an estimated ${money(c.eval.usd)}, and the ` +
     `judge's ${n(c.judge.calls)} calls cost a measured ${money(c.judge.usd)}.`;
+}
+
+// The one reading on Cicada's frozen test, 10 Dec. collect.py refuses to build without the result file unless asked
+// for a draft, and the draft says so in red where the result goes.
+const tested = () => Boolean(R.cicadatest && !R.cicadatest.pending);
+
+function cicadaTestPart() {
+  const host = document.getElementById("cicadatest-intro");
+  const ct = R.cicadatest;
+  if (!ct || ct.pending) {
+    host.replaceChildren(el("span", { class: "pending", text: "PENDING: the 10 Dec reading on Cicada's frozen test. " +
+      "This draft was built without its result file and must not be published." }));
+    return;
+  }
+  host.textContent = `${ct.candidate} ran once on Cicada's frozen test, the 40 questions and the Sleep slice of the ` +
+    "7 Dec trial, through Cicada's own code, beside Claude Sonnet. The test is a copy of the team lead's own memory, " +
+    "so no question or answer is shown. It ran under this label, verbatim: ";
+  host.append(el("q", { text: ct.label }), ".");
+  const fixes = document.getElementById("cicadatest-fixes");
+  if (!ct.ask) {
+    document.getElementById("cicadatest-caption").textContent = "The per-task counts stay private at the team " +
+      "lead's request. Source: Cicada's result file, " + `${ct.source}, sha256 ${ct.sha256.slice(0, 12)}.`;
+    if (ct.cicada_side_fixes) fixes.textContent = `Cicada-side changes, reported apart: ${ct.cicada_side_fixes}`;
+    return;
+  }
+  const when = (iso) => Number.isNaN(Date.parse(iso)) ? "10 Dec" : new Date(iso).toLocaleString("en-GB",
+    { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Madrid" }) + " CET";
+  const qa = (x) => `${x.equal_loss} of ${x.of}: ${x.right} of ${x.answerable} right, ${x.invented} of ` +
+    `${x.unanswerable} unanswerable questions answered anyway`;
+  const pl = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const sl = (x) => `${pl(x.entities, "entity", "entities")}, ${pl(x.facts, "fact", "facts")}, ` +
+    `${pl(x.relationships, "relationship", "relationships")}, ${x.dated} dated`;
+  table("cicadatest-table", ["Task", ct.candidate, "Claude Sonnet"], [
+    ["Ask, equal-loss score", qa(ct.ask.candidate), qa(ct.ask.sonnet)],
+    ["Picker, equal-loss score", qa(ct.picker.candidate), qa(ct.picker.sonnet)],
+    ["Sleep, what it wrote", sl(ct.sleep.candidate), sl(ct.sleep.sonnet)],
+  ]);
+  document.getElementById("cicadatest-caption").textContent = "One reading, run by Cicada on " +
+    `${when(ct.ran)} with the trial's judge and hand checks. The equal-loss score counts right answers plus ` +
+    "unanswerable questions refused. Measured. Source: Cicada's result file, " +
+    `${ct.source}, sha256 ${ct.sha256.slice(0, 12)}; model file sha256 ${ct.model_sha256.slice(0, 12)}.`;
+  if (ct.cicada_side_fixes) fixes.textContent = `Cicada-side changes, reported apart: ${ct.cicada_side_fixes}`;
 }
 
 // How long the full runs trained and what that cost, from halo-train's ledger.
@@ -3097,6 +3142,7 @@ q4FinalPart();
 locomoPart();
 afterPart();
 realworkPart();
+cicadaTestPart();
 overlapPart();
 anyMentionPart();
 compareExtras();

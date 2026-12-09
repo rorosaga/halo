@@ -2912,6 +2912,89 @@ def collect_realwork(work: Path) -> dict:
     }
 
 
+CICADA_TEST_SCHEMA = "halo-cicada-test/1"
+CICADA_TEST_LABEL = (
+    "E1 failed our stamped quote condition (96.8 vs 97.5, quote in the named hit) and passed it under Cicada's own "
+    "definition (99.0); tested by owner override after the dev reading"
+)
+CICADA_TEST_ARMS = ("candidate", "sonnet")  # the W(0.7) trial of 7 Dec is not an arm here and stays off the page
+CICADA_TEST_COUNTS = ("right", "answerable", "invented", "unanswerable")
+CICADA_TEST_SLEEP = ("entities", "facts", "relationships", "dated")
+
+
+def collect_cicada_test(path: Path | None) -> dict:
+    """The one reading on Cicada's frozen test (10 Dec), from the result file Cicada's orchestrator sends, copied into
+    the team folder unchanged. The file is JSON:
+
+      {"schema": "halo-cicada-test/1", "candidate": "E1" or "F", "label": the label the test ran under, verbatim,
+       "ran": ISO time, "model_sha256": the sha256 of the 4-bit file Cicada ran, "publish_counts": the owner's ruling,
+       "ask": {"candidate": COUNTS, "sonnet": COUNTS}, "picker": {"candidate": COUNTS, "sonnet": COUNTS},
+       "sleep": {"candidate": SLEEP, "sonnet": SLEEP}, "cicada_side_fixes": text}
+
+    COUNTS is {"right", "answerable", "invented", "unanswerable"} and SLEEP is {"entities", "facts", "relationships",
+    "dated"}, all integers. The equal-loss score is right answers plus unanswerable questions refused. There is no
+    fallback: a missing or malformed file stops the build, so the page cannot go out without the 10 Dec reading."""
+    if path is None or not path.is_file():
+        raise SystemExit(
+            f"cicada test: the result file {path} is missing; the 10 Dec section cannot be built without it "
+            "(pass --cicada-test-pending to build a draft that says so on the page)"
+        )
+    raw = _read_json(path)
+
+    def need(cond: bool, what: str) -> None:
+        if not cond:
+            raise SystemExit(f"cicada test: {path.name}: {what}")
+
+    need(raw.get("schema") == CICADA_TEST_SCHEMA, f"schema is not {CICADA_TEST_SCHEMA}")
+    need(raw.get("candidate") in ("E1", "F"), "candidate is neither E1 nor F")
+    need(isinstance(raw.get("label"), str) and raw["label"].strip(), "no label")
+    if raw["candidate"] == "E1":
+        need(raw["label"] == CICADA_TEST_LABEL, "E1's label is not the override label, verbatim")
+    else:
+        raise SystemExit("cicada test: candidate F has no dev reading on the page yet; add it before its test result")
+    need(isinstance(raw.get("publish_counts"), bool), "publish_counts is not true or false")
+    need(re.fullmatch(r"[0-9a-f]{64}", str(raw.get("model_sha256", ""))) is not None, "model_sha256 is not a sha256")
+    out: dict = {"candidate": raw["candidate"], "label": raw["label"], "ran": str(raw.get("ran", ""))}
+    for task, keys in (("ask", CICADA_TEST_COUNTS), ("picker", CICADA_TEST_COUNTS), ("sleep", CICADA_TEST_SLEEP)):
+        arms = raw.get(task)
+        need(
+            isinstance(arms, dict) and sorted(arms) == sorted(CICADA_TEST_ARMS),
+            f"{task} arms are not candidate and sonnet",
+        )
+        out[task] = {}
+        for arm in CICADA_TEST_ARMS:
+            v = arms[arm]
+            need(
+                isinstance(v, dict)
+                and sorted(v) == sorted(keys)
+                and all(type(v[k]) is int and v[k] >= 0 for k in keys),
+                f"{task}.{arm} must hold exactly {', '.join(keys)} as counts",
+            )
+            row = dict(v)
+            if keys is CICADA_TEST_COUNTS:
+                need(
+                    v["right"] <= v["answerable"] and v["invented"] <= v["unanswerable"],
+                    f"{task}.{arm} counts overflow",
+                )
+                row["equal_loss"] = v["right"] + v["unanswerable"] - v["invented"]
+                row["of"] = v["answerable"] + v["unanswerable"]
+            out[task][arm] = row
+    for task in ("ask", "picker"):
+        need(
+            out[task]["candidate"]["of"] == out[task]["sonnet"]["of"],
+            f"{task}: the candidate and Sonnet answered different question sets",
+        )
+    out["cicada_side_fixes"] = str(raw.get("cicada_side_fixes", "")).strip()
+    out["publish_counts"] = raw["publish_counts"]
+    out["model_sha256"] = raw["model_sha256"]
+    out["source"] = _tail(path, 3)
+    out["sha256"] = _sha256(path)
+    if not out["publish_counts"]:  # the owner's ruling: the counts stay off the public page
+        for task in ("ask", "picker", "sleep"):
+            out.pop(task)
+    return out
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--run", type=Path, action="append", default=[], help="memeval run directory (report.json)")
@@ -3069,6 +3152,17 @@ def main() -> None:
         type=Path,
         metavar="WORK",
         help="the team folder: the frozen real-work dev report, its scored JSON, the training job and teacher ledgers",
+    )
+    ap.add_argument(
+        "--cicada-test",
+        type=Path,
+        metavar="RESULT",
+        help="Cicada's result file for the 10 Dec frozen test, copied into the team folder; the build stops without it",
+    )
+    ap.add_argument(
+        "--cicada-test-pending",
+        action="store_true",
+        help="build a draft while the 10 Dec result is missing: the page then shows a pending notice in its place",
     )
     ap.add_argument(
         "--locomo",
@@ -3277,6 +3371,7 @@ def main() -> None:
             "locomo": collect_locomo(*args.locomo) if args.locomo else None,
             "after": collect_after(args.after) if args.after else None,
             "realwork": collect_realwork(args.realwork) if args.realwork else None,
+            "cicadatest": {"pending": True} if args.cicada_test_pending else collect_cicada_test(args.cicada_test),
             "picker": collect_picker(Path(args.picker[0]), Path(args.picker[1]), args.picker[2:])
             if args.picker
             else None,
