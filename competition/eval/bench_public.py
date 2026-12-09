@@ -422,7 +422,7 @@ LOCOMO_METHOD = (
     "them with the arm's own system prompt, temperature 0, JSON mode, max_tokens 2048, one question at a time, one "
     "seed. Judge: Mem0's J prompt (verbatim from Cicada's public judges.py) on gpt-5-mini, one pass, the same judge "
     "on every side. Haiku: Cicada's stored picker run, re-graded by the same judge. Models served by SGLang 0.5.22 "
-    "in bf16: base and S on an H100 (5 Dec), E1 on an H200 (Hugging Face Jobs, 9 Dec)."
+    "in bf16: base and S on an H100 (5 Dec), E1 and F on an H200 (Hugging Face Jobs, 9 Dec)."
 )
 LME_METHOD = (
     "LongMemEval_S (xiaowu0162/longmemeval-cleaned, MIT): the 100 questions held out of our training split (sorted "
@@ -434,11 +434,14 @@ LME_METHOD = (
     "answer counts as wrong. 2 of the 100 are abstention questions. A different reader setup and a 100-question "
     "subset: not comparable with published LongMemEval scores."
 )
-LOCOMO_SIDES = (  # page key, graded folder, run name
+LOCOMO_SIDES = (  # page key, graded folder, run name; a side whose folder is missing is left out
     ("base", "graded", "base:arm"),
     ("s", "graded", "sftfinale3:arm"),
     ("e1", "graded-e1", "e1:arm"),
+    ("f", "graded-f", "f:arm"),
 )
+LOCOMO_NEW = ("e1", "f")  # read on 9 Dec: their pairs come from their own graded folder
+FIRST_READS = 3  # LoCoMo-200 readings before 9 Dec: graded, graded-locomo2e2, graded-interp-a070
 
 
 def _src(path: Path, root: Path) -> dict:
@@ -446,31 +449,37 @@ def _src(path: Path, root: Path) -> dict:
 
 
 def page_locomo(loc: Path) -> dict:
-    """LoCoMo-200 per model from the graded reports (the arm prompt), Haiku's stored run beside, E1's pairs."""
-    models, sources = {}, {}
+    """LoCoMo-200 per model from the graded reports (the arm prompt), Haiku's stored run beside, and each 9 Dec
+    model's pairs from its own report: against Haiku, base, S and the 9 Dec models read before it."""
+    models, sources, reports = {}, {}, {}
     for key, folder, run_name in LOCOMO_SIDES:
         path = loc / folder / "report.json"
-        run = json.loads(path.read_text())["runs"][run_name]
+        if not path.exists():
+            continue
+        reports[key] = json.loads(path.read_text())
+        run = reports[key]["runs"][run_name]
         models[key] = {
             k: run[k] for k in ("questions", "right", "verbatim_share", "abstained", "picks", "picks_exact")
         }
         sources[folder] = _src(path, loc.parent)
-    e1 = json.loads((loc / "graded-e1" / "report.json").read_text())
-    haiku = e1["haiku"]
+    names = {key: run_name for key, _, run_name in LOCOMO_SIDES}
+    haiku = reports["e1"]["haiku"]
     models["haiku_stored"] = {"questions": haiku["questions"], "right": haiku["right_gpt5mini_judge"]}
-    pr = e1["paired_runs"]
-    paired = {
-        "e1-haiku": e1["paired_vs_haiku"]["e1:arm"],
-        "e1-base": _flip(pr["base:arm - e1:arm"]),
-        "e1-s": _flip(pr["sftfinale3:arm - e1:arm"]),
-    }
+    paired, reads = {}, []
+    for k, key in enumerate(m for m in LOCOMO_NEW if m in reports):
+        rep, me = reports[key], names[key]
+        paired[f"{key}-haiku"] = rep["paired_vs_haiku"][me]
+        for other in ("base", "s", *LOCOMO_NEW[:k]):
+            paired[f"{key}-{other}"] = _flip(rep["paired_runs"][f"{names[other]} - {me}"])
+        folder = next(f for m, f, _ in LOCOMO_SIDES if m == key)
+        reads.append({"number": FIRST_READS + 1 + k, "report": folder, "models": [key]})
     return {
         "benchmark": "LoCoMo-200 on Cicada's picker-local arm",
         "method": LOCOMO_METHOD,
-        "judge": e1["judge"],
+        "judge": reports["e1"]["judge"],
         "models": models,
         "paired": paired,
-        "read": {"number": 4, "report": "graded-e1", "models": ["e1"]},
+        "reads": reads,
         "sources": sources,
     }
 

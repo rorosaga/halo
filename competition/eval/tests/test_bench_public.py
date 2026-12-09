@@ -158,3 +158,61 @@ def test_flip_turns_a_pair_around():
         -37,
         -7,
     )
+
+
+def _run(right):
+    return {"questions": 200, "right": right, "verbatim_share": 0.9, "abstained": 1, "picks": 2, "picks_exact": 2}
+
+
+def _pair(a, b):
+    return {
+        "n": 200,
+        "a_right": a,
+        "b_right": b,
+        "only_a": 0,
+        "only_b": 0,
+        "diff": a - b,
+        "low": 0,
+        "high": 0,
+        "mcnemar_p": 1.0,
+    }
+
+
+def test_page_locomo_pairs_each_new_model_from_its_own_report(tmp_path):
+    loc = tmp_path / "cicada-locomo"
+    haiku = {"questions": 200, "right_gpt5mini_judge": 112}
+    reps = {
+        "graded": {"runs": {"base:arm": _run(102), "sftfinale3:arm": _run(80)}},
+        "graded-e1": {
+            "judge": "openai/gpt-5-mini",
+            "haiku": haiku,
+            "runs": {"e1:arm": _run(109)},
+            "paired_vs_haiku": {"e1:arm": _pair(109, 112)},
+            "paired_runs": {"base:arm - e1:arm": _pair(102, 109), "sftfinale3:arm - e1:arm": _pair(80, 109)},
+        },
+        "graded-f": {
+            "haiku": haiku,
+            "runs": {"f:arm": _run(100)},
+            "paired_vs_haiku": {"f:arm": _pair(100, 112)},
+            "paired_runs": {
+                "base:arm - f:arm": _pair(102, 100),
+                "sftfinale3:arm - f:arm": _pair(80, 100),
+                "e1:arm - f:arm": _pair(109, 100),
+            },
+        },
+    }
+    for folder, rep in reps.items():
+        (loc / folder).mkdir(parents=True)
+        (loc / folder / "report.json").write_text(json.dumps(rep))
+    d = bp.page_locomo(loc)
+    assert {k: v["right"] for k, v in d["models"].items()} == {
+        "base": 102,
+        "s": 80,
+        "e1": 109,
+        "f": 100,
+        "haiku_stored": 112,
+    }
+    assert d["paired"]["f-e1"]["diff"] == -9 and d["paired"]["e1-s"]["diff"] == 29 and "e1-f" not in d["paired"]
+    assert [(r["number"], r["models"]) for r in d["reads"]] == [(4, ["e1"]), (5, ["f"])]
+    (loc / "graded-f" / "report.json").unlink()
+    assert "f" not in bp.page_locomo(loc)["models"]
