@@ -131,3 +131,11 @@ Nothing is picked after **2026-12-09 18:00 CET**. If the pick is not in by then,
   - A question that fails is kept as an errored row and scored as an empty answer. The number of such rows is reported.
 - **W(0.7)'s reading** from that job stands, and its code map equals a5a82b68. Its one fallback (conv-48:q139) had no tool results, and the old and new code send the same message there.
 - **Who is read on the corrected harness:** S, E1 and E2.
+
+## Note, 9 Dec 2026: a source label in the Ask-dev banks (description only; no verdict changes)
+
+Found after the readings, while building the LongMemEval_S benchmark run. The Ask-dev banks file (`ask-dev.banks.jsonl`, sha256 prefix 2b9253d311b2) labels all 2,837 LongMemEval episodes with the source `chat`. The frozen harness commit and every Ask training row (161,688 tool-result lines) use `import`. The LoCoMo episodes are `import` in both. All four dev readings (S, W(0.7), E1, E2) read the same banks, so each saw `chat` on its 60 LongMemEval questions. Only E1 and E2 were trained on Ask rows, so only they met a label they had not seen in training. The effect was not measured. Paired comparisons on the same banks stand. The absolute LongMemEval dev numbers carry this flaw. Nothing is re-read or re-picked because of it. The public LongMemEval_S benchmark run uses `import`, as the frozen code does.
+
+## Note, 9 Dec 2026: the quote condition re-scored the way Cicada locates quotes, and the owner's override
+
+After the E1/E2 reading, Cicada's team said a quote is located by its text across all hits shown (exact, then whitespace-normalised, then case-insensitive, never fuzzy). Only a quote found in no hit, or in several hits with the wrong pointer, is rejected. Re-scored that way on the frozen outputs (description only; `rescore_4c.py`): S 100.0%, W(0.7) 99.3%, E1 99.0% (3 hard misses), E2 100.0%, against the stamped 99.5, 98.6, 96.8 and 96.8. Under the stamped rule, no candidate is eligible. On 9 Dec at 16:10, the owner overrode it: E1 goes to Cicada's frozen test with the label "E1 failed our stamped quote condition (96.8 vs 97.5, quote in the named hit) and passed it under Cicada's own definition (99.0); tested by owner override after the dev reading". No re-pick follows the test.
