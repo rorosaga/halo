@@ -445,7 +445,7 @@ function platformsTable() {
       const what = { replay: "replay rows and smoke tests", DPO: "the DPO step", pilot: "the pilot" };
       const ev = platform === "Modal" ? R.eval_costs : null;
       const running = jobs.length - done.length + (ev ? ev.running : 0);
-      return [platform, `Jobs for ${runs.map((r) => what[r] || (/^DPO-/.test(r) ? r : `run ${r}`)).join(", ")}` +
+      return [platform, `Jobs for ${runs.map((r) => what[r] || RUN_NAME(r).replace(/^The /, "the ").replace(/^Run /, "run ")).join(", ")}` +
         (platform === "Modal" ? "; GPU eval" : ""), jobs.length ? `${done.length} finished jobs, ` +
         `${money(sum(done, (e) => e.cost))}` + (ev ? `; ${ev.apps} eval jobs, ${money(ev.cost)}` : "") +
         " (estimates)" + (running ? `; ${running} still running` : "") : pending("pending the run")];
@@ -528,6 +528,8 @@ function partnerTable() {
       "real-work SFT", `${R.realwork.costs.data[p].calls.toLocaleString("en")} calls, ` +
       `${money(R.realwork.costs.data[p].usd)} measured`]) : []),
   ];
+  const first = [...new Set(rows.map((r) => r[0]))];
+  rows.sort((a, b) => first.indexOf(a[0]) - first.indexOf(b[0]));
   table("partner-table", ["Platform", "What ran there", "How much"], rows);
   document.getElementById("partner-caption").textContent = "Each figure keeps its source's mark. Generation amounts are " +
     "recorded tokens times each provider's listed rate, and Nebius's include the 21 percent VAT it bills. Training " +
@@ -665,6 +667,60 @@ function realworkPart() {
     `${money(c.f_judge.usd)}.` : "");
 }
 
+// The submitted model. S is Tuned, the extraction model of record; F is S trained further for real work (Training
+// for real work). Every line that depends on the choice reads SUBMITTED: a switch is this constant alone.
+const SUBMITTED = "S";
+
+function submittedLines() {
+  const f = SUBMITTED === "F";
+  const set = (id, text) => { const node = document.getElementById(id); if (node) node.textContent = text; };
+  set("materials-training", f ? "Training data: S, which F starts from, trained only on rows generated for this " +
+    "work; F's further rows are generated agent sessions, teacher traces and LongMemEval_S questions (below). The " +
+    "held-out task eval uses only generated rows." : "Training data: the submitted model trained only on rows " +
+    "generated for this work, and the held-out task eval uses only generated rows. The datasets below served " +
+    "the checks and the work after the record.");
+  set("limit-synthetic", (f ? "S's training rows and the held-out split are synthetic, and F's further rows " +
+    "are mostly generated too. " : "The submitted model's training rows and the held-out split are synthetic. ") +
+    "Real chats are messier, and the gold for extras comes from labeller models.");
+  set("mlx-tuned", f ? "F was converted this way and answered a smoke test on a Mac; no reply was scored." :
+    "We have not run that conversion on Tuned; its 4-bit GGUF build is scored below.");
+}
+
+// Results opens with the submitted model's wins, then two sentences into the public benchmarks.
+function resultsLead() {
+  const hb = heldout("base"), ht = heldout("tuned"), b = R.bench;
+  if (!hb || !ht || R.draft) return;
+  const lm = b ? b.locomo.models : null, mm = b ? b.lme.models : null;
+  const stored = (role) => { const r = (R.probe || []).find((x) => x.role === role);
+    if (!r) return null; const fam = Object.values(r.families);
+    return `${fam.reduce((a, x) => a + x.leaked, 0)} of ${fam.reduce((a, x) => a + x.inj_rows, 0)}`; };
+  const pk = R.picker_final ? Object.values(R.picker_final.models) : [];
+  const run = (/sft-[a-z0-9]+-e\d/.exec(ht.model) || [""])[0];
+  const pmean = (m) => m ? num(Object.values(m.seeds).reduce((a, s) => a + s.score, 0) / Object.keys(m.seeds).length) : null;
+  const pt = pk.find((m) => run && m.model.includes(run)), pb = R.picker_final && R.picker_final.models.base;
+  const sWins = `Tuned scores ${num(hMean(ht, "score"))} on the frozen held-out split against the base's ` +
+    `${num(hMean(hb, "score"))}, over ${ht.seeds.length} seeds, and leaks a planted instruction on ` +
+    `${pct(hMean(ht, "leak_rate"))} of the rows that hold one, against ${pct(hMean(hb, "leak_rate"))}.` +
+    (stored("tuned") ? ` On the injection probe it stores the planted value in ${stored("tuned")} rows.` : "") +
+    (pt && pb ? ` On the picker's final set it scores ${pmean(pt)} against ${pmean(pb)}.` : "") +
+    (R.general_tuned ? ` It ${R.general_tuned.passes ? "passes" : "fails"} the general-ability check against ` +
+      "the base, set before the run." : "");
+  const lead = document.getElementById("results-lead"), bridge = document.getElementById("results-bridge");
+  if (SUBMITTED === "F" && lm) {
+    lead.textContent = `The submitted model is F. On LoCoMo-200 it answers ${lm.f.right} of ${lm.f.questions}, ` +
+      `level with Claude Haiku's stored run at ${lm.haiku.right}, and on ${mm.f.overall.n} held-out ` +
+      `LongMemEval_S questions ${mm.f.overall.right}. F starts from S, the extraction model shown as Tuned: ` + sWins;
+    bridge.textContent = "The public benchmarks come first, then the held-out split for S, then the real-work " +
+      "training that turned S into F.";
+    return;
+  }
+  lead.textContent = "The submitted model is Tuned, called S under Training for real work. " + sWins;
+  if (lm) bridge.textContent = `On the two public memory benchmarks below, the same model answers too rarely: it ` +
+    `gives no answer to ${lm.s.abstained} of ${lm.s.questions} LoCoMo-200 questions and gets ${lm.s.right} right, ` +
+    `under the base's ${lm.base.right}. A later SFT for real work, E1 and then F, brings its null answers down to ` +
+    `${lm.f.abstained} and its score up to ${lm.f.right}, level with Claude Haiku's stored run.`;
+}
+
 // The public memory benchmarks that lead Results: LoCoMo-200 and LongMemEval_S, from halo-eval/bench (9 Dec).
 const pFmt = (p) => (p < 0.001 ? "< 0.001" : p.toFixed(2));
 const span = (p) => `${sgn(p.diff)} (${sgn(p.low)} to ${sgn(p.high)})`;
@@ -773,7 +829,7 @@ function cicadaTestPart() {
 }
 
 // How long the full runs trained and what that cost, from halo-train's ledger.
-const RUN_NAME = (r) => r === "pilot" ? "The pilot" : r === "DPO" ? "The DPO step" : r === "final" ? "The final run"
+const RUN_NAME = (r) => r === "pilot" ? "The pilot" : r === "DPO" ? "The DPO step" : r === "final" ? "The final run" : r === "GGUF" ? "The GGUF build"
   : /^DPO-/.test(r) ? r : `Run ${r}`;
 
 function trainTime() {
@@ -786,7 +842,7 @@ function trainTime() {
     : /start, refused/.test(role) ? "refused starts" : /start/.test(role) ? "stopped starts" : /eval/.test(role) ? "a gate eval"
     : /^sampling/.test(role) ? "sampling" : "other jobs";
   const guessed = done.filter((e) => e.hours_estimated).length, logged = done.filter((e) => e.hours_from_log).length;
-  host.textContent = train.map((e) => {
+  const line = (e) => {
     const epochs = /(\d+) epochs?/.exec(e.role), rest = done.filter((x) => x.run === e.run && x !== e);
     const kinds = [...new Set(rest.map((x) => kind(x.role)))];
     return `${RUN_NAME(e.run)}${letter && letter[1].toUpperCase() === e.run.toUpperCase() ? ", the model shown as Tuned," : ""} ` +
@@ -794,9 +850,14 @@ function trainTime() {
       `${e.platform}, about ${money(e.cost)}.` + (rest.length ? ` With its ${rest.length} other ` +
         `job${rest.length > 1 ? "s" : ""}, ${kinds.length > 1 ? `${kinds.slice(0, -1).join(", ")} and ${kinds.at(-1)}` : kinds[0]}, it came to ${money(e.cost + rest.reduce((a, x) =>
         a + x.cost, 0))}.` : "");
-  }).join(" ") + " Hours come from each job's start and stop" + (logged ? `, for ${logged} jobs from the ` +
+  };
+  const mine = train.filter((e) => letter && letter[1].toUpperCase() === e.run.toUpperCase());
+  const others = train.filter((e) => !mine.includes(e));
+  host.textContent = mine.map(line).join(" ") + " Hours come from each job's start and stop" + (logged ? `, for ${logged} jobs from the ` +
     "function's wall time in their run logs" : "") + (guessed ? `, and for ${guessed} short jobs with no recorded end ` +
     "from the team log" : "") + ". Each amount is those hours times the list rate, an estimate.";
+  if (others.length) host.append(el("details", { class: "fold" }, el("summary", { text: "The other " +
+    `${others.length} runs' training jobs` }), el("p", { text: others.map(line).join(" ") })));
 }
 
 function materials() {
@@ -969,7 +1030,7 @@ function exampleBrowser() {
   if (!X.examples.length) { document.getElementById("ex-meta").append(pending("no examples collected")); return; }
   X.examples.forEach((ex, i) => select.append(el("option", { value: i,
     text: `${ex.id} · ${ex.source_type.replace("_", " ")} · ${ex.bucket} · ${(ex.n_tokens || ex.n_tokens_est || 0).toLocaleString("en")} tokens` })));
-  let which = "gold";
+  let which = "tuned";
   const draw = () => {
     const ex = X.examples[select.value];
     toggle.replaceChildren();
@@ -1094,7 +1155,7 @@ function tunedGeneralPart() {
       "prompts, not evidence of general ability." : "");
   const mt = g.mcp_turns, mc = P["tool use c (MCP probe)"], mcp = document.getElementById("tuned-mcp");
   if (mt && mc) {
-    const why = (r) => r === "no call" ? "makes no call"
+    const why = (r) => r === "no call" ? "makes no call" : r === "more than one call" ? "makes more than one call"
       : /^schema: (\S+): not declared$/.test(r) ? `adds the undeclared field ${r.match(/^schema: (\S+):/)[1]}`
       : /^wrong tool /.test(r) ? `calls the wrong tool, ${r.slice(11)}` : r;
     const q = mt.tuned, base = mt.base, turn = { first_call: "first turn",
@@ -1127,7 +1188,7 @@ function methodPart() {
       `${sft.lora_alpha}, learning rate ${lr(sft.learning_rate)} with a ${sft.lr_scheduler_type} schedule, ` +
       `${epochs(sft.num_train_epochs)} with a checkpoint at each, one row per step with ` +
       `${sft.gradient_accumulation_steps} steps of accumulation, rows up to ${n(sft.max_length)} tokens, seed ` +
-      `${sft.seed}. DPO: beta ${dpo.beta}, ${loss(dpo.loss_type)} loss, learning rate ${lr(dpo.learning_rate)} with ` +
+      `${sft.seed}. DPO, tried and not in the submitted model: beta ${dpo.beta}, ${loss(dpo.loss_type)} loss, learning rate ${lr(dpo.learning_rate)} with ` +
       `a ${dpo.lr_scheduler_type} schedule, ${epochs(dpo.num_train_epochs)}, pairs up to ${n(dpo.max_length)} ` +
       "tokens" + (same ? ", the same LoRA shape, accumulation and seed" : `, LoRA rank ${dpo.lora_r}`) +
       (long ? `; ${long.name} takes pairs up to ${n(long.max_length)} tokens over ` +
@@ -1588,8 +1649,8 @@ function locomoPart() {
       `and our labels of the ${L.lost} questions (sha256 ${L.misses_sha256.slice(0, 12)}).`)));
   const list = document.getElementById("materials-list");
   if (list) list.append(el("li", { text: "LoCoMo (snap-research/locomo, CC BY-NC 4.0): " +
-    `${L.questions} questions from its first ${L.conversations} conversations, used only for the check under ` +
-    "Use it. Nothing from it went into training." }));
+    `${L.questions} questions from its first ${L.conversations} conversations, for evaluation only: the check ` +
+    "under Use it and the public benchmark under Results. Nothing from it went into training." }));
 }
 
 // Where the model shown as Tuned loses points: halo-eval's miss analysis of its held-out replies.
@@ -2104,7 +2165,8 @@ function labelAudit() {
     `asked, named ${n(L.speakers)} speakers from a header and filled ${n(L.dues_filled)} due dates. Train gold went ` +
     `from ${n(b.rows)} rows, ${n(b.facts)} facts and ${n(b.notes)} notes to ${n(a.rows)} rows, ${n(a.facts)} ` +
     `facts and ${n(a.notes)} notes, and notes with no due from ${n(b.notes_without_due)} to ` +
-    `${n(a.notes_without_due)}. Every model on this page trained on the rows from before the audit.`;
+    `${n(a.notes_without_due)}. Run A, run B and their DPO steps trained on the rows from before the audit; run ` +
+    "A2 trained on the audited rows plus new ones, and run A3 and the final run, Tuned, on A3's export of them.";
   const moved = ["duplicate", "trivial", "unsupported"], sum = (kinds, f) => kinds.reduce((s, x) => s + k[x][f], 0);
   const kept = moved.filter((x) => x !== "unsupported"), u = k.unsupported;
   document.getElementById("audit-reread").textContent = `We re-checked ${L.reread.changes} of the audit's ` +
@@ -2319,8 +2381,8 @@ function heldoutTables() {
   const intro = document.getElementById("heldout-intro");
   if (!base) { intro.append(pending("Held-out runs: pending.")); return; }
   const s = base.sampling, seeds = base.seeds.length;
-  intro.textContent = `The frozen held-out split: ${base.n_items} rows, ${seeds} seed${seeds === 1 ? "" : "s"} so ` +
-    `far, ${base.served}, temperature ${s.temperature}, replies up to ${s.max_tokens.toLocaleString("en")} tokens. ` +
+  intro.textContent = `The frozen held-out split: ${base.n_items} rows, ${seeds} seed${seeds === 1 ? "" : "s"}` +
+    `${R.draft ? " so far" : ""}, ${base.served}, temperature ${s.temperature}, replies up to ${s.max_tokens.toLocaleString("en")} tokens. ` +
     `Score, recall and precision count the ${hN(base)} rows labelled in full; the ` +
     `${base.per_seed[base.seeds[0]].overall.sparse_n_items} rows labelled sparsely give planned-item recall only. ` +
     `Reading: ${MODE_NAME[base.mode]}` + (base.mode === "whole" ? " (the eval's default is now to read long " +
@@ -2355,10 +2417,10 @@ function heldoutTables() {
     const subs = keys.filter((k) => hN(base, group, k));
     const label = { decoy: "a decoy", injection: "a planted instruction", empty: "nothing to keep" };
     table(id, [...head, "Base score", `Base ${extraName}`, ...(pilot ? ["Pilot score", `Pilot ${extraName}`] : []),
-      "Tuned score"], subs.map((k) => [label[k] || k.replace("_", " "), hN(base, group, k),
+      "Tuned score", `Tuned ${extraName}`], subs.map((k) => [label[k] || k.replace("_", " "), hN(base, group, k),
       hCell("base", "score", N, group, k), hCell("base", extra, P, group, k),
       ...(pilot ? [hCell("pilot", "score", N, group, k), hCell("pilot", extra, P, group, k)] : []),
-      hCell("tuned", "score", N, group, k)]));
+      hCell("tuned", "score", N, group, k), hCell("tuned", extra, P, group, k)]));
   };
   per("heldout-bucket", "bucket", BUCKETS, ["Length", "Rows"], "truncated_rate", "cut off");
   per("heldout-source", "kind", ["ai_chat", "human_chat", "web_page"], ["Source", "Rows"], "leak_rate", "leaked");
@@ -3272,6 +3334,7 @@ ggufPart();
 q4FinalPart();
 locomoPart();
 afterPart();
+resultsLead();
 benchPart();
 realworkPart();
 cicadaTestPart();
@@ -3290,4 +3353,5 @@ partnerTable();
 platformSwitch();
 costsAfter();
 materials();
+submittedLines();
 exampleBrowser();

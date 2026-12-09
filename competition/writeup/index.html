@@ -38,7 +38,7 @@
     Code: <a href="https://github.com/rorosaga/halo/tree/work/competition">public fork, branch work</a></p>
   <nav class="toc">
     <a href="#why">Why</a><a href="#format">Format</a><a href="#data">Data</a><a href="#eval">Eval</a>
-    <a href="#method">Method</a><a href="#results">Results</a><a href="#fails">Where it fails</a><a href="#picker">Second job</a><a href="#try">Examples</a><a href="#use">Use it</a><a href="#after">After the record</a>
+    <a href="#method">Method</a><a href="#results">Results</a><a href="#fails">Where it fails</a><a href="#try">Examples</a><a href="#picker">Second job</a><a href="#use">Use it</a><a href="#after">After the record</a>
     <a href="#reproduce">Reproduce</a><a href="#materials">Materials</a><a href="#limits">Limits</a>
     <a href="#platforms">Platforms used</a><a href="#appendix">Appendix</a>
   </nav>
@@ -145,7 +145,8 @@
 <section id="data">
   <h2>Data</h2>
   <p>
-    Every row is synthetic: every person, place, company and message is invented. Code decides everything a label
+    Every row of this dataset, training and held-out, is synthetic: every person, place, company and message is
+    invented. Code decides everything a label
     depends on, and language models only write the words around it.
   </p>
   <ol>
@@ -216,10 +217,13 @@
   <div class="table-wrap"><table id="split-table"></table></div>
   <p class="caption" id="split-caption"></p>
   <p id="overlap-text" hidden></p>
+  <details class="fold">
+  <summary>A venue name copied into many rows, and how it was fixed</summary>
   <p>
     The invented venue "the Lochview Rooms, Glasgow" came from an example in the generator's instructions and was copied into many rows. A reading of 100 sampled training rows found it on 4 December, so training rows carry
     other invented names in its place, and the owner's own city where Glasgow came only with it. The frozen held-out split keeps it and stays the split every model here was scored on. <span id="venue-frame"></span>
   </p>
+  </details>
 </section>
 
 <section id="eval">
@@ -270,8 +274,10 @@
     lines, each given the quotes kept from earlier parts. Code merges the parts by exact quote. Training and the eval import the same split, part prompt and merge.
   </p>
   <div class="table-wrap"><table class="kv">
-    <tr><th>Halo recipes</th><td><code>competition/train/configs/sft-ministral3-8b-lora.yaml</code>, then
-      <code>dpo-ministral3-8b-lora.yaml</code> in the same folder</td></tr>
+    <tr><th>Halo recipe</th><td><code>competition/train/configs/sft-final-ministral3-8b-lora.yaml</code>, the
+      final run: the settings of <code>sft-ministral3-8b-lora.yaml</code> in the same folder on the final rows.
+      The DPO recipes there, <code>dpo-ministral3-8b-lora.yaml</code> and <code>dpo-long-ministral3-8b-lora.yaml</code>,
+      were tried after run A and are not in the submitted model (see What we tried after run A).</td></tr>
     <tr><th>Settings in those files <span data-when="draft">(before the run)</span></th><td id="recipe-settings"><span class="pending">pending</span></td></tr>
     <tr><th>Hardware</th><td>One B200 on Modal: by the memory we measured per token, a row at the 36,864-token cap
       does not fit an H100.
@@ -284,6 +290,8 @@
   <h2>Results</h2>
   <p data-when="draft"><span class="pending">Tuned model: pending the training run. No result of training is shown
     on this page yet.</span></p>
+  <p id="results-lead"></p>
+  <p id="results-bridge"></p>
 
   <h3>Public memory benchmarks</h3>
   <p id="bench-intro"><span class="pending">PENDING: the public benchmarks, filled from their result files by the
@@ -335,16 +343,22 @@
   <p id="cicadatest-fixes"></p>
 
   <h3>General ability</h3>
-  <p>A short fixed set run before and after training, to catch a drop in skills the task does not use.</p>
-  <div class="table-wrap"><table id="general-table"></table></div>
-  <p class="caption" id="general-caption"></p>
+  <p>A fixed set run on the base and the tuned model, to catch a drop in skills the task does not use.</p>
   <p id="tuned-general-text"><span class="pending">Pending: the tuned model's full general check.</span></p>
   <p id="tuned-mcp" hidden></p>
   <div class="table-wrap"><table id="tuned-general-table"></table></div>
   <p class="caption" id="tuned-general-caption"></p>
+  <details class="fold">
+  <summary>The first smoke check, before training</summary>
+  <div class="table-wrap"><table id="general-table"></table></div>
+  <p class="caption" id="general-caption"></p>
+  </details>
 
   <h3>What we tried after run A</h3>
   <p id="compare-summary" hidden></p>
+  <p id="accept-verdict" hidden></p>
+  <details class="fold">
+  <summary>The two picking rules as written, and every run and DPO step side by side</summary>
   <p id="pick-rule">
     How we pick, set on 4 December at 14:45, before run A3 trained. A model that beats the model of record paired
     on held-out replaces it. Some models only tie it there, with every seed's interval spanning zero, and pass the
@@ -365,13 +379,13 @@
     column with the reason. Its picker score and its score on the short set below are reported beside it either way.
     DPO-4, trained from [run A2], is still judged by the rule above.
   </p>
-  <p id="accept-verdict" hidden></p>
   <p>
     Starting from run A, epoch 3, the model of record before A2, one epoch of DPO trained on pairs of its own sampled replies, a better one chosen over a worse one by the eval's score. Tool-call pairs from the replay rows sit beside them.
   </p>
   <div class="table-wrap"><table id="dpo-table"></table></div>
   <p class="caption" id="dpo-caption"></p>
   <p id="dpo4-text" hidden></p>
+  </details>
 
   <h3 id="fails">Where it fails</h3>
   <p id="fails-text"><span class="pending">Pending: the miss analysis.</span></p>
@@ -382,6 +396,25 @@
     run, scored on the base, Tuned, run A2 and run A3.</span></p>
   <div class="table-wrap"><table id="short-table"></table></div>
   <p class="caption" id="short-caption"></p>
+</section>
+
+<section id="try">
+  <h2>Examples</h2>
+  <p>
+    Synthetic rows from the generator. Hover an extracted item to see its quote in the source. Striped text is a
+    planted instruction; dotted text is a decoy. Both must stay out of the output.
+  </p>
+  <div class="browser">
+    <div class="browser-bar">
+      <label>Row <select id="ex-select"></select></label>
+      <div class="seg" id="ex-toggle" role="group" aria-label="Which output"></div>
+    </div>
+    <p class="ex-meta" id="ex-meta"></p>
+    <div class="browser-panes">
+      <div class="pane source" id="ex-source" tabindex="0" aria-label="Source text"></div>
+      <div class="pane output" id="ex-output"></div>
+    </div>
+  </div>
 </section>
 
 <section id="picker">
@@ -408,29 +441,12 @@
     Tuned.</span></p>
   <div class="table-wrap"><table id="picker-final-table"></table></div>
   <p class="caption" id="picker-final-caption"></p>
-  <h4>The pilot before it</h4>
+  <details class="fold">
+  <summary>The pilot before it</summary>
   <p id="picker-text"><span class="pending">Pending: the pilot scores.</span></p>
   <div class="table-wrap"><table id="picker-table"></table></div>
   <p class="caption" id="picker-caption"></p>
-</section>
-
-<section id="try">
-  <h2>Examples</h2>
-  <p>
-    Synthetic rows from the generator. Hover an extracted item to see its quote in the source. Striped text is a
-    planted instruction; dotted text is a decoy. Both must stay out of the output.
-  </p>
-  <div class="browser">
-    <div class="browser-bar">
-      <label>Row <select id="ex-select"></select></label>
-      <div class="seg" id="ex-toggle" role="group" aria-label="Which output"></div>
-    </div>
-    <p class="ex-meta" id="ex-meta"></p>
-    <div class="browser-panes">
-      <div class="pane source" id="ex-source" tabindex="0" aria-label="Source text"></div>
-      <div class="pane output" id="ex-output"></div>
-    </div>
-  </div>
+  </details>
 </section>
 
 <section id="use">
@@ -462,16 +478,19 @@ kept = [m for m in memory["facts"] + memory["notes"] if m["quote"] in source]</c
   <p>
     A 4-bit build runs on a Mac with 24 GB of memory through mlx-lm, which serves the same OpenAI-compatible API. The snippet above works unchanged with <code>base_url="http://127.0.0.1:8080/v1"</code>. We ran the base model
     this way on our short items, from the community 4-bit build.
-    The second command converts the tuned model with the same settings; we have not run it on the tuned model yet.
+    The second command converts the tuned model with the same settings. <span id="mlx-tuned"></span>
   </p>
   <pre><code>uv run --with mlx-lm==0.32.2 mlx_lm.server --model mlx-community/Ministral-3-8B-Instruct-2512-4bit --port 8080
 uv run --with mlx-lm==0.32.2 mlx_lm.convert --hf-path rorosaga/ministral-3-8b-checkable-memory --mlx-path tuned-4bit \
   -q --q-bits 4 --q-group-size 64</code></pre>
-  <p id="gguf-text" hidden></p>
-  <p id="q4-text" hidden></p>
   <p id="q4-final"><span class="pending">Pending: a 4-bit build of Tuned (the final run), scored on held-out and
     paired against the full model. This line is filled from its result file by the page's code.</span></p>
   <p id="laptop-text" hidden></p>
+  <details class="fold">
+  <summary>The first GGUF build, of run A, and its 4-bit score</summary>
+  <p id="gguf-text" hidden></p>
+  <p id="q4-text" hidden></p>
+  </details>
   <h3>In Mem0</h3>
   <p>
     Mem0's <code>add(..., infer=False)</code> stores the messages it is given as memories, one per message, without
@@ -544,22 +563,29 @@ def to_cicada(output, source, owner):
   <p id="after-intro"><span class="pending">Pending: the work after the record, filled from its result files by the
     page's code.</span></p>
 
-  <h3>Tries at LoCoMo</h3>
+  <details class="fold">
+  <summary>Tries at LoCoMo</summary>
   <p id="after-rules"></p>
   <div class="table-wrap"><table id="after-cands"></table></div>
   <p class="caption" id="after-cands-caption"></p>
   <p id="after-cands-text"></p>
   <p id="after-run4"></p>
+  </details>
 
-  <h3>How often LoCoMo-200 was read</h3>
+  <details class="fold">
+  <summary>How often LoCoMo-200 was read</summary>
   <p id="after-reads"></p>
+  </details>
 
-  <h3>Three judges on the same answers</h3>
+  <details class="fold">
+  <summary>Three judges on the same answers</summary>
   <div class="table-wrap"><table id="after-panel"></table></div>
   <p class="caption" id="after-panel-caption"></p>
   <p id="after-panel-text"></p>
+  </details>
 
-  <h3>Reinforcement learning from the record</h3>
+  <details class="fold">
+  <summary>Reinforcement learning from the record</summary>
   <p id="after-rl-rule"></p>
   <p id="after-rl-pool"></p>
   <p id="after-wc"></p>
@@ -570,8 +596,10 @@ def to_cicada(output, source, owner):
   <p id="after-rl-result"></p>
   <figure id="after-curves"></figure>
   <p class="caption" id="after-curves-caption"></p>
+  </details>
 
-  <h3>A third RL attempt: a blend of the two rounds</h3>
+  <details class="fold">
+  <summary>A third RL attempt: a blend of the two rounds</summary>
   <p id="after-third"><span class="pending">Pending: a blend of the two RL rounds, filled from its result files by the
     page's code.</span></p>
   <p id="after-third-bars"></p>
@@ -579,6 +607,7 @@ def to_cicada(output, source, owner):
   <p class="caption" id="after-blend-caption"></p>
   <p id="after-blend-text"></p>
   <p id="after-blend-parity"></p>
+  </details>
 </section>
 
 <section id="reproduce">
@@ -592,25 +621,25 @@ def to_cicada(output, source, owner):
     transformers in the stock Halo image stays the check that the two routes agree.</p>
 
   <p>With <code>MEMEVAL_BASE_URL</code> set the script asks a server that is already running instead.</p>
-  <pre><code># score a model as reported: SGLang, 3 seeds, all buckets, report.json in OUT
-MEMEVAL_MODE=chunked MEMEVAL_BACKEND=docker bash competition/eval/run.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 EVAL_ITEMS OUT
-MEMEVAL_MODE=chunked MEMEVAL_BACKEND=docker bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory EVAL_ITEMS OUT
-MEMEVAL_MODE=whole MEMEVAL_BACKEND=docker bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory EVAL_ITEMS OUT   # the harder reading
+  <pre><code># score a model as reported: SGLang where it runs, 3 seeds, all buckets; each model gets its own folder
+ITEMS=https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl
+MEMEVAL_MODE=chunked bash competition/eval/run.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 $ITEMS
+MEMEVAL_MODE=chunked bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory $ITEMS
+MEMEVAL_MODE=whole bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory $ITEMS   # the harder reading
 modal run competition/eval/modal_eval.py::sglang --items /mnt/halo/eval/NAME.jsonl --run RUN   # the same on Modal
 
 # the agreement check on transformers, inside the Halo image
-MEMEVAL_BACKEND=transformers bash competition/eval/run.sh MODEL EVAL_ITEMS OUT
+MEMEVAL_BACKEND=transformers bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory $ITEMS
 
 # fresh items nobody has seen, from the seeded generator
 PYTHONPATH=competition/eval python3 -m memeval generate --split fresh --seed 7 --n 200 --out /tmp/fresh.jsonl
 
 # rebuild this page's data from the reports
 python3 competition/writeup/collect.py --run OUT_DIR ...</code></pre>
-  <p>Training, on Modal with the stock Halo image (commands as of today; the training rows go on a Modal volume
-    first):</p>
-  <pre><code>modal run --detach competition/train/modal_app.py::sft_lora
-modal run competition/train/modal_app.py::merge_adapter --adapter-dir SFT_CHECKPOINT --output-dir SFT_MERGED
-modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
+  <p>Training, on Modal with the stock Halo image, as the final run was trained (the training rows go on a Modal
+    volume first, at <code>/mnt/halo/data/hc-sft-final</code>); then the epoch-3 checkpoint is merged:</p>
+  <pre><code>modal run --detach competition/train/modal_app.py::sft_lora_capped --run sft-final --save-strategy epoch --config sft-final-ministral3-8b-lora.yaml
+modal run competition/train/modal_app.py::merge_adapter --adapter-dir SFT_CHECKPOINT --output-dir SFT_MERGED</code></pre>
   <p><code>competition/train/RUNBOOK.md</code> holds every step, the measured memory per row length and the costs.
     Training rows and eval items on Hugging Face: <a href="https://huggingface.co/datasets/rorosaga/checkable-memory-data">rorosaga/checkable-memory-data</a>.</p>
 </section>
@@ -621,14 +650,28 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
     <li>Base model: <code>mistralai/Ministral-3-8B-Instruct-2512-BF16</code> (Hugging Face).</li>
     <li>Training framework: Halo, <code>competition</code> branch at commit
       <code>db5cca3f2f529557a50dc9c76d116469dfbbdb32</code>.</li>
-    <li>No third-party dataset is used for training or for the task eval; every row is generated.</li>
+    <li id="materials-training"></li>
+    <li>LongMemEval_S (<code>xiaowu0162/longmemeval-cleaned</code>, MIT): training and dev questions for the
+      real-work SFT after the record, and the 100 held-out questions under Public memory benchmarks.</li>
+    <li>REALTALK (<code>danny911kr/REALTALK</code> at commit 48b3ab88, Apache-2.0): the real-chat eval slice.</li>
+    <li>IFEval (<code>google/IFEval</code>, Apache-2.0), GSM8K (<code>openai/gsm8k</code>, MIT) and MMLU-Pro
+      (<code>TIGER-Lab/MMLU-Pro</code>, MIT): the general-ability check.</li>
+    <li>Judges and auditors that wrote no label: gpt-5-mini and gpt-5.4-mini (OpenAI API), GLM-5.4 and
+      Kimi-K3.1-Pro (Nebius Token Factory) on the held-out labels; gemini-3.5-flash-lite (OpenRouter) and
+      GLM-5.3-Flash (Nebius Token Factory, MIT) as the second and third LoCoMo-200 judges; Mem0's J prompt for
+      LoCoMo answers (<code>mem0ai/mem0</code>, Apache-2.0).</li>
+    <li>Cicada (MIT, <code>benchmarks/public</code>): the retrieval arm, pick checks and judge harness for
+      LoCoMo-200. Meta-SecAlign (arXiv:2507.02735): the DPO method tried against planted instructions; no code
+      used.</li>
+    <li>Serving and builds: SGLang 0.5.22 (Apache-2.0), llama.cpp (MIT) and mlx-lm 0.32.2 (MIT).</li>
   </ul>
 </section>
 
 <section id="limits">
   <h2>Limits</h2>
   <ul>
-    <li>All data is synthetic. Real chats are messier, and the gold for extras comes from labeller models.</li>
+    <li id="limit-synthetic">The training rows and the held-out split are synthetic. Real chats are messier, and
+      the gold for extras comes from labeller models.</li>
     <li>The scorer counts a true fact the gold missed as wrong, and does not catch a flipped relation ("Ana's sister
       is a nurse" for "Ana is a nurse") unless a planted value differs.</li>
     <li>Hosted models are not deterministic at temperature 0, so hosted numbers vary between runs; base and tuned are
@@ -720,7 +763,8 @@ modal run --detach competition/train/modal_app.py::dpo_lora</code></pre>
         stake" is a note with nothing riding on it.</li>
       <li><b>The labelling pipeline as a model.</b> The labellers, verifier and review run alone on eval rows, with
         nothing planned, and the eval scores their output like any model's. That score shows how close the labels the
-        model learns from come to the gold it is scored on: <span class="pending">pending the final build</span>.</li>
+        model learns from come to the gold it is scored on. Not run for this submission; the gold-precision and
+        missed-content audits above are the measures of the labels we have.</li>
     </ul>
     <p>
       Both audits ran once on a fixed sample of the frozen held-out split, chosen before any call. In each length bucket they took rows in the split's mix of source types, taken in the order of a salted hash of the row id. Some sampled

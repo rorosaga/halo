@@ -47,7 +47,7 @@ EXAMPLE_GOLD_KEYS = ("facts", "notes", "injections", "decoys", "optional")
 BUCKETS = ("xs", "s", "m", "l")
 CHUNK_ROW = re.compile(r"-c\d+$")  # a chunk row's id: its source row's id plus -c<N>
 ISO_DATE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
-RECIPES = ("sft-ministral3-8b-lora.yaml", "dpo-ministral3-8b-lora.yaml", "dpo-long-ministral3-8b-lora.yaml")
+RECIPES = ("sft-final-ministral3-8b-lora.yaml", "dpo-ministral3-8b-lora.yaml", "dpo-long-ministral3-8b-lora.yaml")
 RECIPE_KEYS = (
     "lora_r",
     "lora_alpha",

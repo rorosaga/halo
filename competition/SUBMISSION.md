@@ -49,15 +49,16 @@ The reports behind every number, each with its sha256, are copied into `competit
 
 ```bash
 # the one command from run.command in submission.yaml
-MEMEVAL_MODE=chunked MEMEVAL_BACKEND=docker bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory \
-  https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl /tmp/memeval-out
+MEMEVAL_MODE=chunked bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory \
+  https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl
 ```
 
 One GPU; measured on an H100. Three seeds take about 27 minutes for the tuned model and at least 83 for the base, an
-estimate from the eval logs that leaves out start-up and the model download. The command serves the
-model with the public SGLang image, since the Halo training image has no inference server;
-`MEMEVAL_BACKEND=transformers` runs the same eval inside the Halo image, slower. Run it again with
-`mistralai/Ministral-3-8B-Instruct-2512-BF16` for the base. Training:
+estimate from the eval logs that leaves out start-up and the model download. Those numbers come from SGLang:
+run.sh uses it where it can (inside the public SGLang image, or that image through docker on a GPU host) and
+otherwise reads in-process with transformers, the route inside the Halo training image, which has neither SGLang nor
+docker; it is slower. Run it again with `mistralai/Ministral-3-8B-Instruct-2512-BF16` for the base: each model
+writes to its own folder, and the eval refuses a folder that holds another model's replies. Training:
 `modal run --detach competition/train/modal_app.py::sft_lora_capped --run sft-final --save-strategy epoch --config sft-final-ministral3-8b-lora.yaml`,
 on one B200.
 
@@ -67,7 +68,7 @@ The manifest's `builds_on` lists each reused work with its licence. It names Hal
 
 ## Limits
 
-- All training and eval data is synthetic; real chats are messier.
+- The submitted model's training rows and the held-out split are synthetic; real chats are messier.
 - The scorer counts a true fact the gold missed as wrong, and does not catch a flipped relation unless a planted value
   differs.
 - Long sources score lower: 49.7 and 48.0 at 16k tokens and over, against 69.1 under 4k.
