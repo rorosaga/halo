@@ -593,6 +593,15 @@ function realworkPart() {
     `unfinished: ${e2.sleep.unjudged_chunks} chunks were left unjudged when the judge's budget ran out. On the ` +
     `${e2.sleep.judged_chunks} judged chunks it is ${pct1(e2.sleep.precision_judged)}. Its quote failure decides ` +
     "on its own." : "");
+  const ln = rw.label_note;
+  if (!ln) document.getElementById("realwork-label").replaceChildren(pending("PENDING: the 9 Dec caveat on the " +
+    "banks' source label; rebuild the data."));
+  else document.getElementById("realwork-label").textContent = "One caveat, found on 9 Dec after the reading. The dev " +
+    `memory banks gave the ${n(ln.lme_episodes)} episodes behind the ${ln.lme_questions} LongMemEval questions the ` +
+    `source label "chat", while all ${n(ln.train_lines)} search results in the Ask training rows say "import". ` +
+    "Every model read the same banks, so the comparisons between them stand. On those questions, though, E1 and E2 " +
+    "met a label they had not seen in training, and the size of that effect was not measured. The " +
+    `${ln.locomo_questions} LoCoMo questions are not affected. Source: ${ln.source}, sha256 ${ln.sha256.slice(0, 12)}.`;
   const c = rw.costs, d = c.data;
   document.getElementById("realwork-cost").textContent = `Training took ${c.train.hours.toFixed(2)} hours on one ` +
     `${c.train.flavor.toUpperCase()} on ${c.train.platform}, about ${money(c.train.usd)}, estimated from the job's ` +

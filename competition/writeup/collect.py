@@ -2794,6 +2794,7 @@ def _write_js(path: Path, name: str, payload: dict) -> None:
 
 
 REALWORK_MD_SHA = "e8476feb977c"  # halo-design/dev-run-realwork.md as frozen on 8 Dec
+REALWORK_LABEL_NOTE_SHA = "3debe8ebc1ff"  # halo-eval/bench/NOTE-lme-source-label.md, 9 Dec
 REALWORK_MODELS = (
     "s",
     "e1",
@@ -2873,6 +2874,30 @@ def collect_realwork(work: Path) -> dict:
             out[m]["conditions"] = [[k, *v] for k, v in pick["conditions"].items()]
             out[m]["bootstrap"] = pick["bootstrap"]
             out[m]["eligible"] = pick["eligible"]
+    label_path = work / "halo-eval" / "bench" / "NOTE-lme-source-label.md"
+    label_sha = _sha256(label_path)
+    if not label_sha.startswith(REALWORK_LABEL_NOTE_SHA):
+        raise SystemExit(f"realwork: {label_path.name} is not the note of 9 Dec ({label_sha[:12]})")
+    note = label_path.read_text()
+
+    def _count(pattern: str) -> int:
+        found = re.search(pattern, note)
+        if not found:
+            raise SystemExit(f"realwork: no {pattern!r} in {label_path.name}")
+        return int(found.group(1).replace(",", ""))
+
+    label = {
+        "lme_questions": _count(r"the (\d+) LongMemEval questions of every model"),
+        "lme_episodes": _count(r"\(([\d,]+) episodes\)"),
+        "locomo_questions": _count(r"The (\d+) LoCoMo questions of Ask-dev are not affected"),
+        "train_lines": _count(r"([\d,]+) result lines, all \"import\""),
+        "source": "halo-eval/bench/NOTE-lme-source-label.md",
+        "sha256": label_sha,
+    }
+    if label["lme_questions"] + label["locomo_questions"] != models["s"]["ask"]["questions"]:
+        raise SystemExit("realwork: the label note's question counts do not add up to Ask-dev")
+    if "The paired comparisons stand" not in note or "The size of the effect is not measured" not in note:
+        raise SystemExit("realwork: the label note no longer says the pairs stand and the effect is unmeasured")
     hf = re.search(r"= (\d+) min, about \*\*([\d.]+) USD\*\* \(ESTIMATE\)", text)
     judge = re.search(r"([\d,]+) calls, \*\*([\d.]+) USD\*\*", text)
     job = _read_json(work / "halo-writeup" / "realwork-train-job.json")
@@ -2891,6 +2916,7 @@ def collect_realwork(work: Path) -> dict:
         "report_sha256": _sha256(rep_path),
         "rule": "competition/train/accept-rule-realwork.md",
         "models": out,
+        "label_note": label,
         "costs": {
             "train": {
                 "platform": job["platform"],
