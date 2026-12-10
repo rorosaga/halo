@@ -187,14 +187,17 @@ case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, 
     needs=$(python3 competition/eval/hf_chain.py check "$plan") # exits on a plan modal_eval.py::chain would refuse
     bucket_has "$marker" || { echo "the marker is not in the bucket: $marker" >&2; exit 1; }
     ! bucket_has "$(dirname "$marker")/FAILED" || { echo "a FAILED file sits beside $marker" >&2; exit 1; }
-    for p in $(grep -v '^general=' <<<"$needs"); do
+    for p in $(grep -v '^general=\|^new=' <<<"$needs"); do
       bucket_has "$p" || { echo "the plan reads $p, which is not in the bucket" >&2; exit 1; }
+    done
+    for p in "/mnt/halo/eval/chains/$name.json" $(sed -n 's/^new=//p' <<<"$needs"); do # replies are reused by item
+      ! bucket_has "$p" || { echo "$p exists: one reading per run" >&2; exit 1; }
     done
     need_storage "$GB_SMALL" 1
     [[ -n $dry ]] || "${hf[@]}" buckets cp "$plan" "$BUCKET/eval/chains/plans/$name.json"
     expose=() # a general step: the server and the control port through the jobs proxy, behind HF token auth
     [[ $needs != *general=1* ]] || expose=(--expose 30000 --expose 30001)
-    launched=$(job hc-chain "${minutes}m" "$dry" "${expose[@]}" \
+    launched=$(job hc-chain "${minutes}m" "$dry" ${expose[@]+"${expose[@]}"} \
       --secrets HF_TOKEN -e HALO_SCRATCH=/mnt/halo/eval "${EVAL_MOUNTS[@]}" \
       "$SGLANG_IMAGE" \
       bash -c "set -e; mkdir -p /mnt/halo/eval/chains; \

@@ -11,6 +11,7 @@ is the base, and one with a single coefficient 1 and the rest 0 is that folder, 
 modal_app.interpolate and modal_app.combine; the maths is here so a test can run it on small tensors.
 """
 
+import hashlib
 import json
 import math
 import shutil
@@ -81,12 +82,27 @@ def check_compatible(rec_dir: Path, cand_dir: Path) -> dict[str, str]:
         only_rec, only_cand = sorted(set(rec_map) - set(cand_map)), sorted(set(cand_map) - set(rec_map))
         raise ValueError(f"key sets differ: only REC {only_rec[:3]} ({len(only_rec)}), only CAND {only_cand[:3]}")
     rec_h, cand_h = _headers(rec_dir, rec_map), _headers(cand_dir, cand_map)
+    for folder, wmap, headers in ((rec_dir, rec_map, rec_h), (cand_dir, cand_map, cand_h)):
+        if set(wmap) != set(headers):
+            raise ValueError(f"{folder}: the index and the shards disagree on {sorted(set(wmap) ^ set(headers))[:3]}")
     bad = [k for k in rec_h if rec_h[k] != cand_h.get(k)]
     if bad:
         raise ValueError(
             f"{len(bad)} tensors differ in shape or dtype, first {bad[0]}: {rec_h[bad[0]]} vs {cand_h[bad[0]]}"
         )
     return rec_map
+
+
+def _start_folder(src_dir: Path, out_dir: Path) -> None:
+    """Create out_dir with src_dir's config, tokenizer, template and index: no weights, job markers or ``.tmp`` leftovers
+    of a bucket mount. Refuses a folder that already holds anything, whose old shards would pass for this point's."""
+    if out_dir.exists() and any(out_dir.iterdir()):
+        raise FileExistsError(f"{out_dir} is not empty: give every point its own folder")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for src in src_dir.iterdir():
+        skip = src.suffix == ".safetensors" or ".tmp" in src.name or src.name in ("DONE", "FAILED")
+        if src.is_file() and not skip:
+            shutil.copy(src, out_dir / src.name)
 
 
 def blend_folders(base_dir: str | Path, others: list[tuple[str | Path, float]], out_dir: str | Path) -> int:
@@ -98,10 +114,7 @@ def blend_folders(base_dir: str | Path, others: list[tuple[str | Path, float]], 
     for d, _ in others:
         check_compatible(base_dir, d)  # raises before anything is written
     base_map, other_maps = _weight_map(base_dir), [_weight_map(d) for d, _ in others]
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for src in base_dir.iterdir():  # config, tokenizer, template, index: all the base's
-        if src.is_file() and src.suffix != ".safetensors" and src.name not in ("DONE", "FAILED"):
-            shutil.copy(src, out_dir / src.name)
+    _start_folder(base_dir, out_dir)
     n = 0
     for shard in sorted(set(base_map.values())):
         tensors = {}
@@ -186,25 +199,38 @@ def lora_delta(a: torch.Tensor, b: torch.Tensor, scale: float, device: str = "cp
     return scale * (b.to(device).float() @ a.to(device).float())
 
 
+def require_adapter_base(adapter_dir: str | Path, s_name: str) -> str:
+    """The base checkpoint ``adapter_config.json`` records, when its folder name is ``s_name``. An adapter trained on
+    another checkpoint holds only its update on that one, so S + D would drop what lies between the two: blend the
+    merged folders instead (``interpolate``)."""
+    trained_on = json.loads((Path(adapter_dir) / "adapter_config.json").read_text()).get("base_model_name_or_path")
+    if not trained_on or Path(trained_on).name != s_name:
+        raise ValueError(f"{adapter_dir} was trained on {trained_on}, not on {s_name}: blend the merged folders")
+    return trained_on
+
+
 def lora_blend_folders(
-    s_dir: str | Path, adapters: list[tuple[str | Path, float]], out_dir: str | Path, device: str = "cpu"
+    s_dir: str | Path,
+    adapters: list[tuple[str | Path, float]],
+    out_dir: str | Path,
+    device: str = "cpu",
+    s_name: str | None = None,
 ) -> int:
     """Write S + sum of c * D (each adapter's merged update) to out_dir and return the number of tensors written.
-    Float32 throughout (no TF32 on a GPU), cast once to S's dtype; a weight no adapter touches, or one whose
+    Every adapter must have been trained on S, known by ``s_name`` (default: the name of s_dir). Float32 throughout (no TF32 on a GPU), cast once to S's dtype; a weight no adapter touches, or one whose
     coefficients are all 0, is S's bit for bit. Everything is checked before anything is written."""
     s_dir, out_dir = Path(s_dir), Path(out_dir)
     adapters = [(Path(d), float(c)) for d, c in adapters]
     if not all(math.isfinite(c) for _, c in adapters):
         raise ValueError(f"coefficients must be finite, got {[c for _, c in adapters]}")
+    for d, _ in adapters:
+        require_adapter_base(d, s_name or s_dir.name)
     s_map = _weight_map(s_dir)
     s_shapes = _headers(s_dir, s_map)
     if torch.cuda.is_available():
         torch.backends.cuda.matmul.allow_tf32 = False
     per_adapter = [(*lora_factors(d, s_shapes), c) for d, c in adapters]  # raises before anything is written
-    out_dir.mkdir(parents=True, exist_ok=True)
-    for src in s_dir.iterdir():  # config, tokenizer, template, index: all S's
-        if src.is_file() and src.suffix != ".safetensors" and src.name not in ("DONE", "FAILED"):
-            shutil.copy(src, out_dir / src.name)
+    _start_folder(s_dir, out_dir)
     n = 0
     for shard in sorted(set(s_map.values())):
         tensors = {}
@@ -220,3 +246,95 @@ def lora_blend_folders(
         save_file(tensors, out_dir / shard, metadata={"format": "pt"})
         n += len(tensors)
     return n
+
+
+def interpolate_streamed(rec_dir: str | Path, cand_dir: str | Path, out_dir: str | Path, a: float) -> dict[str, str]:
+    """``interpolate`` holding one tensor in memory instead of one shard, for a machine short of it. Each output shard
+    keeps REC's header and tensor order. Returns the sha256 of every tensor's bytes, by name."""
+    if not 0.0 <= a <= 1.0:
+        raise ValueError(f"a must be in [0, 1], got {a}")
+    rec_dir, cand_dir, out_dir = Path(rec_dir), Path(cand_dir), Path(out_dir)
+    rec_map, cand_map = check_compatible(rec_dir, cand_dir), _weight_map(cand_dir)
+    _start_folder(rec_dir, out_dir)
+    shas = {}
+    for shard in sorted(set(rec_map.values())):
+        with (rec_dir / shard).open("rb") as fh:
+            size = fh.read(8)
+            header = fh.read(int.from_bytes(size, "little"))
+        entries = {k: v["data_offsets"][0] for k, v in json.loads(header).items() if k != "__metadata__"}
+        with safe_open(rec_dir / shard, "pt") as rec_fh, (out_dir / shard).open("wb") as out:
+            out.write(size + header)
+            for key in sorted(entries, key=entries.get):
+                with safe_open(cand_dir / cand_map[key], "pt") as cand_fh:
+                    tensor = lerp(rec_fh.get_tensor(key), cand_fh.get_tensor(key), a)
+                data = tensor.contiguous().reshape(-1).view(torch.uint8).numpy().tobytes()
+                shas[key] = hashlib.sha256(data).hexdigest()
+                out.write(data)
+    return shas
+
+
+def tensor_shas(folder: str | Path) -> dict[str, str]:
+    """The sha256 of every tensor's bytes in a checkpoint folder, by name."""
+    folder, shas = Path(folder), {}
+    for key, shard in _weight_map(folder).items():
+        with safe_open(folder / shard, "pt") as fh:
+            tensor = fh.get_tensor(key)
+        shas[key] = hashlib.sha256(tensor.contiguous().reshape(-1).view(torch.uint8).numpy().tobytes()).hexdigest()
+    return shas
+
+
+SAMPLE_PER_TENSOR = 4096
+SAMPLE_SHARE = 0.001  # the share of sampled values that may sit one bf16 step apart
+
+
+def _sample(tensor: torch.Tensor) -> torch.Tensor:
+    flat = tensor.reshape(-1)
+    n = min(SAMPLE_PER_TENSOR, flat.numel())
+    return flat[torch.arange(n) * flat.numel() // max(n, 1)].clone()
+
+
+def _bf16_steps(tensor: torch.Tensor) -> torch.Tensor:
+    """Each bf16 value's place in the order of all bf16 values, so that neighbours differ by 1 (and -0 equals 0)."""
+    bits = tensor.view(torch.int16).to(torch.int32)
+    return torch.where(bits < 0, -(bits & 0x7FFF), bits)
+
+
+def save_sample(folder: str | Path, out: str | Path) -> None:
+    """Write SAMPLE_PER_TENSOR evenly spaced values of every tensor of ``folder`` to one small file, the reference for
+    ``verify_sample`` on another machine."""
+    folder, sample = Path(folder), {}
+    for key, shard in _weight_map(folder).items():
+        with safe_open(folder / shard, "pt") as fh:
+            sample[key] = _sample(fh.get_tensor(key))
+    save_file(sample, out)
+
+
+def verify_sample(folder: str | Path, sample: str | Path) -> dict[str, int]:
+    """Prove that ``folder`` holds the blend whose values are in ``sample``, though another processor built it: the same
+    tensors, no sampled value more than one bf16 step away, and at most SAMPLE_SHARE of them a step away. Returns the
+    counts; raises ValueError otherwise. The whole-file sha256 would also refuse a correct blend that one processor
+    rounds differently."""
+    folder = Path(folder)
+    wmap = _weight_map(folder)
+    values = stepped = 0
+    with safe_open(sample, "pt") as want_fh:
+        if set(want_fh.keys()) != set(wmap):
+            raise ValueError(f"{folder} and {sample} hold different tensors")
+        for key, shard in wmap.items():
+            want = want_fh.get_tensor(key)
+            with safe_open(folder / shard, "pt") as fh:
+                got = _sample(fh.get_tensor(key))
+            if got.dtype != want.dtype or got.shape != want.shape:
+                raise ValueError(
+                    f"{key}: {got.dtype} {tuple(got.shape)}, the sample has {want.dtype} {tuple(want.shape)}"
+                )
+            if got.dtype == torch.bfloat16:
+                steps = (_bf16_steps(got) - _bf16_steps(want)).abs()
+            else:
+                steps = (got != want).to(torch.int32) * 2  # only bf16 values are rounded
+            if steps.numel() and steps.max() > 1:
+                raise ValueError(f"{key}: a sampled value is {int(steps.max())} bf16 steps from the reference")
+            values, stepped = values + steps.numel(), stepped + int(steps.sum())
+    if stepped > SAMPLE_SHARE * values:
+        raise ValueError(f"{stepped} of {values} sampled values are a bf16 step away: not the same blend")
+    return {"tensors": len(wmap), "values": values, "one_step_away": stepped}

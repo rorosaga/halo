@@ -5,11 +5,13 @@ the steps run in turn on one H200 instead of at once on several H100s, and the p
 stands in for the Modal Volume, so every path in a plan reads the same on both platforms.
 
   python3 hf_chain.py run PLAN NAME        in the GPU job (SGLang image): every phase, then the summary in
-                                           /mnt/halo/eval/chains/NAME.json
+                                           /mnt/halo/eval/chains/NAME.json; exit 1 when a
+                                           step or a program in it failed
   python3 hf_chain.py client               in the CPU job (Halo image) beside it, for plans with a general step:
                                            Halo's eval_env.py against each model the GPU job serves
   python3 hf_chain.py check PLAN           on the Mac: why the plan cannot run (exit 1), else the bucket paths it
-                                           reads before it writes them, one per line, and whether it needs the client
+                                           reads before it writes them, one per line, the folders it writes as
+                                           new=PATH, and whether it needs the client
 
 A general step serves each model as Modal does but without SGLang's own key, on a port the GPU job exposes through
 the jobs proxy behind HF token auth (HF's documented way to serve an OpenAI-compatible API from a job). A CPU job in
@@ -40,6 +42,7 @@ from chain_core import (  # noqa: E402
     GENERAL_PORT,
     HALO_EVALS,
     check_plan,
+    claim_model_folder,
     gate,
     halo_client,
     run_general_argv,
@@ -54,6 +57,7 @@ CONTROL_PORT = 30001
 CLIENT_POLL_S = 10
 CLIENT_GIVE_UP_S = 30 * 60  # the client stops when the GPU job's control port is silent this long
 HALO_CLIENT_S = 60 * 60  # modal_eval.general_halo_client's timeout
+RESULT_TRIES = 30  # the client's posts of one result, CLIENT_POLL_S apart
 
 
 def sglang_step(
@@ -145,8 +149,7 @@ def general_step(models: list[str], run: str, limit: int = 0, control: Control |
     results = {}
     for i, model in enumerate(models):
         out = f"{GENERAL}/{run}/model{i}"
-        Path(out).mkdir(parents=True, exist_ok=True)
-        Path(out, "model.txt").write_text(model + "\n")
+        claim_model_folder(out, model)
         local_key = secrets.token_hex(24)  # run_general.py wants a key; SGLang, served without one, ignores it
         start = time.monotonic()
         with open(f"{out}/server.log", "w") as log:
@@ -171,6 +174,25 @@ def general_step(models: list[str], run: str, limit: int = 0, control: Control |
                 server.terminate()
                 server.wait(timeout=120)
     return results
+
+
+def failures(summary: dict) -> list[str]:
+    """What went wrong in a finished chain, by step: an exception, or a program in it that did not exit 0. A chain its
+    gate stopped has not failed, unless the gate could not pair the runs."""
+    bad = [f"gate: {g['error']}" for g in summary["gates"] if "error" in g]
+    for step in summary["steps"]:
+        run, result = step["args"].get("run"), step.get("result", {})
+        if "error" in step:
+            bad.append(f"{run}: {step['error']}")
+        elif step["fn"] == "general":
+            for model, codes in result.items():
+                programs = {"run_general": codes["run_general"], **codes["halo"]}
+                bad += [f"{run} {model}: {name} exit {code}" for name, code in programs.items() if code]
+                if not codes["halo"]:
+                    bad.append(f"{run} {model}: Halo's sets gave no exit codes")
+        elif result.get("exit"):
+            bad.append(f"{run}: run.sh exit {result['exit']}")
+    return bad
 
 
 def run(plan_path: str, name: str) -> dict:
@@ -210,6 +232,7 @@ def run(plan_path: str, name: str) -> dict:
     if control is not None:
         control.done.set()
         time.sleep(3 * CLIENT_POLL_S)  # the client reads "done" and ends its job
+    summary["failures"] = failures(summary)
     summary["ended_utc"] = utc_now()
     write_summary(summary, name)
     print(json.dumps(summary, indent=1), flush=True)
@@ -219,6 +242,19 @@ def run(plan_path: str, name: str) -> dict:
 def proxy_url(job: str, port: int) -> str:
     """Where the jobs proxy serves an exposed port of ``job`` (hf jobs run --expose / --expose-public)."""
     return f"https://{job}--{port}.hf.jobs"
+
+
+def post_result(post: urllib.request.Request, wait_s: float = CLIENT_POLL_S) -> None:
+    """Send one request's exit codes, again after a failed try: a lost post leaves the GPU job waiting HALO_CLIENT_S
+    for work that is done. The last failure raises."""
+    for left in reversed(range(RESULT_TRIES)):
+        try:
+            urllib.request.urlopen(post, timeout=30)  # noqa: S310
+            return
+        except OSError:
+            if not left:
+                raise
+            time.sleep(wait_s)
 
 
 def client() -> int:
@@ -250,7 +286,13 @@ def client() -> int:
         post = urllib.request.Request(
             f"{base}/result", data=body, headers={**auth, "Content-Type": "application/json"}
         )
-        urllib.request.urlopen(post, timeout=30)  # noqa: S310
+        post_result(post)
+
+
+def writes(plan: list[dict]) -> list[str]:
+    """The /mnt/halo folders the plan's steps write. Replies are reused by item, so each must be new."""
+    roots = {"sglang": "/mnt/halo/eval", "general": GENERAL}
+    return [f"{roots[s['fn']]}/{s['args']['run']}" for s in plan if s["fn"] in roots]
 
 
 def needs(plan: list[dict]) -> tuple[list[str], bool]:
@@ -278,8 +320,9 @@ def needs(plan: list[dict]) -> tuple[list[str], bool]:
 def main(argv: list[str]) -> int:
     match argv:
         case ["run", plan_path, name]:
-            run(plan_path, name)
-            return 0
+            bad = run(plan_path, name)["failures"]
+            print(*bad, sep="\n", file=sys.stderr)
+            return 1 if bad else 0
         case ["client"]:
             return client()
         case ["check", plan_path]:
@@ -289,6 +332,7 @@ def main(argv: list[str]) -> int:
                 return 1
             paths, general = needs(plan)
             print(*paths, sep="\n")
+            print(*(f"new={p}" for p in writes(plan)), sep="\n")
             print(f"general={int(general)}")
             return 0
     print(__doc__, file=sys.stderr)

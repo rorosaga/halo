@@ -13,7 +13,17 @@ import torch
 from safetensors.torch import load_file, save_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from interp import combine, combine_folders, interpolate, lora_blend_folders, lora_target  # noqa: E402
+from interp import (  # noqa: E402
+    combine,
+    combine_folders,
+    interpolate,
+    interpolate_streamed,
+    lora_blend_folders,
+    lora_target,
+    save_sample,
+    tensor_shas,
+    verify_sample,
+)
 
 
 def make(folder: Path, seed: int, extra: dict | None = None, shape=(4, 8)) -> None:
@@ -59,6 +69,75 @@ class InterpTest(unittest.TestCase):
             self.assertEqual(got[k].dtype, torch.bfloat16)
             self.assertTrue(torch.equal(got[k], want))
         self.assertTrue(torch.equal(got["ids"], self.rec["ids"]))
+
+    def test_streamed_writes_the_same_files(self):
+        for a in (0.0, 0.3, 1.0):
+            whole, streamed = self.tmp / f"whole-{a}", self.tmp / f"streamed-{a}"
+            interpolate(self.tmp / "rec", self.tmp / "cand", whole, a)
+            shas = interpolate_streamed(self.tmp / "rec", self.tmp / "cand", streamed, a)
+            self.assertEqual(shas, tensor_shas(whole))
+            self.assertEqual({p.name for p in whole.iterdir()}, {p.name for p in streamed.iterdir()})
+            got = load(streamed)
+            for k, v in load(whole).items():
+                self.assertTrue(torch.equal(got[k], v))
+
+    def test_sample_accepts_a_rounding_step_and_refuses_another_point(self):
+        big = {"w": torch.randn(100, 50, generator=torch.Generator().manual_seed(5)).to(torch.bfloat16)}
+        for name, seed in (("r", 1), ("c", 2)):
+            make(self.tmp / name, seed)
+            save_file(
+                {k: v + seed * 0.01 for k, v in big.items()}, self.tmp / name / "model-00003-of-00003.safetensors"
+            )
+            index = self.tmp / name / "model.safetensors.index.json"
+            wmap = json.loads(index.read_text())["weight_map"] | {"w": "model-00003-of-00003.safetensors"}
+            index.write_text(json.dumps({"weight_map": wmap}))
+        here, shard = self.tmp / "here", "model-00003-of-00003.safetensors"
+        interpolate_streamed(self.tmp / "r", self.tmp / "c", here, 0.55)
+        save_sample(here, self.tmp / "sample.safetensors")
+        self.assertEqual(verify_sample(here, self.tmp / "sample.safetensors")["one_step_away"], 0)
+        built = load_file(here / shard)["w"]
+
+        def rebuilt(steps: int, count: int) -> None:
+            bits = built.view(torch.int16).clone()
+            bits.reshape(-1)[:count] += steps
+            save_file({"w": bits.view(torch.bfloat16)}, here / shard)
+
+        rebuilt(steps=1, count=2)  # two values another processor rounded to the neighbour
+        self.assertEqual(verify_sample(here, self.tmp / "sample.safetensors")["one_step_away"], 2)
+        for steps, count in ((2, 1), (1, 200)):
+            rebuilt(steps, count)
+            with self.assertRaisesRegex(ValueError, "bf16 step"):
+                verify_sample(here, self.tmp / "sample.safetensors")
+        near = self.tmp / "near"  # the same ends at a = 0.54
+        interpolate_streamed(self.tmp / "r", self.tmp / "c", near, 0.54)
+        with self.assertRaisesRegex(ValueError, "bf16 step"):
+            verify_sample(near, self.tmp / "sample.safetensors")
+
+    def test_refuses_a_folder_that_holds_files(self):
+        for write in (interpolate, interpolate_streamed):
+            out = self.tmp / write.__name__
+            out.mkdir()
+            (out / "model-00009-of-00009.safetensors").write_bytes(b"another point")
+            with self.assertRaises(FileExistsError):
+                write(self.tmp / "rec", self.tmp / "cand", out, 0.5)
+            self.assertEqual([p.name for p in out.iterdir()], ["model-00009-of-00009.safetensors"])
+
+    def test_leaves_mount_leftovers_behind(self):
+        for name in ("model-00001-of-00002.safetensors.tmp.12", ".tmp_config.json", "DONE"):
+            (self.tmp / "rec" / name).write_text("leftover")
+        for write in (interpolate, interpolate_streamed):
+            out = self.tmp / write.__name__
+            write(self.tmp / "rec", self.tmp / "cand", out, 0.5)
+            self.assertEqual({p.name for p in out.iterdir()}, {p.name for p in (self.tmp / "cand").iterdir()})
+
+    def test_refuses_an_index_that_is_not_the_shards(self):
+        index = self.tmp / "cand" / "model.safetensors.index.json"
+        shard = self.tmp / "cand" / "model-00002-of-00002.safetensors"
+        save_file({**load_file(shard), "stray": torch.zeros(2)}, shard)  # in a shard, in neither index
+        with self.assertRaisesRegex(ValueError, "stray"):
+            interpolate(self.tmp / "rec", self.tmp / "cand", self.tmp / "out", 0.5)
+        self.assertNotIn("stray", index.read_text())
+        self.assertFalse((self.tmp / "out").exists())
 
     def test_refuses_mismatch(self):
         make(self.tmp / "extra", 3, extra={"w3": torch.zeros(2).to(torch.bfloat16)})
@@ -149,7 +228,8 @@ def make_adapter(folder: Path, a: list, b: list, r: int = 1, alpha: int = 2, **c
     bf = torch.bfloat16
     tensors = {f"{LORA}.lora_A.weight": torch.tensor(a, dtype=bf), f"{LORA}.lora_B.weight": torch.tensor(b, dtype=bf)}
     save_file(tensors, folder / "adapter_model.safetensors")
-    (folder / "adapter_config.json").write_text(json.dumps({"r": r, "lora_alpha": alpha, "bias": "none", **cfg}))
+    cfg = {"r": r, "lora_alpha": alpha, "bias": "none", "base_model_name_or_path": "/mnt/checkpoints/s", **cfg}
+    (folder / "adapter_config.json").write_text(json.dumps(cfg))
 
 
 class LoraBlendTest(unittest.TestCase):
@@ -180,6 +260,19 @@ class LoraBlendTest(unittest.TestCase):
         self.assertEqual(self.point(1.0, 0.0)[Q].tolist(), [[3.0, 5.0], [2.0, 3.0]])  # S + D1
         self.assertEqual(self.point(0.0, 1.0)[Q].tolist(), [[1.0, 3.0], [1.0, 3.0]])  # S + D2
         self.assertTrue(torch.equal(got[NORM], self.s[NORM]))  # a weight no adapter touches is S's
+
+    def test_refuses_an_adapter_trained_on_another_checkpoint(self):
+        # F's case: its adapter sits on E1 = S + D1, so S + c * D_F is not a point between S and F
+        make_adapter(self.tmp / "on-e1", [[0.0, 1.0]], [[1.0], [1.0]], base_model_name_or_path="/mnt/checkpoints/e1")
+        make_adapter(self.tmp / "unnamed", [[0.0, 1.0]], [[1.0], [1.0]], base_model_name_or_path=None)
+        for bad in ("on-e1", "unnamed"):
+            with self.assertRaisesRegex(ValueError, "blend the merged folders"):
+                lora_blend_folders(self.tmp / "s", [(self.tmp / bad, 0.4)], self.tmp / f"w-{bad}")
+            self.assertFalse((self.tmp / f"w-{bad}").exists())
+        # S under another local name is still S
+        (self.tmp / "s").rename(self.tmp / "local")
+        lora_blend_folders(self.tmp / "local", [(self.tmp / "a1", 1.0)], self.tmp / "named", s_name="s")
+        self.assertEqual(load(self.tmp / "named")[Q].tolist(), [[3.0, 5.0], [2.0, 3.0]])
 
     def test_peft_names_map_to_s(self):
         real = "base_model.model.model.language_model.layers.33.mlp.down_proj.lora_B.weight"

@@ -84,7 +84,7 @@ def test_build_in_a_child(tmp_path):
         },
         a / "adapter_model.safetensors",
     )
-    (a / "adapter_config.json").write_text(json.dumps({"r": 1, "lora_alpha": 2}))
+    (a / "adapter_config.json").write_text(json.dumps({"r": 1, "lora_alpha": 2, "base_model_name_or_path": "/x/s"}))
     env_train = str(EVAL.parent / "train")
     code = (
         f"import sys; sys.path.insert(0, {str(EVAL)!r}); import blend_sweep; blend_sweep.TRAIN = {env_train!r}; "

@@ -141,6 +141,20 @@ def halo_client(
     return codes
 
 
+def claim_model_folder(out: str, model: str) -> None:
+    """Give ``out`` to ``model``: the folder is created with the model's path in model.txt. The general check's clients
+    name every model "policy", so their reply cache cannot tell two models apart: raises when the folder belongs to
+    another model, or holds files and names none."""
+    folder, name = Path(out), Path(out, "model.txt")
+    owner = name.read_text().strip() if name.exists() else None
+    if owner is None and folder.exists() and any(folder.iterdir()):
+        raise RuntimeError(f"{out} holds files and no model.txt: use a new run name")
+    if owner not in (None, model):
+        raise RuntimeError(f"{out} holds the replies of {owner}, not of {model}: use a new run name")
+    folder.mkdir(parents=True, exist_ok=True)
+    name.write_text(model + "\n")
+
+
 def run_general_argv(out: str, limit: int = 0) -> list[str]:
     """IFEval-lite and the tool cases (general/run_general.py) against the local server; the key is in GENERAL_KEY."""
     argv = [

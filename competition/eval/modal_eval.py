@@ -31,6 +31,7 @@ from chain_core import (
     GENERAL,
     GENERAL_PORT,
     check_plan,
+    claim_model_folder,
     gate,
     halo_client,
     run_general_argv,
@@ -212,8 +213,7 @@ def general_sglang(models: list[str], run: str, limit: int = 0) -> dict:
     results = {}
     for i, model in enumerate(models):
         out = f"{GENERAL}/{run}/model{i}"
-        Path(out).mkdir(parents=True, exist_ok=True)
-        Path(out, "model.txt").write_text(model + "\n")
+        claim_model_folder(out, model)
         # the tunnel is public; only this run's two clients hold the key. Hex, since a urlsafe key can start with '-',
         # which SGLang's argument parser reads as a flag
         key = secrets.token_hex(24)

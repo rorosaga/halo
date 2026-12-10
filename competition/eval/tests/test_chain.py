@@ -4,9 +4,12 @@ handshake. Nothing here starts a server or a GPU."""
 import json
 import sys
 import threading
+import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import chain_core  # noqa: E402
@@ -107,10 +110,75 @@ def test_control_handshake() -> None:
         server.shutdown()
 
 
+def test_a_general_folder_belongs_to_one_model(tmp_path) -> None:
+    # run_general.py's replies all say "policy", so a reused run name would score the first model's replies
+    out = tmp_path / "g/model0"
+    chain_core.claim_model_folder(str(out), "/mnt/halo/checkpoints/a")
+    (out / "ifeval_replies.jsonl").write_text("{}\n")
+    chain_core.claim_model_folder(str(out), "/mnt/halo/checkpoints/a")  # the same model may go on
+    with pytest.raises(RuntimeError, match="replies of /mnt/halo/checkpoints/a, not of /mnt/halo/checkpoints/b"):
+        chain_core.claim_model_folder(str(out), "/mnt/halo/checkpoints/b")
+    assert (out / "model.txt").read_text() == "/mnt/halo/checkpoints/a\n"
+    (out / "model.txt").unlink()
+    with pytest.raises(RuntimeError, match="no model.txt"):
+        chain_core.claim_model_folder(str(out), "/mnt/halo/checkpoints/a")
+
+
+def test_general_step_refuses_another_models_folder(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(hf_chain, "GENERAL", str(tmp_path))
+    monkeypatch.setattr(hf_chain, "serve", lambda *a: pytest.fail("served a model into another model's folder"))
+    (tmp_path / "g/model0").mkdir(parents=True)
+    (tmp_path / "g/model0/model.txt").write_text("other\n")
+    with pytest.raises(RuntimeError, match="use a new run name"):
+        hf_chain.general_step(["mine"], "g", control=hf_chain.Control())
+
+
+def test_a_lost_result_post_is_sent_again(monkeypatch) -> None:
+    tries = []
+
+    def flaky(post, timeout):
+        tries.append(post)
+        if len(tries) < 3:
+            raise urllib.error.URLError("proxy 502")
+
+    monkeypatch.setattr(hf_chain.urllib.request, "urlopen", flaky)
+    hf_chain.post_result(urllib.request.Request("http://h/result", data=b"{}"), wait_s=0)
+    assert len(tries) == 3
+    monkeypatch.setattr(hf_chain, "RESULT_TRIES", 2)
+    tries.clear()
+    with pytest.raises(urllib.error.URLError):
+        hf_chain.post_result(urllib.request.Request("http://h/result", data=b"{}"), wait_s=0)
+
+
+def test_failures_reach_the_exit_code(monkeypatch) -> None:
+    ok = {"m": {"run_general": 0, "halo": {"gsm8k": 0}}}
+    steps = [{**SGLANG, "result": {"across_seeds": {}}}, {**GENERAL, "result": ok}]
+    assert hf_chain.failures({"steps": steps, "gates": [{"stop": True}]}) == []
+    steps = [
+        {**SGLANG, "result": {"exit": 2}},
+        {
+            **GENERAL,
+            "result": {"m": {"run_general": 1, "halo": {"gsm8k": 0, "mmlu_pro": 3}}, "n": {**ok["m"], "halo": {}}},
+        },
+        {**SGLANG, "error": "OSError: x"},
+    ]
+    bad = hf_chain.failures({"steps": steps, "gates": [{"stop": True, "error": "other items"}]})
+    assert len(bad) == 6 and "x-short80: run.sh exit 2" in bad and "g m: mmlu_pro exit 3" in bad
+    monkeypatch.setattr(hf_chain, "run", lambda plan, name: {"failures": bad})
+    assert hf_chain.main(["run", "p", "n"]) == 1
+    monkeypatch.setattr(hf_chain, "run", lambda plan, name: {"failures": []})
+    assert hf_chain.main(["run", "p", "n"]) == 0
+
+
 def test_check_cli(tmp_path, capsys) -> None:
     plan = tmp_path / "plan.json"
     plan.write_text(json.dumps([SGLANG]))
     assert hf_chain.main(["check", str(plan)]) == 0
-    assert capsys.readouterr().out.split() == ["/mnt/halo/eval/eval-short80.jsonl", "general=0"]
+    assert capsys.readouterr().out.split() == [
+        "/mnt/halo/eval/eval-short80.jsonl",
+        "new=/mnt/halo/eval/x-short80",
+        "general=0",
+    ]
+    assert hf_chain.writes([SGLANG, GATE, GENERAL]) == ["/mnt/halo/eval/x-short80", "/mnt/halo/eval/general/g"]
     plan.write_text(json.dumps([GATE, GATE]))
     assert hf_chain.main(["check", str(plan)]) == 1
