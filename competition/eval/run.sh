@@ -8,6 +8,11 @@
 #   ITEMS  a JSONL file of eval rows, or an https URL to one (default: $MEMEVAL_ITEMS)
 #   OUT    where replies and report.json go, outside the checkout (default: $HALO_SCRATCH or $TMPDIR, /memeval/<model>)
 #
+# MEMEVAL_SHORT=1 is the short reproduce run (run.command): seed 0 only, on the stamped 40-row subset of the held-out
+# split (memeval/short.py: rows scored in the headline and read in one part, the first 40 ids in sorted order; a split
+# that gives other ids is refused), into its own OUT (<...>/memeval/<model>-short). It takes minutes on the
+# transformers route, where the full run (three seeds, every row: eval_command) takes hours.
+#
 # Labels written into report.json: MEMEVAL_LABEL (display name), MEMEVAL_ROLE (base | base-fewshot | tuned | hosted).
 # Settings: MEMEVAL_MODE (chunked, the default: a source over 45,000 characters is read in parts of about 10k tokens,
 # the cut the training chunk rows use; whole: every input in one prompt; FEW_SHOT runs read whole unless MEMEVAL_MODE=chunked, which puts the examples before every part), SEEDS ("0 1 2"), LIMIT (0 = every item; N = the first N), TEMPERATURE (0.05), MAX_TOKENS (8192), PART_CHARS (chunked part size; default the training cut, 36,000), CONTEXT (65536; 81920 with FEW_SHOT), PORT (30000),
@@ -40,10 +45,16 @@ for f in __init__.py prompt.py chunking.py; do  # memeval imports the training p
 done
 ITEMS=${2:-${MEMEVAL_ITEMS:-}}
 [[ -n $ITEMS ]] || { echo "give ITEMS (a JSONL path or https URL) or set MEMEVAL_ITEMS" >&2; exit 2; }
-OUT=${3:-${HALO_SCRATCH:-${TMPDIR:-/tmp}}/memeval/$(basename "$MODEL")}
+SHORT=${MEMEVAL_SHORT:-0}
+[[ $SHORT == 0 || $SHORT == 1 ]] || { echo "MEMEVAL_SHORT is 0 or 1, not $SHORT" >&2; exit 2; }
+if [[ $SHORT == 1 && ( ${LIMIT:-0} != 0 || ${MEMEVAL_TASK:-memory} != memory || -n ${FEW_SHOT:-} ) ]]; then
+  echo "MEMEVAL_SHORT=1 runs the stamped subset as it is: no LIMIT, MEMEVAL_TASK or FEW_SHOT" >&2; exit 2
+fi
+suffix=""; [[ $SHORT == 0 ]] || suffix=-short
+OUT=${3:-${HALO_SCRATCH:-${TMPDIR:-/tmp}}/memeval/$(basename "$MODEL")$suffix}
 OUT=$("$PY" -c "import os,sys; print(os.path.abspath(sys.argv[1]))" "$OUT")
 case "$OUT/" in "$REPO"/*) echo "OUT ($OUT) is inside the checkout; write outside it" >&2; exit 2 ;; esac
-SEEDS=${SEEDS:-0 1 2}
+if [[ $SHORT == 1 ]]; then SEEDS=${SEEDS:-0}; else SEEDS=${SEEDS:-0 1 2}; fi
 TEMPERATURE=${TEMPERATURE:-0.05}
 MAX_TOKENS=${MAX_TOKENS:-8192}
 FEW_SHOT=${FEW_SHOT:-}
@@ -59,6 +70,10 @@ if [[ $ITEMS == https://* ]]; then
   ITEMS=$OUT/items.jsonl
 fi
 ITEMS=$("$PY" -c "import os,sys; print(os.path.abspath(sys.argv[1]))" "$ITEMS")
+if [[ $SHORT == 1 ]]; then  # the stamped subset of these rows, or a refusal
+  "$PY" -m memeval short-items --items "$ITEMS" --out "$OUT/items.short.jsonl" >&2 || exit 2
+  ITEMS=$OUT/items.short.jsonl
+fi
 
 # The backend for MEMEVAL_BACKEND=auto, in the order the header gives: the SGLang routes our numbers come from first.
 pick_backend() {
@@ -76,7 +91,7 @@ if [[ $BACKEND == docker ]] && ! command -v docker >/dev/null 2>&1; then
     "MEMEVAL_BACKEND unset, or use sglang inside the SGLang image" >&2
   exit 2
 fi
-echo "backend: $BACKEND   items: $ITEMS   out: $OUT" >&2
+echo "backend: $BACKEND   items: $ITEMS   out: $OUT   seeds: $SEEDS${suffix:+   (short run)}" >&2
 
 server_pid="" container=""
 cleanup() {

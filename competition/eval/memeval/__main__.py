@@ -26,6 +26,7 @@ from memeval.locomo import run_locomo
 from memeval.report import format_comparison, format_report
 from memeval.runner import build_judge, load_env_file, probe_prefill, resolve_reply_mode, run, score_replies
 from memeval.score import across_seeds, bootstrap_intervals, breakdown
+from memeval.short import SHORT_SHA, write_subset
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -110,6 +111,12 @@ def _parser() -> argparse.ArgumentParser:
     s.add_argument(
         "--out", default=None, help="report.json path; each seed's scores_seed<N>.jsonl is written beside it"
     )
+
+    sh = sub.add_parser(
+        "short-items", help="write the stamped short reproduce subset of a held-out file (run.sh MEMEVAL_SHORT=1)"
+    )
+    sh.add_argument("--items", required=True)
+    sh.add_argument("--out", required=True)
 
     v = sub.add_parser("validate", help="check that items are well formed")
     v.add_argument("paths", nargs="+")
@@ -213,6 +220,9 @@ def main(argv=None) -> int:
         if args.out:
             Path(args.out).write_text(json.dumps(report, indent=2))
         print(format_report(report))
+    elif args.cmd == "short-items":
+        ids = write_subset(args.items, args.out)
+        print(f"short subset: {len(ids)} rows, ids sha256 {SHORT_SHA[:12]}, written to {args.out}")
     elif args.cmd == "validate":
         for path in args.paths:
             items = load_items(path)
