@@ -38,7 +38,7 @@
     Code: <a href="https://github.com/rorosaga/halo/tree/work/competition">public fork, branch work</a></p>
   <nav class="toc">
     <a href="#why">Why</a><a href="#format">Format</a><a href="#data">Data</a><a href="#eval">Eval</a>
-    <a href="#method">Method</a><a href="#results">Results</a><a href="#fails">Where it fails</a><a href="#try">Examples</a><a href="#picker">Second job</a><a href="#use">Use it</a><a href="#after">After the record</a>
+    <a href="#method">Method</a><a href="#results">Results</a><a href="#fails">Where it fails</a><a href="#try">Examples</a><a href="#check">Check a reply</a><a href="#picker">Second job</a><a href="#use">Use it</a><a href="#after">After the record</a>
     <a href="#reproduce">Reproduce</a><a href="#materials">Materials</a><a href="#limits">Limits</a>
     <a href="#platforms">Platforms used</a><a href="#appendix">Appendix</a>
   </nav>
@@ -418,6 +418,29 @@
       <div class="pane source" id="ex-source" tabindex="0" aria-label="Source text"></div>
       <div class="pane output" id="ex-output"></div>
     </div>
+  </div>
+</section>
+
+<section id="check">
+  <h2>Check a reply yourself</h2>
+  <p>
+    Paste a source and the model's JSON reply, then check it. The page looks for each item's quote in the source, in
+    your browser: no model runs and nothing is sent anywhere. A quote counts only when the source holds it character
+    for character, with no change of case or spacing. That is the rule of <code>checkable_memory.py</code>, the helper
+    in the model repo and in <code>competition/</code>, and a test runs both on the same inputs and expects the same
+    verdicts.
+  </p>
+  <p id="check-from"></p>
+  <div class="browser">
+    <div class="check-boxes">
+      <label>Source <textarea id="check-source" spellcheck="false" rows="14"></textarea></label>
+      <label>The model's reply (JSON) <textarea id="check-reply" spellcheck="false" rows="14"></textarea></label>
+    </div>
+    <div class="browser-bar">
+      <div class="seg"><button type="button" id="check-run">Check the quotes</button></div>
+      <p class="caption" id="check-count" aria-live="polite"></p>
+    </div>
+    <ol class="check-list" id="check-list"></ol>
   </div>
 </section>
 
@@ -1007,6 +1030,7 @@ modal run competition/train/modal_app.py::merge_adapter --adapter-dir SFT_CHECKP
 
 <script src="data/results.js"></script>
 <script src="data/examples.js"></script>
+<script src="verify.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

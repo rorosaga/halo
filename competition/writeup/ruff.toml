@@ -3,3 +3,4 @@ extend = "../../pyproject.toml"
 
 [lint.per-file-ignores]
 "collect.py" = ["T20"]
+"tests/**" = ["E402"]

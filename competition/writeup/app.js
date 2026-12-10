@@ -1084,6 +1084,55 @@ function exampleBrowser() {
   select.addEventListener("change", draw);
   draw();
 }
+// "Check a reply yourself": verify.js's port of checkable_memory.py, run on what the reader pastes. The verdict per
+// item is the helper's reason(); found or not found is the quote test inside it. Pre-filled with the first example
+// row (held-out, public dataset) and the tuned model's reply to it.
+function checkPart() {
+  const V = window.HaloVerify;
+  const source = document.getElementById("check-source");
+  const reply = document.getElementById("check-reply");
+  const list = document.getElementById("check-list");
+  const count = document.getElementById("check-count");
+  if (!V) { count.replaceChildren(pending("verify.js did not load")); return; }
+  const ex = X.examples.find((e) => e.outputs && e.outputs.tuned);
+  if (ex) {
+    source.value = ex.content;
+    reply.value = ex.outputs.tuned.content;
+    document.getElementById("check-from").textContent =
+      `The boxes start with held-out row ${ex.id} of the public dataset and the tuned model's reply to it, as in ` +
+      "Examples above. Change a word inside a quote and check again to see it fail.";
+  }
+  const run = () => {
+    const src = source.value;
+    const memory = V.recover(reply.value);
+    list.replaceChildren();
+    if (memory === null) { count.textContent = "No JSON object with facts or notes in the reply."; return; }
+    let found = 0;
+    let stored = 0;
+    const items = V.entries(memory);
+    for (const [section, item] of items) {
+      const why = V.reason(section, item, src);
+      const quote = item && typeof item === "object" && typeof item.quote === "string" ? item.quote : null;
+      const isFound = quote !== null && quote.trim() !== "" && src.includes(quote);
+      if (isFound) found += 1;
+      if (!why) stored += 1;
+      const li = el("li", {},
+        el("span", { class: "verdict " + (isFound ? "found" : "missing"), text: isFound ? "found" : "not found" }),
+        `${section.slice(0, -1)}: `, quote ? el("q", { text: quote }) : el("span", { class: "why", text: "(no quote)" }));
+      let note = "";
+      if (!isFound && quote && V.looselyFound(src, quote)) {
+        note = "it matches only if case and spacing are ignored, which the check does not allow";
+      }
+      if (why && why !== "quote not in the source") note = note ? `${note}; ${why}` : `cannot be stored: ${why}`;
+      if (note) li.append(" ", el("span", { class: "why", text: `(${note})` }));
+      list.append(li);
+    }
+    count.textContent = `${found} of ${items.length} quotes found in the source. ${stored} of ${items.length} items ` +
+      "pass every check of checkable_memory.py and can be stored.";
+  };
+  document.getElementById("check-run").addEventListener("click", run);
+  run();
+}
 // A base-against-tuned general check as compare_general.py judged it: paired intervals, one row per part and cut-off.
 const PART_NAMES = [
   ["tool use a (function calls)", "Tool use: function calls"],
@@ -3387,3 +3436,4 @@ costsAfter();
 materials();
 submittedLines();
 exampleBrowser();
+checkPart();
