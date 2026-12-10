@@ -48,17 +48,23 @@ The reports behind every number, each with its sha256, are copied into `competit
 ## How to reproduce
 
 ```bash
-# the one command from run.command in submission.yaml
+# the short run: run.command in submission.yaml (from our checkout; on the base commit it fetches this code at a pinned commit)
+MEMEVAL_SHORT=1 bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory \
+  https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl
+# the full run: eval_command, three seeds on all 215 rows
 MEMEVAL_MODE=chunked bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory \
   https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl
 ```
 
-One GPU; measured on an H100. Three seeds take about 27 minutes for the tuned model and at least 83 for the base, an
-estimate from the eval logs that leaves out start-up and the model download. Those numbers come from SGLang.
-run.sh uses it where it can: inside the public SGLang image, or that image through docker on a GPU host. Otherwise
-it reads in-process with transformers, the route inside the Halo training image, which has neither SGLang nor
-docker; it is slower. Run it again with `mistralai/Ministral-3-8B-Instruct-2512-BF16` for the base: each model
-writes to its own folder, and the eval refuses a folder that holds another model's replies. Training:
+The short run reads seed 0 on a stamped 40-row subset of the held-out split (rows scored in the headline and read in
+one part, the first 40 ids in sorted order; ids sha256 d2303da359725b29). The tuned model's stored replies score 66.9 on
+it with no leak, the base model's 13.9. It takes an estimated 4 to 6 minutes on one H100 on the transformers route of
+the Halo image, from speeds measured on an H200. The full run's numbers come from SGLang, where three seeds took about
+27 minutes on one H100 for the tuned model and at least 83 for the base. run.sh uses SGLang where it can: inside the
+public SGLang image, or that image through docker on a GPU host. Otherwise it reads in-process with transformers, the
+route inside the Halo training image, which has neither SGLang nor docker; there one seed of all 215 rows takes about an
+hour. Run it again with `mistralai/Ministral-3-8B-Instruct-2512-BF16` for the base: each model writes to its own folder,
+and the eval refuses a folder that holds another model's replies. Training:
 `modal run --detach competition/train/modal_app.py::sft_lora_capped --run sft-final --save-strategy epoch --config sft-final-ministral3-8b-lora.yaml`,
 on one B200.
 
