@@ -228,7 +228,7 @@ def chat(messages: list[dict], base_url: str, model: str, api_key: str | None = 
     body = {"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens}
     headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {api_key}"} if api_key else {})}
     req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", json.dumps(body).encode(), headers)
-    with urllib.request.urlopen(req, timeout=900) as r:
+    with urllib.request.urlopen(req, timeout=3600) as r:
         return json.loads(r.read().decode())["choices"][0]["message"]["content"] or ""
 
 
