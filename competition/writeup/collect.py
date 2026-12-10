@@ -3240,6 +3240,19 @@ def collect_cicada_test(path: Path | None) -> dict:
     return out
 
 
+# The note that goes under LongMemEval_S, verbatim from halo-neon's task1/e1-lme-note.md (sha256 595710091f07, the file
+# being this text and one newline; checked at build): the 100 questions were not trained on, but the benchmark reuses
+# conversations across questions, so the page claims no LongMemEval gain for E1.
+LME_SHARED_CHATS_NOTE = (
+    "None of the 100 LongMemEval_S questions appeared in training, but the benchmark reuses conversations"
+    " across questions, so E1's training rows share chats with 23 of the 100 test questions (17 for F). "
+    "On the 74 untouched questions, E1 scores 49 against the base model's 50. We therefore do not claim a"
+    " LongMemEval gain for E1."
+)
+LME_SHARED_CHATS_SHA = "595710091f07"
+LME_NEVER_TRAINED = ", never trained on."  # bench's method line, said again on the page with the note beside it
+
+
 BENCH_SHAS = {  # halo-eval/bench as posted on 9 Dec with F added at 20:10: the report in words and the two page files
     "RESULTS.md": "098a5773833d",
     "locomo200.json": "9f94b225148a",
@@ -3393,6 +3406,10 @@ def collect_bench(work: Path) -> dict:
             "only_b": only_b,
             "mcnemar_p": v["mcnemar_p"],
         }
+    if hashlib.sha256((LME_SHARED_CHATS_NOTE + "\n").encode()).hexdigest()[:12] != LME_SHARED_CHATS_SHA:
+        raise SystemExit("bench: the LongMemEval_S note is not the text of e1-lme-note.md, verbatim")
+    if lme["method"].count(LME_NEVER_TRAINED) != 1:
+        raise SystemExit("bench: LongMemEval_S's method line no longer says 'never trained on' once; reword the page")
     return {
         "checkpoints": ckpt,
         "e1_checkpoint": ckpt["e1"],
@@ -3420,7 +3437,10 @@ def collect_bench(work: Path) -> dict:
             "report_sha256": lo["sources"]["graded-f"]["sha256"],
         },
         "lme": {
-            "method": lme["method"],
+            "method": lme["method"].replace(
+                LME_NEVER_TRAINED, ": no question was trained on, but some of their chats were (see the note above)."
+            ),
+            "shared_chats_note": LME_SHARED_CHATS_NOTE,
             "judge": lme["judge"],
             "judge_prompts": lme["judge_prompts"],
             "types": {t: lme["types"][t] for t in LME_TYPES},

@@ -740,8 +740,9 @@ function resultsLead() {
   const lead = document.getElementById("results-lead"), bridge = document.getElementById("results-bridge");
   if (SUBMITTED === "F" && lm) {
     lead.textContent = `The submitted model is F. On LoCoMo-200 it answers ${lm.f.right} of ${lm.f.questions}, ` +
-      `level with Claude Haiku's stored run at ${lm.haiku.right}, and on ${mm.f.overall.n} held-out ` +
-      `LongMemEval_S questions ${mm.f.overall.right}. F starts from S, the extraction model shown as Tuned: ` + sWins;
+      `level with Claude Haiku's stored run at ${lm.haiku.right}, and on the ${mm.f.overall.n} LongMemEval_S ` +
+      `test questions ${mm.f.overall.right}, with the caveat on shared chats under LongMemEval_S. F starts from ` +
+      "S, the extraction model shown as Tuned: " + sWins;
     bridge.textContent = "The public benchmarks come first, then the held-out split for S, then the real-work " +
       "training that turned S into F.";
     return;
@@ -775,12 +776,14 @@ function benchPart() {
     `${lm.f.right} of ${lm.f.questions} right and E1 ${lm.e1.right}, against ${lm.haiku.right} for Claude Haiku's ` +
     `stored run: F against Haiku is ${spanText(lp["f-haiku"])}, ` + (holds(lp["f-haiku"]) ? "a clear difference. "
       : "so the two are not told apart. ") + `The base answers ${lm.base.right} and the record ${lm.s.right}. On ` +
-    `${mm.f.overall.n} held-out LongMemEval_S questions, through our Ask loop, E1 gets ${mm.e1.overall.right}, F ` +
+    `the ${mm.f.overall.n} LongMemEval_S test questions, through our Ask loop, E1 gets ${mm.e1.overall.right}, F ` +
     `${mm.f.overall.right}, the base ${mm.base.overall.right} and the record ${mm.s.overall.right}. Against the ` +
     `base, F is ${sgn(lp["f-base"].diff)} on LoCoMo-200 and ${sgn(mp["f-base"].diff)} on LongMemEval_S, and E1 ` +
     `${sgn(lp["e1-base"].diff)} and ${sgn(mp["e1-base"].diff)}: ` +
     (gains.some(holds) ? "the intervals are in the tables." : "no 95% interval of these four clears zero.") +
-    (ahead.every(holds) ? " Against the record, both are clearly ahead on both benchmarks." : "");
+    (ahead.every(holds) ? " Against the record, both are clearly ahead on LoCoMo-200. On LongMemEval_S they " +
+      "score higher too, and the note under that heading says why we claim no LongMemEval gain for E1." :
+      " The note under LongMemEval_S says why we claim no LongMemEval gain for E1.");
 
   const order = ["f", "e1", "base", "s"];
   table("bench-locomo", ["Model", `Right of ${lm.f.questions}`, "Verbatim quotes", "Null answers"], [
@@ -801,6 +804,7 @@ function benchPart() {
     `${L.unparsed} unparsed replies and a median GPU latency of ${lat("e1")} and ${lat("f")}. Measured. Source: ` +
     `${L.source}, sha256 ${L.sha256.slice(0, 12)}; grader report sha256 ${L.report_sha256.slice(0, 12)}.`;
 
+  document.getElementById("bench-lme-note").textContent = M.shared_chats_note;
   const cell = (x) => `${x.right} of ${x.n}`, lorder = ["e1", "f", "base", "s"];
   table("bench-lme", ["Model", `All ${mm.f.overall.n}`, `${M.parts.dev} read in the dev reading`,
     `${M.parts.unread} read here first`, `Abstention questions (${mm.f.abstention.n})`], lorder.map((m) =>
@@ -834,7 +838,7 @@ function cicadaTestPart() {
   host.textContent = `${ct.candidate} is a follow-up trained from S, the submitted model shown as Tuned; this test ` +
     `did not run S. ${ct.candidate} ran once on Cicada's frozen test through Cicada's own ` +
     "code, beside Claude Sonnet: Ask and the picker on 30 questions with an answer and 10 without, and Sleep on " +
-    `${nt.sleep_conversations} conversations. The test is a copy of the team lead's own memory, so no question or ` +
+    `${nt.sleep_conversations} conversations. The test is built from a private memory bank, so no question or ` +
     "answer is shown. It ran under this label, verbatim: ";
   host.append(el("q", { text: ct.label }), ".");
   const fixes = document.getElementById("cicadatest-fixes");
