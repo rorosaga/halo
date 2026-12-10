@@ -830,9 +830,12 @@ function cicadaTestPart() {
       "This draft was built without its result file and must not be published." }));
     return;
   }
-  host.textContent = `${ct.candidate} ran once on Cicada's frozen test, the 40 questions and the Sleep slice of the ` +
-    "7 Dec trial, through Cicada's own code, beside Claude Sonnet. The test is a copy of the team lead's own memory, " +
-    "so no question or answer is shown. It ran under this label, verbatim: ";
+  const nt = ct.notes;
+  host.textContent = `${ct.candidate} is a follow-up trained from S, the submitted model shown as Tuned; this test ` +
+    `did not run S. ${ct.candidate} ran once on Cicada's frozen test through Cicada's own ` +
+    "code, beside Claude Sonnet: Ask and the picker on 30 questions with an answer and 10 without, and Sleep on " +
+    `${nt.sleep_conversations} conversations. The test is a copy of the team lead's own memory, so no question or ` +
+    "answer is shown. It ran under this label, verbatim: ";
   host.append(el("q", { text: ct.label }), ".");
   const fixes = document.getElementById("cicadatest-fixes");
   if (!ct.ask) {
@@ -841,8 +844,6 @@ function cicadaTestPart() {
     if (ct.cicada_side_fixes) fixes.textContent = `Cicada-side changes, reported apart: ${ct.cicada_side_fixes}`;
     return;
   }
-  const when = (iso) => Number.isNaN(Date.parse(iso)) ? "10 Dec" : new Date(iso).toLocaleString("en-GB",
-    { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Madrid" }) + " CET";
   const qa = (x) => `${x.equal_loss} of ${x.of}: ${x.right} of ${x.answerable} right, ${x.invented} of ` +
     `${x.unanswerable} unanswerable questions answered anyway`;
   const pl = (k, one, many) => `${k} ${k === 1 ? one : many}`;
@@ -853,10 +854,29 @@ function cicadaTestPart() {
     ["Picker, equal-loss score", qa(ct.picker.candidate), qa(ct.picker.sonnet)],
     ["Sleep, what it wrote", sl(ct.sleep.candidate), sl(ct.sleep.sonnet)],
   ]);
-  document.getElementById("cicadatest-caption").textContent = "One reading, run by Cicada on " +
-    `${when(ct.ran)} with the trial's judge and hand checks. The equal-loss score counts right answers plus ` +
-    "unanswerable questions refused. Measured. Source: Cicada's result file, " +
+  const lead = ["ask", "picker"].map((task) => Math.sign(ct[task].sonnet.equal_loss - ct[task].candidate.equal_loss));
+  const who = (d) => d > 0 ? "Sonnet scores higher" : d < 0 ? `${ct.candidate} scores higher` : "the two are level";
+  document.getElementById("cicadatest-caption").textContent = "One run per arm, on 10 Dec. " + (lead[0] === lead[1]
+    ? `On Ask and on the picker, ${who(lead[0])}.` : `On Ask, ${who(lead[0])}; on the picker, ${who(lead[1])}.`) +
+    " The equal-loss score counts right answers plus unanswerable questions refused. The Sleep row is a count of " +
+    "what each model wrote and says nothing of whether it is right. Dated counts the values Cicada's first stage " +
+    "puts in a date field, and some of those are numbers or states. Measured. Source: Cicada's result file, " +
     `${ct.source}, sha256 ${ct.sha256.slice(0, 12)}; model file sha256 ${ct.model_sha256.slice(0, 12)}.`;
+  const notes = document.getElementById("cicadatest-notes");
+  notes.replaceChildren(...[
+    `The questions are the ${nt.same_set_as} trial's set, so the test is frozen but not unseen.`,
+    `Each arm ran ${nt.runs_per_arm === 1 ? "once" : `${nt.runs_per_arm} times`}, so a gap of a few questions ` +
+      "may be noise.",
+    `${nt.labeller} labelled the answers, and then one person read every label. That reading was not blind.`,
+    `${nt.lenient_ask_right} of ${ct.candidate}'s ${ct.ask.candidate.right} right Ask answers are lenient. Read ` +
+      `strictly, ${ct.candidate} has ${nt.strict_ask_right} right and an equal-loss score of ` +
+      `${nt.strict_ask_equal_loss} of ${ct.ask.candidate.of}.`,
+    `For ${ct.candidate} only, by a rule set before the run, prompts over ` +
+      `${nt.clip_tokens.toLocaleString("en")} tokens were clipped. That hit ${nt.clipped_ask} Ask questions, and ` +
+      `${ct.candidate} refused ${nt.clipped_refused_correctly === nt.clipped_ask ? "both" : nt.clipped_refused_correctly} ` +
+      "correctly.",
+  ].map((t) => el("li", { text: t })));
+  document.getElementById("cicadatest-notes-head").hidden = false;
   if (ct.cicada_side_fixes) fixes.textContent = `Cicada-side changes, reported apart: ${ct.cicada_side_fixes}`;
 }
 

@@ -1522,7 +1522,7 @@ def _precision_tally(rows: list[dict], auditors: list[str], after_reask: bool) -
             keys = {(row["bucket"], source), (row["bucket"], "all"), ("all", "all")}
             if row["bucket"] != "l":
                 keys |= {("xs-m", source), ("xs-m", "all")}
-            for key in keys:
+            for key in sorted(keys):  # a set: sorted so the file is the same on every build
                 t = totals.setdefault("|".join(key), [0, 0, 0, 0, 0])
                 t[0] += 1
                 t[1] += all(s and k for s, k in verdicts)
@@ -3143,20 +3143,37 @@ F_LABEL = (
 CICADA_TEST_ARMS = ("candidate", "sonnet")  # the W(0.7) trial of 7 Dec is not an arm here and stays off the page
 CICADA_TEST_COUNTS = ("right", "answerable", "invented", "unanswerable")
 CICADA_TEST_SLEEP = ("entities", "facts", "relationships", "dated")
+# What the result file does not hold and the page must say beside it, from the report Cicada sent with the file on
+# 10 Dec at 14:28 (halo inbox-orchestrator/20261210-142815-cicada-orchestrator-25652.md, sha256 f5d148620df4). Only
+# these caveats are taken from it: Cicada's own reading of attribution, its figures on the 7 Dec code and its memory
+# figures stay off the page.
+CICADA_TEST_NOTES = {
+    "report": "Cicada's report with the file, 10 Dec 14:28",
+    "report_sha256": "f5d148620df421a2ac9575a66e20b60ad2b6b8bd9264348fb8fde0424228a9ba",
+    "same_set_as": "7 Dec",  # the 30 + 10 questions of the 7 Dec trial: frozen, not unseen
+    "runs_per_arm": 1,
+    "labeller": "Claude Haiku",  # then every label read by one person, not blind
+    "lenient_ask_right": 2,  # two of the candidate's right Ask answers are lenient
+    "clip_tokens": 15360,  # a harness rule for the candidate only, set before the run
+    "clipped_ask": 2,  # Ask questions whose prompt was clipped; both refused correctly
+    "clipped_refused_correctly": 2,
+    "sleep_conversations": 6,
+}
 
 
 def collect_cicada_test(path: Path | None) -> dict:
-    """The one reading on Cicada's frozen test (10 Dec), from the result file Cicada's orchestrator sends, copied into
-    the team folder unchanged. The file is JSON:
+    """The one reading on Cicada's frozen test (10 Dec), from the result file Cicada sends, copied into the team folder
+    unchanged. The file is JSON, as Cicada wrote it:
 
-      {"schema": "halo-cicada-test/1", "candidate": "E1" or "F", "label": the label the test ran under, verbatim,
-       "ran": ISO time, "model_sha256": the sha256 of the 4-bit file Cicada ran, "publish_counts": the owner's ruling,
-       "ask": {"candidate": COUNTS, "sonnet": COUNTS}, "picker": {"candidate": COUNTS, "sonnet": COUNTS},
-       "sleep": {"candidate": SLEEP, "sonnet": SLEEP}, "cicada_side_fixes": text}
+      {"format": "halo-cicada-test/1", "label": the label the test ran under, verbatim, "model_sha256": the sha256 of
+       the 4-bit file Cicada ran, "publish_counts": the owner's ruling,
+       "arms": {"candidate": ARM, "sonnet": ARM}}
 
-    COUNTS is {"right", "answerable", "invented", "unanswerable"} and SLEEP is {"entities", "facts", "relationships",
-    "dated"}, all integers. The equal-loss score is right answers plus unanswerable questions refused. There is no
-    fallback: a missing or malformed file stops the build, so the page cannot go out without the 10 Dec reading."""
+    ARM is {"ask": COUNTS, "picker": COUNTS, "sleep": SLEEP}; COUNTS is {"right", "answerable", "invented",
+    "unanswerable"} and SLEEP is {"entities", "facts", "relationships", "dated"}, all integers. The candidate is named
+    by its label, which must be E1's or F's on the page, verbatim. The equal-loss score is right answers plus
+    unanswerable questions refused. There is no fallback: a missing or malformed file stops the build, so the page
+    cannot go out without the 10 Dec reading."""
     if path is None or not path.is_file():
         raise SystemExit(
             f"cicada test: the result file {path} is missing; the 10 Dec section cannot be built without it "
@@ -3168,34 +3185,33 @@ def collect_cicada_test(path: Path | None) -> dict:
         if not cond:
             raise SystemExit(f"cicada test: {path.name}: {what}")
 
-    need(raw.get("schema") == CICADA_TEST_SCHEMA, f"schema is not {CICADA_TEST_SCHEMA}")
-    need(raw.get("candidate") in ("E1", "F"), "candidate is neither E1 nor F")
-    need(isinstance(raw.get("label"), str) and raw["label"].strip(), "no label")
-    want = CICADA_TEST_LABEL if raw["candidate"] == "E1" else F_LABEL
-    need(raw["label"] == want, f"{raw['candidate']}'s label is not its label on the page, verbatim")
+    need(raw.get("format") == CICADA_TEST_SCHEMA, f"format is not {CICADA_TEST_SCHEMA}")
+    labels = {CICADA_TEST_LABEL: "E1", F_LABEL: "F"}
+    need(raw.get("label") in labels, "the label is neither E1's nor F's on the page, verbatim")
     need(isinstance(raw.get("publish_counts"), bool), "publish_counts is not true or false")
     need(re.fullmatch(r"[0-9a-f]{64}", str(raw.get("model_sha256", ""))) is not None, "model_sha256 is not a sha256")
-    out: dict = {"candidate": raw["candidate"], "label": raw["label"], "ran": str(raw.get("ran", ""))}
+    arms = raw.get("arms")
+    need(isinstance(arms, dict) and sorted(arms) == sorted(CICADA_TEST_ARMS), "arms are not candidate and sonnet")
+    out: dict = {"candidate": labels[raw["label"]], "label": raw["label"], "ran": str(raw.get("ran", ""))}
     for task, keys in (("ask", CICADA_TEST_COUNTS), ("picker", CICADA_TEST_COUNTS), ("sleep", CICADA_TEST_SLEEP)):
-        arms = raw.get(task)
-        need(
-            isinstance(arms, dict) and sorted(arms) == sorted(CICADA_TEST_ARMS),
-            f"{task} arms are not candidate and sonnet",
-        )
         out[task] = {}
         for arm in CICADA_TEST_ARMS:
-            v = arms[arm]
+            need(
+                isinstance(arms[arm], dict) and sorted(arms[arm]) == ["ask", "picker", "sleep"],
+                f"{arm} does not hold exactly ask, picker and sleep",
+            )
+            v = arms[arm][task]
             need(
                 isinstance(v, dict)
                 and sorted(v) == sorted(keys)
                 and all(type(v[k]) is int and v[k] >= 0 for k in keys),
-                f"{task}.{arm} must hold exactly {', '.join(keys)} as counts",
+                f"{arm}.{task} must hold exactly {', '.join(keys)} as counts",
             )
-            row = dict(v)
+            row = {k: v[k] for k in keys}
             if keys is CICADA_TEST_COUNTS:
                 need(
                     v["right"] <= v["answerable"] and v["invented"] <= v["unanswerable"],
-                    f"{task}.{arm} counts overflow",
+                    f"{arm}.{task} counts overflow",
                 )
                 row["equal_loss"] = v["right"] + v["unanswerable"] - v["invented"]
                 row["of"] = v["answerable"] + v["unanswerable"]
@@ -3205,6 +3221,13 @@ def collect_cicada_test(path: Path | None) -> dict:
             out[task]["candidate"]["of"] == out[task]["sonnet"]["of"],
             f"{task}: the candidate and Sonnet answered different question sets",
         )
+    notes = dict(CICADA_TEST_NOTES)
+    ask = out["ask"]["candidate"]
+    need(notes["lenient_ask_right"] <= ask["right"], "more lenient Ask answers than right ones")
+    need(notes["clipped_refused_correctly"] <= notes["clipped_ask"], "more clipped refusals than clipped questions")
+    notes["strict_ask_right"] = ask["right"] - notes["lenient_ask_right"]
+    notes["strict_ask_equal_loss"] = ask["equal_loss"] - notes["lenient_ask_right"]
+    out["notes"] = notes
     out["cicada_side_fixes"] = str(raw.get("cicada_side_fixes", "")).strip()
     out["publish_counts"] = raw["publish_counts"]
     out["model_sha256"] = raw["model_sha256"]
@@ -3213,6 +3236,7 @@ def collect_cicada_test(path: Path | None) -> dict:
     if not out["publish_counts"]:  # the owner's ruling: the counts stay off the public page
         for task in ("ask", "picker", "sleep"):
             out.pop(task)
+        out["notes"] = {k: v for k, v in notes.items() if not k.startswith("strict_")}
     return out
 
 
