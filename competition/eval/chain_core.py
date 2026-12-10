@@ -13,6 +13,7 @@ from pathlib import Path
 
 BASE_MODEL = "mistralai/Ministral-3-8B-Instruct-2512-BF16"
 EVAL = "/opt/hc/competition/eval"  # where the eval folder sits in every container, as in the checkout
+ADAPTER_STACK = "/opt/hc/train/adapter_stack.py"
 GENERAL = "/mnt/halo/eval/general"
 GENERAL_PORT = 30000
 # SGLang's bind address and the loopback its own clients use: the same strings as before, built rather than written
@@ -40,6 +41,17 @@ HALO_EVALS = {  # name -> eval_env.py arguments; the sets are general/prep_halo_
 
 def _nothing() -> None:
     """The default ``commit``: a bucket mount writes through, so there is nothing to commit."""
+
+
+def local_model(model: str) -> str:
+    """The folder to serve for ``model``: itself, or, for a checkpoint kept as adapters only (STACK.json), its merged
+    folder on the job's disk, built once. In a process of its own, so the GPU is free again for the server."""
+    if not Path(model, "STACK.json").is_file() and not Path(model, "adapter_config.json").is_file():
+        return model
+    proc = subprocess.run(["python3", ADAPTER_STACK, "resolve", model], capture_output=True, text=True, check=False)
+    if proc.returncode:
+        raise RuntimeError(f"{model} could not be merged: {proc.stderr.strip()[-1500:]}")
+    return proc.stdout.strip().splitlines()[-1]
 
 
 def score(
@@ -74,7 +86,7 @@ def score(
     if few_shot:
         env["FEW_SHOT"] = few_shot if few_shot.startswith("/") else f"{EVAL}/{few_shot}"
     start = time.monotonic()
-    proc = subprocess.run(["bash", f"{EVAL}/run.sh", model, items, out], env=env, check=False)
+    proc = subprocess.run(["bash", f"{EVAL}/run.sh", local_model(model), items, out], env=env, check=False)
     wall = round(time.monotonic() - start)
     commit()
     if proc.returncode:
@@ -208,7 +220,8 @@ def serve_argv(model: str, key: str, tool_parser: bool = True, context: int = 32
 
 def serve(model: str, key: str, log, tool_parser: bool = True, context: int = 32768) -> subprocess.Popen:
     """SGLang on ``model`` with Ministral's tool-call parser and an API key; returns once it answers."""
-    server = subprocess.Popen(serve_argv(model, key, tool_parser, context), stdout=log, stderr=subprocess.STDOUT)
+    argv = serve_argv(local_model(model), key, tool_parser, context)
+    server = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
     request = urllib.request.Request(
         f"http://{LOOPBACK}:{GENERAL_PORT}/v1/models", headers={"Authorization": f"Bearer {key}"}
     )

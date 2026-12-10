@@ -31,7 +31,7 @@ PY
 "${hf[@]}" jobs run ${dry:+--dry-run} --detach --flavor h200 --timeout "${minutes}m" --name hc-bench \
   --secrets HF_TOKEN -e HF_HOME=/tmp/hf -e TMPDIR=/tmp -v "hf://buckets/$NS/halo-runs:/mnt/halo" \
   -v ./competition/eval:/opt/hc/competition/eval -v ./competition/data/gen:/opt/hc/competition/data/gen \
-  -v "$stage:/opt/hc/bench" \
+  -v ./competition/train:/opt/hc/train -v "$stage:/opt/hc/bench" \
   "$SGLANG_IMAGE" \
   bash -c "set -e; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; \
     python3 /opt/hc/competition/eval/bench_public.py run /opt/hc/bench/plan.json /mnt/halo/eval/bench/$name"

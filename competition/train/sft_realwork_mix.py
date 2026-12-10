@@ -187,9 +187,14 @@ def renderer(template_path: str):
 
     template = Path(template_path).read_text(encoding="utf-8")
 
-    def render(messages: list[dict]) -> str:
+    def render(messages: list[dict], tools: list | None = None) -> str:
         rendered = render_jinja_template(
-            [messages], chat_template=template, add_generation_prompt=False, bos_token="<s>", eos_token="</s>"
+            [messages],
+            tools=tools,
+            chat_template=template,
+            add_generation_prompt=False,
+            bos_token="<s>",
+            eos_token="</s>",
         )
         return (rendered[0] if isinstance(rendered, tuple) else rendered)[0]
 
@@ -197,16 +202,19 @@ def renderer(template_path: str):
 
 
 def counter(tokenizer_path: str, template_path: str):
-    """row -> (tokens, target tokens, marker fault or None). The target is what follows the one [/INST]."""
+    """row -> (tokens, target tokens, marker fault or None). The target is what follows the first [/INST], of which a
+    row holds one per user turn; a row's `tools` (JSON text) are rendered with it."""
     from tokenizers import Tokenizer  # noqa: PLC0415
 
     tok = Tokenizer.from_file(tokenizer_path)
     render = renderer(template_path)
 
     def count(row: dict) -> tuple[int, int, str | None]:
-        ids = tok.encode(render(row["prompt"]), add_special_tokens=False).ids
+        tools = json.loads(row["tools"]) if row.get("tools") else None
+        ids = tok.encode(render(row["prompt"], tools), add_special_tokens=False).ids
         n_inst, n_end = ids.count(INST), ids.count(END_INST)
-        fault = None if (n_inst, n_end) == (1, 1) else f"[INST] x{n_inst}, [/INST] x{n_end}"
+        turns = sum(m["role"] == "user" for m in row["prompt"])
+        fault = None if n_inst == n_end == turns else f"[INST] x{n_inst}, [/INST] x{n_end}"
         target = len(ids) - ids.index(END_INST) - 1 if END_INST in ids else 0
         return len(ids), target, fault
 

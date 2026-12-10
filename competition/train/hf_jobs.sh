@@ -10,6 +10,10 @@
 #   bash competition/train/hf_jobs.sh data DIR [NAME]           the folder sft_dataset.py wrote -> bucket data/NAME (default hc-sft)
 #   bash competition/train/hf_jobs.sh smoke CONFIG MINUTES [--dry-run]  10 steps of configs/CONFIG, then merge and check
 #   bash competition/train/hf_jobs.sh sft CONFIG EPOCHS HOURS [--dry-run]  train configs/CONFIG, merge every checkpoint; HOURS is the cap
+#       SAVE=adapters before smoke or sft keeps the checkpoints as adapters only (0.4 GB each; adapter_stack.py): the
+#       chain, realwork and bench_job.sh lanes merge them on their own disk. A config for it saves at half and at the end
+#   bash competition/train/hf_jobs.sh merge MODEL OUT MINUTES [--dry-run]  the merged folder OUT in the bucket of a MODEL
+#       kept as adapters only, for the lanes that need one (gguf, sample, answers) and for publishing
 #   bash competition/train/hf_jobs.sh replay PROMPTS MINUTES [--dry-run]  the base's answers to the replay prompts
 #   MAX_TOKENS=1024 bash competition/train/hf_jobs.sh sample MODEL PROMPTS N MINUTES [--dry-run]
 #       N completions per prompt of PROMPTS (a local file, one kind per call: 1024 picker, 2048 extraction) from the
@@ -60,6 +64,7 @@ PRIVATE_LIMIT_GB=100 # the free plan's private storage, buckets included
 # behind (5 GB) and the adapter (0.4 GB).
 GB_PER_CHECKPOINT=24
 GRPO_CHECKPOINTS=2 # max_steps 150 at save_steps 75
+SFT_ADAPTER_SAVES=2 # SAVE=adapters: the configs save at half and at the end
 GB_SMALL=1         # a dataset folder, a samples file or one adapter checkpoint
 GB_GGUF=6          # one Q4_K_M of the 8B (5.2 GB) and its report
 
@@ -71,6 +76,11 @@ job_id() {
 
 bucket_has() {
   [[ -n $("${hf[@]}" buckets ls "$NS/halo-runs/${1#/mnt/halo/}" -q 2>/dev/null) ]]
+}
+
+# require_merged PATH: stop here when PATH is kept as adapters only, in a lane that loads a merged folder.
+require_merged() {
+  ! bucket_has "$1/STACK.json" || { echo "$1 is kept as adapters only: run hf_jobs.sh merge first" >&2; exit 1; }
 }
 
 # need_storage GB_EACH COUNT: stop here when that much does not fit.
@@ -88,6 +98,23 @@ MERGE='files=$(cd /opt/hc/train && python3 -c "from export_check import BASE_TOK
     for f in $files; do cp /tmp/base-tokenizer/$f $m/; done;
     python3 /opt/hc/train/export_check.py $m /tmp/base-tokenizer;
   done'
+
+# What a training lane does with its checkpoints, by SAVE: "merged" (the default) merges each into the bucket; "adapters"
+# keeps them as saved and leaves the merge to the job that reads them, and builds the start model on the job's disk when
+# it is itself kept as adapters (adapter_stack.py). Both sets of commands read $out; "adapters" also $start.
+checkpoints_plan() {
+  case ${SAVE:-merged} in
+    merged) gb_each=$GB_PER_CHECKPOINT before='' model='' after=$MERGE ;;
+    adapters)
+      gb_each=$GB_SMALL
+      before='kept=$(sed -n "s/^model_name_or_path: *\([^ #]*\).*/\1/p" $config);
+        start=$(python3 /opt/hc/train/adapter_stack.py resolve $kept);'
+      model='--model_name_or_path=$start'
+      after="python3 /opt/hc/train/adapter_stack.py mark \$out \$kept --saves ${1:?}"
+      ;;
+    *) echo "SAVE is merged or adapters, not $SAVE" >&2; exit 1 ;;
+  esac
+}
 
 # One detached H200 job (JOB_FLAVOR overrides) with the bucket at /mnt/halo: job NAME CAP DRY [more flags] IMAGE
 # COMMAND...; DRY non-empty only prints the request.
@@ -111,19 +138,21 @@ train_job() {
     bash -c "set -e; cd /workspace; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader; $4"
 }
 
-# `halo launch $2 configs/$3 $6`, then the commands $7, which find the config's own output_dir in $out.
+# The commands $8, `halo launch $2 configs/$3 $6`, then the commands $7; both find the config in $config and its own
+# output_dir in $out.
 launch() {
-  local name=$1 script=$2 config=$3 cap=$4 dry=$5 flags=${6:-} after=${7:-}
+  local name=$1 script=$2 config=$3 cap=$4 dry=$5 flags=${6:-} after=${7:-} before=${8:-}
   [[ -f ./competition/train/configs/$config ]] || { echo "no such config: $config" >&2; exit 1; }
   train_job "$name" "$cap" "$dry" \
-    "out=\$(sed -n 's/^output_dir: *\([^ #]*\).*/\1/p' /opt/hc/configs/$config); \
-      halo launch $script /opt/hc/configs/$config -n 1 $flags; $after"
+    "config=/opt/hc/configs/$config; out=\$(sed -n 's/^output_dir: *\([^ #]*\).*/\1/p' \$config); \
+      $before halo launch $script \$config -n 1 $flags; $after"
 }
 
 # The eval folder and the extraction prompt it loads, where modal_eval.py's images put them.
-EVAL_MOUNTS=(-v ./competition/eval:/opt/hc/competition/eval -v ./competition/data/gen:/opt/hc/competition/data/gen)
+EVAL_MOUNTS=(-v ./competition/eval:/opt/hc/competition/eval -v ./competition/data/gen:/opt/hc/competition/data/gen
+  -v ./competition/train:/opt/hc/train) # adapter_stack.py merges a model kept as adapters only
 
-case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, realwork, fdev, gguf, fetch or logs} in
+case ${1:?setup, data, smoke, merge, sft, replay, sample, grpo, chain, answers, blend, realwork, fdev, gguf, fetch or logs} in
   setup)
     "${hf[@]}" buckets create halo-runs --private --exist-ok
     ;;
@@ -134,16 +163,33 @@ case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, 
     "${hf[@]}" buckets sync "$dir" "$BUCKET/data/${3:-hc-sft}"
     ;;
   smoke)
-    need_storage "$GB_PER_CHECKPOINT" 1
+    checkpoints_plan 1
+    need_storage "$gb_each" 1
     train_job hc-sft "${3:?MINUTES}m" "${4:-}" \
-      "out=/mnt/halo/checkpoints/hf-smoke; rm -rf \$out \$out-merged-*; \
-        halo launch sft /opt/hc/configs/${2:?CONFIG} -n 1 --max_steps=10 --save_strategy=steps --save_steps=10 \
-          --eval_steps=10 --output_dir=\$out; $MERGE"
+      "out=/mnt/halo/checkpoints/hf-smoke; rm -rf \$out \$out-merged-*; config=/opt/hc/configs/${2:?CONFIG}; \
+        $before halo launch sft \$config -n 1 $model --max_steps=10 --save_strategy=steps --save_steps=10 \
+          --eval_steps=10 --output_dir=\$out; $after"
+    ;;
+  merge)
+    model=${2:?MODEL} out=${3:?OUT folder in the bucket} minutes=${4:?MINUTES}
+    bucket_has "$model/STACK.json" || { echo "no STACK.json in the bucket for $model" >&2; exit 1; }
+    ! bucket_has "$out" || { echo "$out exists" >&2; exit 1; }
+    need_storage "$GB_PER_CHECKPOINT" 1
+    train_job hc-merge "${minutes}m" "${5:-}" \
+      "out=/mnt/halo/${out#/mnt/halo/}; files=\$(cd /opt/hc/train && python3 -c 'from export_check import BASE_TOKENIZER_FILES as f; print(*f)'); \
+        hf download $BASE \$files --local-dir /tmp/base-tokenizer; \
+        merged=\$(python3 /opt/hc/train/adapter_stack.py resolve /mnt/halo/${model#/mnt/halo/}); \
+        for f in \$files; do cp /tmp/base-tokenizer/\$f \$merged/; done; \
+        python3 /opt/hc/train/export_check.py \$merged /tmp/base-tokenizer; \
+        mkdir -p \$out; for f in \$merged/*; do [[ \$f == */DONE ]] || cp \$f \$out/; done; cp \$merged/DONE \$out/"
     ;;
   sft)
     config=${2:?CONFIG} epochs=${3:?EPOCHS} hours=${4:?HOURS}
-    need_storage "$GB_PER_CHECKPOINT" "$epochs" # one checkpoint per epoch
-    launch hc-sft sft "$config" "${hours}h" "${5:-}" "--num_train_epochs=$epochs" "$MERGE"
+    saves=$epochs # one checkpoint per epoch
+    [[ ${SAVE:-merged} != adapters ]] || saves=$SFT_ADAPTER_SAVES
+    checkpoints_plan "$saves"
+    need_storage "$gb_each" "$saves"
+    launch hc-sft sft "$config" "${hours}h" "${5:-}" "$model --num_train_epochs=$epochs" "$after" "$before"
     ;;
   grpo)
     config=${2:?CONFIG} hours=${3:?HOURS}
@@ -158,6 +204,7 @@ case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, 
     model=${2:?MODEL folder in the bucket} prompts=${3:?PROMPTS file} n=${4:?N} minutes=${5:?MINUTES}
     cap=${MAX_TOKENS:?set MAX_TOKENS: 1024 for picker prompts, 2048 for extraction} name=$(basename "$prompts")
     need_storage "$GB_SMALL" 1
+    require_merged "$model"
     [[ -n ${6:-} ]] || "${hf[@]}" buckets cp "$prompts" "$BUCKET/data/rl-prompts/$name"
     # The vLLM image's entrypoint is `vllm serve`, which the command replaces; it has python3, no bare python.
     job hc-sample "${minutes}m" "${6:-}" \
@@ -216,6 +263,7 @@ case ${1:?setup, data, smoke, sft, replay, sample, grpo, chain, answers, blend, 
     for f in locomo_answers.py picker_prompt.txt; do [[ -f $dir/$f ]] || { echo "no $dir/$f" >&2; exit 1; }; done
     bucket_has locomo/hits.jsonl || { echo "bucket locomo/hits.jsonl is missing" >&2; exit 1; }
     [[ $model != /mnt/halo/* ]] || bucket_has "$model" || { echo "the model is not in the bucket: $model" >&2; exit 1; }
+    [[ $model != /mnt/halo/* ]] || require_merged "$model"
     ! bucket_has "locomo/answers/$run.jsonl" || { echo "locomo/answers/$run.jsonl exists: one reading per run" >&2; exit 1; }
     need_storage "$GB_SMALL" 1
     stage=$(mktemp -d)
@@ -337,6 +385,7 @@ PY
     [[ -f $cases ]] || { echo "no cases file: $cases" >&2; exit 1; }
     merged=${merged#/mnt/halo/}
     bucket_has "$merged/DONE" || { echo "the merged folder has no DONE in the bucket: $merged" >&2; exit 1; }
+    require_merged "$merged"
     ! bucket_has "gguf/$name" || { echo "gguf/$name exists: one build per name" >&2; exit 1; }
     need_storage "$GB_GGUF" 1
     stage=$(mktemp -d)
