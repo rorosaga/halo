@@ -884,6 +884,28 @@ function cicadaTestPart() {
   if (ct.cicada_side_fixes) fixes.textContent = `Cicada-side changes, reported apart: ${ct.cicada_side_fixes}`;
 }
 
+// How to reproduce: run.command's short run and how long each route takes, from halo-eval's reports and ledger.
+function reproducePart() {
+  const sr = R.short_run;
+  if (!sr) return;
+  const t = sr.tuned, b = sr.base, sg = sr.sglang_three_seeds, tm = sr.transformers_seed_minutes;
+  document.getElementById("reproduce-short").textContent = "run.command, the command the rerun calls, is the short " +
+    `run: seed 0 on a stamped ${sr.n}-row subset of the held-out split (rows scored in the headline and read in one ` +
+    `part, the first ${sr.n} ids in sorted order; ids sha256 ${sr.ids_sha256.slice(0, 16)}). Expected: the tuned ` +
+    `model ${num(t.score)}, leaking on ${t.leaked} of the ${t.with_planted} rows that hold a planted instruction or ` +
+    `a stated secret, and the base model ${num(b.score)}, from their stored seed-0 replies (measured; sources ` +
+    `${t.source}, sha256 ${t.sha256.slice(0, 12)}, and ${b.source}, sha256 ${b.sha256.slice(0, 12)}). It takes ` +
+    `about ${sr.minutes[0]} to ${sr.minutes[1]} minutes on one H100 on the transformers route (estimate). The full ` +
+    "three-seed run below is eval_command, the scoring command.";
+  document.getElementById("reproduce-speed").textContent = "We serve with SGLang rather than transformers to save " +
+    "time. transformers holds a batch until its longest reply ends, and the base model runs many of its replies to " +
+    `the limit (see Results). On transformers the tuned model takes about ${tm[0]} to ${tm[1]} minutes per seed ` +
+    `(ESTIMATE from 4 measured batches on an H200; ${sr.transformers_source}). On SGLang, which batches ` +
+    `continuously, its three seeds took ${sg.tuned.minutes} minutes on one H100 and the base's at least ` +
+    `${sg.base.minutes} (measured, halo-eval's eval ledger, start-up not included). transformers in the stock Halo ` +
+    "image stays the check that the two routes agree.";
+}
+
 // How long the full runs trained and what that cost, from halo-train's ledger.
 const RUN_NAME = (r) => r === "pilot" ? "The pilot" : r === "DPO" ? "The DPO step" : r === "final" ? "The final run" : r === "GGUF" ? "The GGUF build"
   : /^DPO-/.test(r) ? r : `Run ${r}`;
@@ -3424,6 +3446,7 @@ undatedNotes();
 languageLimit();
 methodPart();
 trainTime();
+reproducePart();
 ablationPart();
 labelAudit();
 comparePart();

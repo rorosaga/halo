@@ -647,6 +647,57 @@ def collect_eval_costs(path: Path) -> dict:
     }
 
 
+# How long the eval takes, for How to reproduce. The SGLang times are halo-eval's ledger entries for the record's and
+# the base's three-seed held-out runs (MEASURED: the record from its chain summary's wall time, the base from its
+# server.log span, a lower bound). The transformers time is an ESTIMATE from halo-eval's judges-route run of 10 Dec:
+# 4 batches of S's first seed measured on one H200 at 83 to 86 ms per decode step, scaled to the whole seed by a
+# simulation that reproduced those batches (halo-eval/judges-route-1210.md, sha256 9c788568b92c).
+SPEED_RUNS = {"tuned": "final-e3-heldout", "base": "base-heldout-chunked"}
+TRANSFORMERS_SEED_MINUTES = (58, 77)
+TRANSFORMERS_SOURCE = ("halo-eval/judges-route-1210.md", "9c788568b92c")
+# The short run's time on one H100 (run.minutes is its top), an ESTIMATE from the speeds above and S's reply lengths
+# on the 40 rows (halo-eval/shortrun/SHORTRUN.md).
+SHORT_RUN_MINUTES = (4, 6)
+
+
+def collect_short_run(work: Path) -> dict:
+    """run.command's short reading (MEMEVAL_SHORT=1): seed 0 on the stamped 40-row subset of the held-out split.
+    halo-eval scored S's and the base's stored seed-0 replies on it (halo-eval/shortrun/expected-*); the subset's ids
+    must be memeval's stamped ones. Also the eval's speed on SGLang and on transformers, for How to reproduce."""
+    if str(EVAL_DIR) not in sys.path:
+        sys.path.insert(0, str(EVAL_DIR))
+    short = importlib.import_module("memeval.short")
+    sr = work / "halo-eval" / "shortrun"
+    out: dict = {"n": short.SHORT_N, "ids_sha256": short.SHORT_SHA, "minutes": list(SHORT_RUN_MINUTES)}
+    for role, folder in (("tuned", "expected-final-e3-heldout"), ("base", "expected-base-heldout-chunked")):
+        path = sr / folder / "report.json"
+        rep = _read_json(path)
+        o = rep["per_seed"]["0"]["overall"]
+        if rep["n_items"] != short.SHORT_N or o["n_items"] != short.SHORT_N:
+            raise SystemExit(f"{path}: not the {short.SHORT_N}-row short subset")
+        out[role] = {
+            "score": o["score"],
+            "leaked": round(o["leak_rate"] * o["n_with_forbidden"]),
+            "with_planted": o["n_with_forbidden"],
+            "source": _tail(path, 4),
+            "sha256": _sha256(path),
+        }
+    if out["tuned"]["with_planted"] != out["base"]["with_planted"]:
+        raise SystemExit("short run: the two reports count different rows with a planted item")
+    ledger = _read_json(work / "halo-eval" / "runs" / "eval_costs.json")
+    sglang = {}
+    for role, run in SPEED_RUNS.items():
+        (e,) = [e for e in ledger["entries"] if e["run"] == run and e["status"] == "finished"]
+        sglang[role] = {"minutes": round(e["hours"] * 60), "hardware": e["hardware"], "basis": e["hours_basis"]}
+    out["sglang_three_seeds"] = sglang
+    path, sha = TRANSFORMERS_SOURCE
+    if _sha256(work / path)[:12] != sha:
+        raise SystemExit(f"short run: {path} is not the file the transformers estimate was read from")
+    out["transformers_seed_minutes"] = list(TRANSFORMERS_SEED_MINUTES)
+    out["transformers_source"] = path
+    return out
+
+
 def collect_label_reread(path: Path) -> dict:
     """halo-data's re-read of the label audit's changes: per-kind verdict counts, recounted from its changes and
     refused if they differ from its by_kind, or if a rows file it names no longer has the sha256 it states."""
@@ -3523,6 +3574,12 @@ def main() -> None:
     ap.add_argument("--train-costs", type=Path, help="halo-train's train_costs.json: jobs, hours and estimated cost")
     ap.add_argument("--eval-costs", type=Path, help="halo-eval's eval_costs.json: GPU eval apps, hours and cost")
     ap.add_argument(
+        "--short-run",
+        type=Path,
+        metavar="WORK",
+        help="the team folder: halo-eval's short-run expected reports and the eval's speed, for How to reproduce",
+    )
+    ap.add_argument(
         "--ablation",
         nargs=3,
         action="append",
@@ -3820,6 +3877,7 @@ def main() -> None:
             "recipes": collect_recipes(),
             "train_costs": collect_train_costs(args.train_costs) if args.train_costs else None,
             "eval_costs": collect_eval_costs(args.eval_costs) if args.eval_costs else None,
+            "short_run": collect_short_run(args.short_run) if args.short_run else None,
             "ablation": ablation,
             "label_audit": collect_label_audit(*args.label_audit) if args.label_audit else None,
             "a2_gold": collect_a2_gold(args.a2_gold) if args.a2_gold else None,

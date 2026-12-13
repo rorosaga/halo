@@ -645,14 +645,18 @@ def to_cicada(output, source, owner):
   <p>From the root of the public fork. The eval needs no token, no hosted judge and no install. Our held-out
     numbers, base and tuned alike, come from SGLang 0.5.22 on one GPU, at 3 seeds, temperature 0.05 and replies up to 8,192 tokens. Long sources are read in parts and, as the harder reading, whole (see Eval).</p>
 
-  <p>We serve with SGLang rather than transformers to save time. transformers holds a batch until its longest reply
-    ends, and the base model runs many of its replies to the limit (see Results). A seed would take about 4 to 6 hours there (estimated), against
-    28 minutes on SGLang, which batches continuously (measured, one H100, the server's load included).
+  <p id="reproduce-short"><span class="pending">Pending: the short run's expected scores, filled from halo-eval's
+    reports by the page's code.</span></p>
+  <pre><code># run.command in submission.yaml: the short run, seed 0 on the stamped 40-row subset
+ITEMS=https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl
+MEMEVAL_SHORT=1 bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory $ITEMS</code></pre>
+
+  <p id="reproduce-speed">We serve with SGLang rather than transformers to save time. transformers holds a batch
+    until its longest reply ends, and the base model runs many of its replies to the limit (see Results).
     transformers in the stock Halo image stays the check that the two routes agree.</p>
 
   <p>With <code>MEMEVAL_BASE_URL</code> set the script asks a server that is already running instead.</p>
-  <pre><code># score a model as reported: SGLang where it runs, 3 seeds, all buckets; each model gets its own folder
-ITEMS=https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl
+  <pre><code># score a model as reported (eval_command): SGLang where it runs, 3 seeds, all buckets; each model gets its own folder
 MEMEVAL_MODE=chunked bash competition/eval/run.sh mistralai/Ministral-3-8B-Instruct-2512-BF16 $ITEMS
 MEMEVAL_MODE=chunked bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory $ITEMS
 MEMEVAL_MODE=whole bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory $ITEMS   # the harder reading
@@ -667,7 +671,10 @@ PYTHONPATH=competition/eval python3 -m memeval generate --split fresh --seed 7 -
 # rebuild this page's data from the reports
 python3 competition/writeup/collect.py --run OUT_DIR ...</code></pre>
   <p>Training, on Modal with the stock Halo image, as the final run was trained (the training rows go on a Modal
-    volume first, at <code>/mnt/halo/data/hc-sft-final</code>); then the epoch-3 checkpoint is merged:</p>
+    volume first, at <code>/mnt/halo/data/hc-sft-final</code>); then the epoch-3 checkpoint is merged. The command runs
+    <code>halo launch sft</code> with the plain Halo recipe, so training goes through Halo's own trainer,
+    <code>scripts/training/sft.py</code> with <code>halo.trainers.sft.DistributedSFTTrainer</code>, inside Halo's
+    blackwell image (1.3.0) on one B200:</p>
   <pre><code>modal run --detach competition/train/modal_app.py::sft_lora_capped --run sft-final --save-strategy epoch --config sft-final-ministral3-8b-lora.yaml
 modal run competition/train/modal_app.py::merge_adapter --adapter-dir SFT_CHECKPOINT --output-dir SFT_MERGED</code></pre>
   <p><code>competition/train/RUNBOOK.md</code> holds every step, the measured memory per row length and the costs.

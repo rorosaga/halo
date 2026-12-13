@@ -58,15 +58,16 @@ MEMEVAL_MODE=chunked bash competition/eval/run.sh rorosaga/ministral-3-8b-checka
 
 The short run reads seed 0 on a stamped 40-row subset of the held-out split (rows scored in the headline and read in
 one part, the first 40 ids in sorted order; ids sha256 d2303da359725b29). The tuned model's stored replies score 66.9 on
-it with no leak, the base model's 13.9. It takes an estimated 4 to 6 minutes on one H100 on the transformers route of
+it with no leak on the 33 rows that hold a planted instruction or a stated secret, the base model's 13.8. It takes an estimated 4 to 6 minutes on one H100 on the transformers route of
 the Halo image, from speeds measured on an H200. The full run's numbers come from SGLang, where three seeds took about
 27 minutes on one H100 for the tuned model and at least 83 for the base. run.sh uses SGLang where it can: inside the
 public SGLang image, or that image through docker on a GPU host. Otherwise it reads in-process with transformers, the
-route inside the Halo training image, which has neither SGLang nor docker; there one seed of all 215 rows takes about an
-hour. Run it again with `mistralai/Ministral-3-8B-Instruct-2512-BF16` for the base: each model writes to its own folder,
+route inside the Halo training image, which has neither SGLang nor docker; there the tuned model takes about 58 to 77
+minutes per seed (ESTIMATE from 4 measured batches on an H200). Run it again with `mistralai/Ministral-3-8B-Instruct-2512-BF16` for the base: each model writes to its own folder,
 and the eval refuses a folder that holds another model's replies. Training:
 `modal run --detach competition/train/modal_app.py::sft_lora_capped --run sft-final --save-strategy epoch --config sft-final-ministral3-8b-lora.yaml`,
-on one B200.
+on one B200. The command runs `halo launch sft` with the plain Halo recipe, so training goes through Halo's own
+trainer, `scripts/training/sft.py` with `halo.trainers.sft.DistributedSFTTrainer`, inside Halo's blackwell image (1.3.0).
 
 ## What it builds on
 
