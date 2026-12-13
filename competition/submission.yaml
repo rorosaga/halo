@@ -55,7 +55,7 @@ base_commit: "db5cca3f2f529557a50dc9c76d116469dfbbdb32"
 # With a reference row, this is its `compare.py measure` command at one point, or the trainer's launch line of
 # an rl or weight-sync row (README, "Measuring an optimization").
 run:
-  command: "E=competition/eval/run.sh; if [ ! -f $E ]; then P=9d498b75dee1d3139e75436d38e656576744b37e; D=${TMPDIR:-/tmp}/halo-eval-$P; if [ ! -f $D/$E ]; then git init -q $D && git -C $D fetch -q --depth 1 https://github.com/rorosaga/halo $P && git -C $D checkout -q FETCH_HEAD -- competition/eval competition/data/gen || exit 2; fi; E=$D/$E; fi; MEMEVAL_SHORT=1 bash $E rorosaga/ministral-3-8b-checkable-memory https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl"       # ONE command that reproduces your result
+  command: "E=competition/eval/run.sh; if [ ! -f $E ]; then P=a98d2954fccff0fa5466a125aa08a59847ef60c3; D=${TMPDIR:-/tmp}/halo-eval-$P; if [ ! -f $D/$E ]; then git init -q $D && git -C $D fetch -q --depth 1 https://github.com/rorosaga/halo $P && git -C $D checkout -q FETCH_HEAD -- competition/eval competition/data/gen || exit 2; fi; E=$D/$E; fi; MEMEVAL_SHORT=1 bash $E rorosaga/ministral-3-8b-checkable-memory https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl"       # ONE command that reproduces your result
   config: ""        # path of the configuration it uses, if any
   gpus: 1           # GPUs it needs, 1 to 8, on one node
   hardware: "H100"      # GPU type you measured on: H100 | H200 | B200 | B300 | RTX 6000 PRO. You are ranked per type.
