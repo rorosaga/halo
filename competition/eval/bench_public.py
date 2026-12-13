@@ -241,7 +241,14 @@ def run(plan_path: str, out_dir: str) -> int:
         raise SystemExit(problem)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    summary = {"plan": plan, "context": dev.CONTEXT, "code": dev.code_shas(), "started_utc": utc_now(), "models": {}}
+    summary = {
+        "plan": plan,
+        "inputs_sha256": {k: sha(v) for k, v in plan["inputs"].items()},  # as the job read them, bucket or staged
+        "context": dev.CONTEXT,
+        "code": dev.code_shas(),
+        "started_utc": utc_now(),
+        "models": {},
+    }
 
     def save() -> None:
         (out / "summary.json").write_text(json.dumps(summary, indent=1))
@@ -309,6 +316,14 @@ def judge_rows(rows: list[dict], qs: dict[str, dict], judge) -> dict[str, dict]:
     return out
 
 
+PARTS = ("dev", "unread")  # the held-out 100's parts, first and in this order; another set's parts follow, sorted
+
+
+def parts_of(qs: dict[str, dict]) -> list[str]:
+    seen = {q["part"] for q in qs.values()}
+    return [p for p in PARTS if p in seen] + sorted(seen - set(PARTS))
+
+
 def tally(labels: dict[str, dict], qs: dict[str, dict], ids: list[str]) -> dict:
     n = len(ids)
     right = sum(labels[i]["right"] for i in ids)
@@ -325,7 +340,7 @@ def score_model(rows: list[dict], qs: dict[str, dict], labels: dict[str, dict]) 
         "by_type": {t: tally(labels, qs, [i for i in ids if qs[i]["question_type"] == t]) for t in TYPES},
         "answerable": tally(labels, qs, [i for i in ids if not qs[i]["abstention"]]),
         "abstention": tally(labels, qs, [i for i in ids if qs[i]["abstention"]]),
-        "by_part": {p: tally(labels, qs, [i for i in ids if qs[i]["part"] == p]) for p in ("dev", "unread")},
+        "by_part": {p: tally(labels, qs, [i for i in ids if qs[i]["part"] == p]) for p in parts_of(qs)},
         "empty_answers": sum(labels[i]["empty"] for i in ids),
         "loop_status": dict(Counter(by[i]["status"] for i in ids)),
         "model_calls": sum(by[i].get("model_calls", 0) for i in ids),
@@ -360,6 +375,9 @@ def paired(a: dict[str, dict], b: dict[str, dict], resamples: int = 2000, seed: 
     }
 
 
+HELDOUT_100 = "LongMemEval_S, the 100 held-out questions of lme_split_seed0.json"
+
+
 def score_lme(set_path: str, out_dir: str, raws: list[str], budget: float, caches: list[str]) -> int:
     import realwork_score  # noqa: PLC0415  gen.llm and the judge: on the Mac only
 
@@ -377,7 +395,7 @@ def score_lme(set_path: str, out_dir: str, raws: list[str], budget: float, cache
         models[tag[1]] = {"raw": Path(raw).name, "raw_sha256": sha(raw), **score_model(rows, qs, labels[tag[1]])}
     tags = list(models)
     report = {
-        "benchmark": "LongMemEval_S, the 100 held-out questions of lme_split_seed0.json",
+        "benchmark": HELDOUT_100 if set(parts_of(qs)) <= set(PARTS) else f"LongMemEval_S, {Path(set_path).name}",
         "set": Path(set_path).name,
         "set_sha256": sha(set_path),
         "parts": dict(Counter(q["part"] for q in qs.values())),
@@ -399,10 +417,8 @@ def score_lme(set_path: str, out_dir: str, raws: list[str], budget: float, cache
             m["overall"]["right"],
             "of",
             m["overall"]["n"],
-            "| dev",
-            m["by_part"]["dev"]["right"],
-            "unread",
-            m["by_part"]["unread"]["right"],
+            "|",
+            *(f"{p} {v['right']}" for p, v in m["by_part"].items()),
             "| abstention",
             m["abstention"]["right"],
             "of",

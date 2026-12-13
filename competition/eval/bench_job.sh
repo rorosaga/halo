@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # The public-benchmark reading (bench_public.py) as one Hugging Face Jobs GPU, as hf_jobs.sh's realwork lane runs
 # realwork_dev.py: Halo's SGLang image on one H200, competition/eval and competition/data/gen uploaded read-only, the
-# bucket at /mnt/halo, the plan's input files staged beside it. Raw rows land in the bucket at eval/bench/NAME.
+# bucket at /mnt/halo, the plan's input files staged beside it (an input under /mnt/halo/ is read in the bucket).
+# Raw rows land in the bucket at eval/bench/NAME.
 #
 #   HF_TOKEN=... HF_NAMESPACE=... bash competition/eval/bench_job.sh PLAN NAME MINUTES [--dry-run]   (from the repo)
 # BENCH=g_dev.py runs G's dev read (g_dev.py, accept-rule-g.md Part 1) the same way, with Halo's answer grader mounted
@@ -26,11 +27,18 @@ for p in $reads; do
   bucket_has "$p/DONE" || { echo "no DONE in the bucket for $p" >&2; exit 1; }
 done
 ! bucket_has "$dest" || { echo "$dest exists: one reading per run" >&2; exit 1; }
+# An input already in the bucket (/mnt/halo/...) is read there, not staged: an uploaded folder reads slowly in the job.
+for p in $(python3 -c 'import json,sys; print(*(v for v in json.load(open(sys.argv[1]))["inputs"].values() if v.startswith("/mnt/halo/")))' "$plan"); do
+  bucket_has "$p" || { echo "no $p in the bucket" >&2; exit 1; }
+done
 stage=$(mktemp -d)
 python3 - "$plan" "$stage" <<'PY'
 import hashlib, json, shutil, sys
 plan, stage = json.load(open(sys.argv[1])), sys.argv[2]
 for reading, path in plan["inputs"].items():
+    if path.startswith("/mnt/halo/"):
+        print(reading, "in the bucket,", path)
+        continue
     shutil.copy(path, f"{stage}/{reading}.jsonl")
     print(reading, hashlib.sha256(open(path, "rb").read()).hexdigest()[:12], path.rsplit("/", 1)[-1])
     plan["inputs"][reading] = f"/opt/hc/bench/{reading}.jsonl"

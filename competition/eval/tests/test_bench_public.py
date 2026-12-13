@@ -1,7 +1,11 @@
 """bench_public.py: the plan, LongMemEval's judge prompts and reading, the question set, scoring and pairing."""
 
+import hashlib
 import json
+import os
+import subprocess
 import sys
+import types
 from pathlib import Path
 
 EVAL = Path(__file__).resolve().parents[1]
@@ -216,3 +220,114 @@ def test_page_locomo_pairs_each_new_model_from_its_own_report(tmp_path):
     assert [(r["number"], r["models"]) for r in d["reads"]] == [(4, ["e1"]), (5, ["f"])]
     (loc / "graded-f" / "report.json").unlink()
     assert "f" not in bp.page_locomo(loc)["models"]
+
+
+# ---- another question set (LongMemEval-400) and inputs read in the bucket ------------------------------------------
+
+
+def test_parts_keep_the_heldout_order_and_take_any_other():
+    qs = qset()
+    assert bp.parts_of(qs) == ["dev", "unread"]
+    assert bp.parts_of({"x": {**qs["lme:b"]}}) == ["unread"]
+    assert bp.parts_of({k: {**v, "part": "fresh400"} for k, v in qs.items()}) == ["fresh400"]
+
+
+def test_score_lme_reads_a_set_with_another_part(tmp_path, monkeypatch, capsys):
+    class Judge(FakeJudge):
+        def __init__(self, out, budget, caches):
+            super().__init__(lambda p: "yes")
+            self.ledger = types.SimpleNamespace(spent=0.0)
+
+    monkeypatch.setitem(sys.modules, "realwork_score", types.SimpleNamespace(Judge=Judge))
+    qs = {k: {**v, "part": "fresh400"} for k, v in qset().items()}
+    (tmp_path / "lme400.jsonl").write_text("".join(json.dumps(q) + "\n" for q in qs.values()))
+    raw = tmp_path / "raw-g-lme.jsonl"
+    raw.write_text("".join(json.dumps({"qid": q, "answer": "x", "status": "answer"}) + "\n" for q in qs))
+    assert bp.score_lme(str(tmp_path / "lme400.jsonl"), str(tmp_path / "out"), [str(raw)], 0.1, []) == 0
+    rep = json.loads((tmp_path / "out" / "report.json").read_text())
+    assert rep["benchmark"] == "LongMemEval_S, lme400.jsonl" and rep["parts"] == {"fresh400": 3}
+    assert rep["models"]["g"]["by_part"] == {"fresh400": {"right": 3, "n": 3, "accuracy": 1.0}}
+    assert "fresh400 3" in capsys.readouterr().out
+
+
+def test_score_lme_keeps_the_heldout_label(tmp_path, monkeypatch):
+    class Judge(FakeJudge):
+        def __init__(self, out, budget, caches):
+            super().__init__(lambda p: "no")
+            self.ledger = types.SimpleNamespace(spent=0.0)
+
+    monkeypatch.setitem(sys.modules, "realwork_score", types.SimpleNamespace(Judge=Judge))
+    (tmp_path / "lme100.jsonl").write_text("".join(json.dumps(q) + "\n" for q in qset().values()))
+    raw = tmp_path / "raw-s-lme.jsonl"
+    raw.write_text("".join(json.dumps({"qid": q, "answer": "x", "status": "answer"}) + "\n" for q in qset()))
+    bp.score_lme(str(tmp_path / "lme100.jsonl"), str(tmp_path / "out"), [str(raw)], 0.1, [])
+    rep = json.loads((tmp_path / "out" / "report.json").read_text())
+    assert rep["benchmark"] == bp.HELDOUT_100
+    assert list(rep["models"]["s"]["by_part"]) == ["dev", "unread"]
+
+
+def test_run_records_the_sha_of_every_input(tmp_path, monkeypatch):
+    inputs = {}
+    for k in bp.INPUTS:
+        (tmp_path / f"{k}.jsonl").write_text(f"{k}\n")
+        inputs[k] = str(tmp_path / f"{k}.jsonl")
+    plan = {"models": [{"tag": "base", "path": bp.BASE, "readings": ["lme"]}], "inputs": inputs}
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    server = types.SimpleNamespace(terminate=lambda: None, wait=lambda timeout: 0)
+    monkeypatch.setattr(bp, "serve", lambda *a, **k: server)
+    monkeypatch.setattr(bp.dev, "code_shas", lambda: {})
+    monkeypatch.setattr(bp, "reading", lambda *a: [{"qid": "lme:a"}])
+    monkeypatch.setattr(bp, "Path", lambda p: tmp_path / Path(p).name if str(p).startswith("/tmp/") else Path(p))
+    assert bp.run(str(tmp_path / "plan.json"), str(tmp_path / "out")) == 0
+    summary = json.loads((tmp_path / "out" / "summary.json").read_text())
+    assert summary["inputs_sha256"] == {k: hashlib.sha256(f"{k}\n".encode()).hexdigest() for k in bp.INPUTS}
+
+
+def test_bench_job_reads_bucket_inputs_in_place(tmp_path):
+    """bench_job.sh with a stand-in uvx: a bucket input is checked in the bucket and left out of the staged folder."""
+    repo = EVAL.parents[1]
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "uvx").write_text(
+        """#!/usr/bin/env bash
+args="$*"
+if [[ $args == *"buckets ls"* ]]; then
+  for p in $IN_BUCKET; do [[ $args == *"team/halo-runs/$p "* ]] && { echo "$p"; exit 0; }; done; exit 0
+fi
+if [[ $args == *"jobs run"* ]]; then
+  while (( $# )); do [[ $1 == -v && $2 == *:/opt/hc/bench ]] && { echo "STAGED: $(ls "${2%:/opt/hc/bench}" | tr '\\n' ' ')"; cat "${2%:/opt/hc/bench}/plan.json"; }; shift; done
+  exit 0
+fi
+exit 1
+"""
+    )
+    (fake / "uvx").chmod(0o755)
+    (tmp_path / "lme.jsonl").write_text("{}\n")
+    (tmp_path / "locomo.jsonl").write_text("{}\n")
+    plan = {
+        "models": [{"tag": "g", "path": "/mnt/halo/checkpoints/g", "readings": ["lme", "locomo"]}],
+        "inputs": {
+            "lme": str(tmp_path / "lme.jsonl"),
+            "banks": "/mnt/halo/eval/banks.jsonl",
+            "locomo": str(tmp_path / "locomo.jsonl"),
+        },
+    }
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "HF_TOKEN": "x", "HF_NAMESPACE": "team"}
+    job = ["bash", "competition/eval/bench_job.sh", str(tmp_path / "plan.json"), "run-x", "30", "--dry-run"]
+
+    env["IN_BUCKET"] = "checkpoints/g/DONE eval/banks.jsonl"
+    out = subprocess.run(job, cwd=repo, env=env, capture_output=True, text=True, check=False)
+    assert out.returncode == 0, out.stderr
+    assert "banks in the bucket, /mnt/halo/eval/banks.jsonl" in out.stdout
+    staged = json.loads(out.stdout[out.stdout.index("{") :])["inputs"]
+    assert staged == {
+        "lme": "/opt/hc/bench/lme.jsonl",
+        "banks": "/mnt/halo/eval/banks.jsonl",
+        "locomo": "/opt/hc/bench/locomo.jsonl",
+    }
+    assert "STAGED: lme.jsonl locomo.jsonl plan.json \n" in out.stdout
+
+    env["IN_BUCKET"] = "checkpoints/g/DONE"  # the bucket input is missing: the job is not launched
+    out = subprocess.run(job, cwd=repo, env=env, capture_output=True, text=True, check=False)
+    assert out.returncode == 1 and "no /mnt/halo/eval/banks.jsonl in the bucket" in out.stderr
