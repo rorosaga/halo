@@ -11,6 +11,7 @@ extend = "../../pyproject.toml"
 "attrib_dev.py" = ["T20"]
 "attrib_score.py" = ["T20"]
 "bench_public.py" = ["T20"]
+"g_dev.py" = ["T20"]
 "interp_screen.py" = ["T20"]
 "paired.py" = ["T20"]
 "overlap_check.py" = ["T20"]
