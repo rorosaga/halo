@@ -137,7 +137,7 @@ finetune:
     - "Hugging Face Jobs: mistralai/Ministral-3-8B-Instruct-2512-BF16"
   eval_command: "MEMEVAL_MODE=chunked bash competition/eval/run.sh rorosaga/ministral-3-8b-checkable-memory https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl"      # ONE command that scores a model. We run it on the base model and on yours, 3 seeds.
   eval_data: "https://huggingface.co/datasets/rorosaga/checkable-memory-data/resolve/main/heldout.jsonl"         # where your eval data is. Scores for the base model and yours go in result.baseline/.value
-  post: ""              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
+  post: "https://x.com/rorosaga04/status/2132510877270134973"              # FOR YOUR FINAL SUBMISSION: address of your post on X (https://x.com/<you>/status/<number>)
                         # about what you fine-tuned with Halo, with a link to your writeup
 
 # ------------------------------------------------------------------------------------------------------------
